@@ -1,0 +1,121 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import path from "node:path";
+
+export class GitError extends Error {
+  /** True when retrying with a fresh clone cannot help (no access, wrong URL). */
+  fatal = false;
+}
+
+function git(args: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number } = {}) {
+  return new Promise<string>((resolve, reject) => {
+    execFile(
+      "git",
+      ["-c", "core.longpaths=true", ...args],
+      {
+        cwd: opts.cwd,
+        timeout: opts.timeoutMs ?? 15 * 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          // Never block on an interactive prompt: fail fast and tell the user to add a token.
+          GIT_TERMINAL_PROMPT: "0",
+          GCM_INTERACTIVE: "never",
+          ...opts.env,
+        },
+      },
+      (err, stdout, stderr) => {
+        if (err) reject(toGitError(stderr || err.message));
+        else resolve(stdout.trim());
+      },
+    );
+  });
+}
+
+function toGitError(stderr: string): GitError {
+  const text = stderr.trim();
+  let message = text.split("\n").slice(-4).join("\n");
+  let fatal = false;
+  if (/Authentication failed|could not read Username|terminal prompts disabled|HTTP Basic: Access denied|error: 403/i.test(text)) {
+    message = "No access to the repository. For private repositories add a connection with an access token on the Connections page.";
+    fatal = true;
+  } else if (/Repository not found|repository '.*' not found|does not appear to be a git repository/i.test(text)) {
+    message = "Repository not found (or it is private and no token is configured for its host).";
+    fatal = true;
+  }
+  const error = new GitError(message);
+  error.fatal = fatal;
+  return error;
+}
+
+export async function gitVersion(): Promise<string | null> {
+  try {
+    return (await git(["--version"], { timeoutMs: 10_000 })).replace("git version ", "");
+  } catch {
+    return null;
+  }
+}
+
+export interface SyncResult {
+  sha: string;
+  branch: string;
+  /** True when the clone already existed and was only fast-forwarded. */
+  reused: boolean;
+}
+
+/**
+ * Brings the local clone to the tip of the tracked branch.
+ * A blobless partial clone keeps full commit/tree history (so two commits can
+ * be diffed by name later) while downloading file contents only for the checkout.
+ */
+export async function syncRepo(opts: {
+  url: string;
+  dir: string;
+  branch?: string | null;
+  env?: Record<string, string>;
+}): Promise<SyncResult> {
+  const { url, dir, env } = opts;
+  if (existsSync(path.join(dir, ".git"))) {
+    try {
+      const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir });
+      await git(["fetch", "--prune", "origin"], { cwd: dir, env });
+      await git(["reset", "--hard", `origin/${branch}`], { cwd: dir, env });
+      return { sha: await git(["rev-parse", "HEAD"], { cwd: dir }), branch, reused: true };
+    } catch (e) {
+      if (!(e instanceof GitError) || e.fatal) throw e;
+      // A damaged clone is cheaper to replace than to repair.
+    }
+  }
+  await rm(dir, { recursive: true, force: true });
+  const args = ["clone", "--filter=blob:none", "--single-branch", "--no-tags"];
+  if (opts.branch) args.push("--branch", opts.branch);
+  await git([...args, `${url}.git`, dir], { env });
+  return {
+    sha: await git(["rev-parse", "HEAD"], { cwd: dir }),
+    branch: await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir }),
+    reused: false,
+  };
+}
+
+export interface DiffSummary {
+  /** Lines of `git diff --name-status`, e.g. "M\tsrc/app.ts". */
+  files: string[];
+  /** One-line commit subjects between the two revisions. */
+  commits: string[];
+  truncated: boolean;
+}
+
+/** What changed between the commit a wiki was built from and the current one; null if it cannot be computed. */
+export async function diffSummary(dir: string, fromSha: string, toSha: string): Promise<DiffSummary | null> {
+  try {
+    const names = await git(["diff", "--name-status", "--no-renames", fromSha, toSha], { cwd: dir });
+    const log = await git(["log", "--no-merges", "--format=%h %s", "-n", "40", `${fromSha}..${toSha}`], { cwd: dir });
+    const files = names ? names.split("\n") : [];
+    const MAX = 400;
+    return { files: files.slice(0, MAX), commits: log ? log.split("\n") : [], truncated: files.length > MAX };
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,476 @@
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  AppSettings,
+  Chat,
+  ChatMessage,
+  ChatStep,
+  Connection,
+  Job,
+  JobEvent,
+  JobStatus,
+  JobType,
+  Kb,
+  KbKind,
+  KbSourceRef,
+  KbStatus,
+  Provider,
+} from "../shared/types.ts";
+import { DB_PATH } from "./config.ts";
+
+// SQLite holds the application state (what exists, what is running, who said what).
+// The knowledge itself is NOT here: wiki pages are plain Markdown files on disk.
+
+export const db = new DatabaseSync(DB_PATH);
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+  CREATE TABLE IF NOT EXISTS connections (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    host TEXT NOT NULL,
+    label TEXT NOT NULL,
+    username TEXT NOT NULL,
+    token_enc TEXT NOT NULL,
+    token_hint TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS kbs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'empty',
+    repo_url TEXT,
+    provider TEXT,
+    connection_id TEXT,
+    branch TEXT,
+    commit_sha TEXT,
+    sources TEXT NOT NULL DEFAULT '[]',
+    focus TEXT,
+    page_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    generated_at TEXT,
+    last_error TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    kb_id TEXT NOT NULL,
+    kb_title TEXT NOT NULL,
+    type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    error TEXT,
+    cost_usd REAL,
+    num_turns INTEGER,
+    summary TEXT
+  );
+  CREATE INDEX IF NOT EXISTS jobs_kb ON jobs(kb_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS job_events (
+    job_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    tool TEXT,
+    detail TEXT,
+    PRIMARY KEY (job_id, seq)
+  );
+
+  CREATE TABLE IF NOT EXISTS chats (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT '[]',
+    agent_session_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    steps TEXT NOT NULL DEFAULT '[]',
+    cost_usd REAL,
+    duration_ms INTEGER,
+    error TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(chat_id, created_at);
+`);
+
+type Row = Record<string, any>;
+const now = () => new Date().toISOString();
+export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
+
+// ---------------------------------------------------------------- settings
+
+const DEFAULT_SETTINGS: AppSettings = { model: "", maxConcurrentJobs: 2 };
+
+export function getSettings(): AppSettings {
+  const rows = db.prepare("SELECT key, value FROM settings").all() as Row[];
+  // Only known keys are returned, so a setting removed from the app does not linger in responses.
+  const stored = Object.fromEntries(rows.filter((r) => r.key in DEFAULT_SETTINGS).map((r) => [r.key, JSON.parse(r.value)]));
+  return { ...DEFAULT_SETTINGS, ...stored };
+}
+
+export function saveSettings(patch: Partial<AppSettings>): AppSettings {
+  const stmt = db.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
+  for (const [key, value] of Object.entries(patch)) stmt.run(key, JSON.stringify(value));
+  return getSettings();
+}
+
+// ------------------------------------------------------------- connections
+
+const toConnection = (r: Row): Connection => ({
+  id: r.id,
+  provider: r.provider,
+  host: r.host,
+  label: r.label,
+  username: r.username,
+  tokenHint: r.token_hint,
+  createdAt: r.created_at,
+});
+
+export const connections = {
+  list: (): Connection[] =>
+    (db.prepare("SELECT * FROM connections ORDER BY created_at").all() as Row[]).map(toConnection),
+  get: (id: string): Connection | null => {
+    const r = db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as Row | undefined;
+    return r ? toConnection(r) : null;
+  },
+  /** The encrypted token; decrypt only at the point of use. */
+  tokenEnc: (id: string): string | null =>
+    (db.prepare("SELECT token_enc FROM connections WHERE id = ?").get(id) as Row | undefined)?.token_enc ?? null,
+  findByHost: (host: string): Connection | null => {
+    const r = db
+      .prepare("SELECT * FROM connections WHERE host = ? ORDER BY created_at DESC LIMIT 1")
+      .get(host.toLowerCase()) as Row | undefined;
+    return r ? toConnection(r) : null;
+  },
+  create(input: Omit<Connection, "id" | "createdAt"> & { tokenEnc: string }): Connection {
+    const id = newId();
+    db.prepare(
+      "INSERT INTO connections (id, provider, host, label, username, token_enc, token_hint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(id, input.provider, input.host.toLowerCase(), input.label, input.username, input.tokenEnc, input.tokenHint, now());
+    return connections.get(id)!;
+  },
+  remove: (id: string) => void db.prepare("DELETE FROM connections WHERE id = ?").run(id),
+};
+
+// --------------------------------------------------------------------- kbs
+
+function toKb(r: Row, generatedAtById: Map<string, string | null>, activeJobs: Map<string, string>): Kb {
+  const sources = JSON.parse(r.sources) as KbSourceRef[];
+  const stale =
+    r.kind === "system" &&
+    !!r.generated_at &&
+    sources.some((s) => {
+      const current = generatedAtById.get(s.id);
+      return current === undefined || (current !== null && current !== s.generatedAt);
+    });
+  return {
+    id: r.id,
+    kind: r.kind,
+    title: r.title,
+    description: r.description,
+    status: r.status,
+    repoUrl: r.repo_url,
+    provider: r.provider,
+    connectionId: r.connection_id,
+    branch: r.branch,
+    commitSha: r.commit_sha,
+    sources,
+    focus: r.focus,
+    pageCount: r.page_count,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    generatedAt: r.generated_at,
+    stale,
+    activeJobId: activeJobs.get(r.id) ?? null,
+    lastError: r.last_error,
+  };
+}
+
+function kbContext() {
+  const all = db.prepare("SELECT id, generated_at FROM kbs").all() as Row[];
+  const active = db
+    .prepare("SELECT id, kb_id FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at")
+    .all() as Row[];
+  return {
+    generatedAtById: new Map<string, string | null>(all.map((r) => [r.id, r.generated_at])),
+    activeJobs: new Map<string, string>(active.map((r) => [r.kb_id, r.id])),
+  };
+}
+
+export interface NewKb {
+  id: string;
+  kind: KbKind;
+  title: string;
+  description?: string;
+  repoUrl?: string | null;
+  provider?: Provider | null;
+  connectionId?: string | null;
+  branch?: string | null;
+  sources?: KbSourceRef[];
+  focus?: string | null;
+}
+
+const KB_COLUMNS: Record<string, string> = {
+  title: "title",
+  description: "description",
+  status: "status",
+  connectionId: "connection_id",
+  branch: "branch",
+  commitSha: "commit_sha",
+  focus: "focus",
+  pageCount: "page_count",
+  generatedAt: "generated_at",
+  lastError: "last_error",
+};
+
+export const kbs = {
+  list(): Kb[] {
+    const ctx = kbContext();
+    return (db.prepare("SELECT * FROM kbs ORDER BY kind DESC, title COLLATE NOCASE").all() as Row[]).map((r) =>
+      toKb(r, ctx.generatedAtById, ctx.activeJobs),
+    );
+  },
+  get(id: string): Kb | null {
+    const r = db.prepare("SELECT * FROM kbs WHERE id = ?").get(id) as Row | undefined;
+    if (!r) return null;
+    const ctx = kbContext();
+    return toKb(r, ctx.generatedAtById, ctx.activeJobs);
+  },
+  exists: (id: string) => !!db.prepare("SELECT 1 FROM kbs WHERE id = ?").get(id),
+  findByRepoUrl(url: string): Kb | null {
+    const r = db.prepare("SELECT id FROM kbs WHERE repo_url = ? COLLATE NOCASE").get(url) as Row | undefined;
+    return r ? kbs.get(r.id) : null;
+  },
+  /** System KBs that list the given KB among their sources. */
+  usedBy(id: string): { id: string; title: string }[] {
+    return (db.prepare("SELECT id, title, sources FROM kbs WHERE kind = 'system'").all() as Row[])
+      .filter((r) => (JSON.parse(r.sources) as KbSourceRef[]).some((s) => s.id === id))
+      .map((r) => ({ id: r.id, title: r.title }));
+  },
+  create(input: NewKb): Kb {
+    const ts = now();
+    db.prepare(
+      `INSERT INTO kbs (id, kind, title, description, repo_url, provider, connection_id, branch, sources, focus, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      input.id,
+      input.kind,
+      input.title,
+      input.description ?? "",
+      input.repoUrl ?? null,
+      input.provider ?? null,
+      input.connectionId ?? null,
+      input.branch ?? null,
+      JSON.stringify(input.sources ?? []),
+      input.focus ?? null,
+      ts,
+      ts,
+    );
+    return kbs.get(input.id)!;
+  },
+  update(
+    id: string,
+    patch: Partial<{
+      title: string;
+      description: string;
+      status: KbStatus;
+      connectionId: string | null;
+      branch: string | null;
+      commitSha: string | null;
+      sources: KbSourceRef[];
+      focus: string | null;
+      pageCount: number;
+      generatedAt: string | null;
+      lastError: string | null;
+    }>,
+  ) {
+    const sets: string[] = ["updated_at = ?"];
+    const values: any[] = [now()];
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === "sources") {
+        sets.push("sources = ?");
+        values.push(JSON.stringify(value));
+      } else if (KB_COLUMNS[key]) {
+        sets.push(`${KB_COLUMNS[key]} = ?`);
+        values.push(value ?? null);
+      }
+    }
+    db.prepare(`UPDATE kbs SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+  },
+  remove(id: string) {
+    db.prepare("DELETE FROM job_events WHERE job_id IN (SELECT id FROM jobs WHERE kb_id = ?)").run(id);
+    db.prepare("DELETE FROM jobs WHERE kb_id = ?").run(id);
+    db.prepare("DELETE FROM kbs WHERE id = ?").run(id);
+  },
+};
+
+// -------------------------------------------------------------------- jobs
+
+const toJob = (r: Row): Job => ({
+  id: r.id,
+  kbId: r.kb_id,
+  kbTitle: r.kb_title,
+  type: r.type,
+  status: r.status,
+  createdAt: r.created_at,
+  startedAt: r.started_at,
+  finishedAt: r.finished_at,
+  error: r.error,
+  costUsd: r.cost_usd,
+  numTurns: r.num_turns,
+  summary: r.summary,
+});
+
+export const jobs = {
+  list: (limit = 100): Job[] =>
+    (db.prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?").all(limit) as Row[]).map(toJob),
+  get(id: string): Job | null {
+    const r = db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as Row | undefined;
+    return r ? toJob(r) : null;
+  },
+  activeForKb(kbId: string): Job | null {
+    const r = db
+      .prepare("SELECT * FROM jobs WHERE kb_id = ? AND status IN ('queued', 'running') LIMIT 1")
+      .get(kbId) as Row | undefined;
+    return r ? toJob(r) : null;
+  },
+  create(kbId: string, kbTitle: string, type: JobType): Job {
+    const id = newId();
+    db.prepare("INSERT INTO jobs (id, kb_id, kb_title, type, status, created_at) VALUES (?, ?, ?, ?, 'queued', ?)").run(
+      id,
+      kbId,
+      kbTitle,
+      type,
+      now(),
+    );
+    return jobs.get(id)!;
+  },
+  setStatus(
+    id: string,
+    status: JobStatus,
+    extra: { error?: string | null; costUsd?: number | null; numTurns?: number | null; summary?: string | null } = {},
+  ) {
+    if (status === "running") {
+      db.prepare("UPDATE jobs SET status = ?, started_at = ? WHERE id = ?").run(status, now(), id);
+      return;
+    }
+    db.prepare(
+      "UPDATE jobs SET status = ?, finished_at = ?, error = ?, cost_usd = ?, num_turns = ?, summary = ? WHERE id = ?",
+    ).run(status, now(), extra.error ?? null, extra.costUsd ?? null, extra.numTurns ?? null, extra.summary ?? null, id);
+  },
+  addEvent(jobId: string, ev: Omit<JobEvent, "seq" | "ts">): JobEvent {
+    const row = db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM job_events WHERE job_id = ?").get(jobId) as Row;
+    const event: JobEvent = { seq: row.seq, ts: now(), ...ev };
+    db.prepare("INSERT INTO job_events (job_id, seq, ts, kind, message, tool, detail) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      jobId,
+      event.seq,
+      event.ts,
+      event.kind,
+      event.message,
+      event.tool ?? null,
+      event.detail ?? null,
+    );
+    return event;
+  },
+  events: (jobId: string, afterSeq = 0): JobEvent[] =>
+    (
+      db.prepare("SELECT * FROM job_events WHERE job_id = ? AND seq > ? ORDER BY seq").all(jobId, afterSeq) as Row[]
+    ).map((r) => ({
+      seq: r.seq,
+      ts: r.ts,
+      kind: r.kind,
+      message: r.message,
+      tool: r.tool ?? undefined,
+      detail: r.detail ?? undefined,
+    })),
+  /** Jobs cannot survive a server restart: the agent process is gone. */
+  failInterrupted() {
+    db.prepare(
+      "UPDATE jobs SET status = 'failed', finished_at = ?, error = 'The server was restarted while the job was running' WHERE status IN ('queued', 'running')",
+    ).run(now());
+    db.prepare("UPDATE kbs SET status = CASE WHEN page_count > 0 THEN 'ready' ELSE 'failed' END WHERE status IN ('queued', 'generating')").run();
+  },
+};
+
+// ------------------------------------------------------------------- chats
+
+const toChat = (r: Row): Chat => ({
+  id: r.id,
+  title: r.title,
+  scope: JSON.parse(r.scope),
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+const toMessage = (r: Row): ChatMessage => ({
+  id: r.id,
+  role: r.role,
+  content: r.content,
+  steps: JSON.parse(r.steps),
+  costUsd: r.cost_usd,
+  durationMs: r.duration_ms,
+  error: r.error,
+  createdAt: r.created_at,
+});
+
+export const chats = {
+  list: (): Chat[] => (db.prepare("SELECT * FROM chats ORDER BY updated_at DESC").all() as Row[]).map(toChat),
+  get(id: string): Chat | null {
+    const r = db.prepare("SELECT * FROM chats WHERE id = ?").get(id) as Row | undefined;
+    return r ? toChat(r) : null;
+  },
+  sessionId: (id: string): string | null =>
+    (db.prepare("SELECT agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined)?.agent_session_id ?? null,
+  create(scope: string[]): Chat {
+    const id = newId();
+    const ts = now();
+    db.prepare("INSERT INTO chats (id, title, scope, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?)").run(
+      id,
+      JSON.stringify(scope),
+      ts,
+      ts,
+    );
+    return chats.get(id)!;
+  },
+  update(id: string, patch: { title?: string; scope?: string[]; sessionId?: string | null }) {
+    const sets = ["updated_at = ?"];
+    const values: any[] = [now()];
+    if (patch.title !== undefined) (sets.push("title = ?"), values.push(patch.title));
+    if (patch.scope !== undefined) (sets.push("scope = ?"), values.push(JSON.stringify(patch.scope)));
+    if (patch.sessionId !== undefined) (sets.push("agent_session_id = ?"), values.push(patch.sessionId));
+    db.prepare(`UPDATE chats SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+  },
+  remove: (id: string) => void db.prepare("DELETE FROM chats WHERE id = ?").run(id),
+  messages: (chatId: string): ChatMessage[] =>
+    (db.prepare("SELECT * FROM chat_messages WHERE chat_id = ? ORDER BY created_at, rowid").all(chatId) as Row[]).map(
+      toMessage,
+    ),
+  addMessage(
+    chatId: string,
+    msg: { role: "user" | "assistant"; content: string; steps?: ChatStep[]; costUsd?: number | null; durationMs?: number | null; error?: string | null },
+  ): ChatMessage {
+    const id = newId();
+    db.prepare(
+      "INSERT INTO chat_messages (id, chat_id, role, content, steps, cost_usd, duration_ms, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(id, chatId, msg.role, msg.content, JSON.stringify(msg.steps ?? []), msg.costUsd ?? null, msg.durationMs ?? null, msg.error ?? null, now());
+    return toMessage(db.prepare("SELECT * FROM chat_messages WHERE id = ?").get(id) as Row);
+  },
+};

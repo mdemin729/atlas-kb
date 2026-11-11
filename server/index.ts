@@ -1,0 +1,405 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
+import path from "node:path";
+import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
+import { z } from "zod";
+import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
+import { checkAgent, describeProvider } from "./agent.ts";
+import { answer, isChatBusy, stopAnswer } from "./chat.ts";
+import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
+import { decrypt, encrypt } from "./crypto.ts";
+import { chats, connections, getSettings, jobs, kbs, saveSettings } from "./db.ts";
+import { gitVersion } from "./git.ts";
+import { cancel, enqueue, subscribe } from "./jobs.ts";
+import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
+import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
+
+jobs.failInterrupted();
+void writeCatalog();
+
+const app = new Hono();
+
+class HttpError extends Error {
+  status: 400 | 404 | 409;
+  constructor(status: 400 | 404 | 409, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+app.onError((err, c) => {
+  if (err instanceof HttpError) return c.json({ error: err.message }, err.status);
+  if (err instanceof z.ZodError) return c.json({ error: err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") }, 400);
+  console.error(err);
+  return c.json({ error: err.message || "Internal error" }, 500);
+});
+
+const slugify = (text: string) =>
+  text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "kb";
+
+function uniqueId(...candidates: string[]): string {
+  for (const candidate of candidates) {
+    const id = slugify(candidate);
+    if (!kbs.exists(id)) return id;
+  }
+  const base = slugify(candidates[candidates.length - 1]);
+  for (let n = 2; ; n++) if (!kbs.exists(`${base}-${n}`)) return `${base}-${n}`;
+}
+
+const run = (cmd: string, args: string[]) =>
+  new Promise<string | null>((resolve) =>
+    execFile(cmd, args, { timeout: 15_000, windowsHide: true }, (err, stdout) => resolve(err ? null : stdout.trim())),
+  );
+
+// ------------------------------------------------------------------ system
+
+app.get("/api/system", async (c) => {
+  const [git, claude, gh] = await Promise.all([gitVersion(), run("claude", ["--version"]), run("gh", ["--version"])]);
+  const info: SystemInfo = {
+    claudeAvailable: true, // the Agent SDK ships its own Claude Code binary
+    claudeVersion: claude?.split("\n")[0] ?? null,
+    gitVersion: git,
+    ghCliAvailable: !!gh,
+    dataDir: DATA_DIR,
+    provider: describeProvider(),
+  };
+  return c.json(info);
+});
+
+app.post("/api/system/agent-check", async (c) => c.json(await checkAgent()));
+
+app.get("/api/settings", (c) => c.json(getSettings()));
+
+app.put("/api/settings", async (c) => {
+  const patch = z
+    .object({
+      model: z.string().trim().max(100),
+      maxConcurrentJobs: z.number().int().min(1).max(8),
+    })
+    .partial()
+    .parse(await c.req.json());
+  return c.json(saveSettings(patch));
+});
+
+// ------------------------------------------------------------- connections
+
+app.get("/api/connections", (c) => c.json(connections.list()));
+
+const connectionInput = z.object({
+  provider: z.enum(["github", "gitlab"]),
+  host: z.string().trim().optional(),
+  token: z.string().trim().min(8),
+  label: z.string().trim().max(80).optional(),
+});
+
+async function addConnection(input: z.infer<typeof connectionInput>) {
+  const host = (input.host || (input.provider === "github" ? "github.com" : "gitlab.com"))
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .toLowerCase();
+  // The token is verified against the API before it is stored.
+  const username = await whoAmI(input.provider, host, input.token);
+  return connections.create({
+    provider: input.provider,
+    host,
+    label: input.label || `${username} @ ${host}`,
+    username,
+    tokenEnc: encrypt(input.token),
+    tokenHint: input.token.slice(-4),
+  });
+}
+
+app.post("/api/connections", async (c) => {
+  const input = connectionInput.parse(await c.req.json());
+  try {
+    return c.json(await addConnection(input), 201);
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
+});
+
+/** Convenience for a local setup: reuse the token the GitHub CLI is already logged in with. */
+app.post("/api/connections/import-gh", async (c) => {
+  const { host } = z.object({ host: z.string().trim().optional() }).parse(await c.req.json().catch(() => ({})));
+  const token = await run("gh", ["auth", "token", ...(host ? ["--hostname", host] : [])]);
+  if (!token) throw new HttpError(400, "GitHub CLI is not installed or not logged in (run `gh auth login`).");
+  try {
+    return c.json(await addConnection({ provider: "github", host, token, label: undefined }), 201);
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
+});
+
+app.delete("/api/connections/:id", (c) => {
+  connections.remove(c.req.param("id"));
+  forgetRepoCache(c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+app.get("/api/connections/:id/repos", async (c) => {
+  const conn = connections.get(c.req.param("id"));
+  const tokenEnc = conn && connections.tokenEnc(conn.id);
+  if (!conn || !tokenEnc) throw new HttpError(404, "Connection not found");
+  const page = Math.max(1, Number(c.req.query("page") ?? 1));
+  try {
+    const result = await listRepos(conn, decrypt(tokenEnc), c.req.query("search") ?? "", page);
+    const repos: RemoteRepo[] = result.repos.map((r) => ({ ...r, kbId: kbs.findByRepoUrl(r.url)?.id }));
+    return c.json({ repos, hasMore: result.hasMore });
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
+});
+
+// --------------------------------------------------------------------- kbs
+
+app.get("/api/kbs", (c) => c.json(kbs.list()));
+
+/** Adds one or many repositories; each gets a knowledge base and a generation job in the queue. */
+app.post("/api/kbs/repos", async (c) => {
+  const input = z
+    .object({
+      repos: z
+        .array(z.object({ url: z.string().min(3), connectionId: z.string().nullish(), branch: z.string().trim().nullish() }))
+        .min(1)
+        .max(200),
+    })
+    .parse(await c.req.json());
+  const created: string[] = [];
+  const skipped: { url: string; reason: string }[] = [];
+  for (const item of input.repos) {
+    let parsed;
+    try {
+      parsed = parseRepoUrl(item.url);
+    } catch (e) {
+      skipped.push({ url: item.url, reason: (e as Error).message });
+      continue;
+    }
+    const existing = kbs.findByRepoUrl(parsed.url);
+    if (existing) {
+      skipped.push({ url: parsed.url, reason: "A knowledge base for this repository already exists" });
+      continue;
+    }
+    const conn = item.connectionId ? connections.get(item.connectionId) : connections.findByHost(parsed.host);
+    const kb = kbs.create({
+      id: uniqueId(parsed.name, parsed.path),
+      kind: "repo",
+      title: parsed.name,
+      repoUrl: parsed.url,
+      provider: detectProvider(parsed.host, conn),
+      connectionId: conn?.id ?? null,
+      branch: item.branch || null,
+    });
+    enqueue(kb, "generate");
+    created.push(kb.id);
+  }
+  if (created.length === 0 && skipped.length > 0) throw new HttpError(400, skipped.map((s) => s.reason).join("; "));
+  return c.json({ created, skipped }, 201);
+});
+
+/** Creates a system-level knowledge base composed from existing ones. */
+app.post("/api/kbs/systems", async (c) => {
+  const input = z
+    .object({
+      title: z.string().trim().min(2).max(80),
+      description: z.string().trim().max(600).optional(),
+      focus: z.string().trim().max(1000).optional(),
+      sourceIds: z.array(z.string()).min(2).max(60),
+    })
+    .parse(await c.req.json());
+  const sources: KbSourceRef[] = [];
+  for (const id of new Set(input.sourceIds)) {
+    const source = kbs.get(id);
+    if (!source) throw new HttpError(400, `Unknown knowledge base: ${id}`);
+    if (source.pageCount === 0) throw new HttpError(400, `"${source.title}" has no pages yet; wait until it is generated.`);
+    sources.push({ id, title: source.title, kind: source.kind, generatedAt: source.generatedAt, commitSha: source.commitSha });
+  }
+  const kb = kbs.create({
+    id: uniqueId(input.title, `${input.title}-system`),
+    kind: "system",
+    title: input.title,
+    description: input.description ?? "",
+    focus: input.focus || null,
+    sources,
+  });
+  const job = enqueue(kb, "compose");
+  return c.json({ id: kb.id, jobId: job.id }, 201);
+});
+
+app.get("/api/kbs/:id", async (c) => {
+  const kb = kbs.get(c.req.param("id"));
+  if (!kb) throw new HttpError(404, "Knowledge base not found");
+  const detail: KbDetail = { ...kb, pages: await listPages(kbDir(kb.id)), usedBy: kbs.usedBy(kb.id) };
+  return c.json(detail);
+});
+
+app.get("/api/kbs/:id/page", async (c) => {
+  const page = await readPage(c.req.param("id"), c.req.query("path") ?? "index.md");
+  if (!page) throw new HttpError(404, "Page not found");
+  return c.json(page);
+});
+
+app.post("/api/kbs/:id/refresh", async (c) => {
+  const kb = kbs.get(c.req.param("id"));
+  if (!kb) throw new HttpError(404, "Knowledge base not found");
+  const { mode, sourceIds } = z
+    .object({ mode: z.enum(["update", "regenerate"]).default("update"), sourceIds: z.array(z.string()).min(2).optional() })
+    .parse(await c.req.json().catch(() => ({})));
+  if (kb.kind === "system") {
+    if (sourceIds) {
+      const refs = sourceIds
+        .map((id) => kbs.get(id))
+        .filter((s) => !!s && s.id !== kb.id)
+        .map((s) => ({ id: s!.id, title: s!.title, kind: s!.kind, generatedAt: null, commitSha: s!.commitSha }));
+      kbs.update(kb.id, { sources: refs });
+    }
+    return c.json(enqueue(kbs.get(kb.id)!, "compose"));
+  }
+  return c.json(enqueue(kb, mode === "update" ? "update" : "generate"));
+});
+
+app.delete("/api/kbs/:id", async (c) => {
+  const kb = kbs.get(c.req.param("id"));
+  if (!kb) throw new HttpError(404, "Knowledge base not found");
+  if (kb.activeJobId) throw new HttpError(409, "A job is running for this knowledge base. Cancel it first.");
+  kbs.remove(kb.id);
+  await removeKbFiles(kb.id);
+  await rm(path.join(REPO_DIR, kb.id), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+  await writeCatalog();
+  return c.json({ ok: true });
+});
+
+// -------------------------------------------------------------------- jobs
+
+app.get("/api/jobs", (c) => c.json(jobs.list()));
+
+app.get("/api/jobs/:id", (c) => {
+  const job = jobs.get(c.req.param("id"));
+  if (!job) throw new HttpError(404, "Job not found");
+  return c.json({ ...job, events: jobs.events(job.id) });
+});
+
+app.post("/api/jobs/:id/cancel", (c) => c.json({ ok: cancel(c.req.param("id")) }));
+
+/** Live progress: replays the stored log, then streams new events until the job ends. */
+app.get("/api/jobs/:id/events", (c) => {
+  const jobId = c.req.param("id");
+  if (!jobs.get(jobId)) throw new HttpError(404, "Job not found");
+  // EventSource resends the id of the last event it saw when it reconnects.
+  let lastSeq = Number(c.req.header("Last-Event-ID") ?? c.req.query("after") ?? 0) || 0;
+  return streamSSE(c, async (stream) => {
+    let closed = false;
+    const pending: Parameters<Parameters<typeof subscribe>[1]>[0][] = [];
+    let wake: (() => void) | null = null;
+    const unsubscribe = subscribe(jobId, (event) => {
+      pending.push(event);
+      wake?.();
+    });
+    stream.onAbort(() => {
+      closed = true;
+      wake?.();
+    });
+    try {
+      for (const event of jobs.events(jobId, lastSeq)) {
+        lastSeq = event.seq;
+        await stream.writeSSE({ id: String(event.seq), data: JSON.stringify(event) });
+      }
+      while (!closed) {
+        while (pending.length > 0) {
+          const event = pending.shift()!;
+          if (event.seq <= lastSeq) continue;
+          lastSeq = event.seq;
+          await stream.writeSSE({ id: String(event.seq), data: JSON.stringify(event) });
+        }
+        const status = jobs.get(jobId)?.status;
+        if (status !== "queued" && status !== "running") {
+          await stream.writeSSE({ event: "end", data: JSON.stringify({ status }) });
+          break;
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+          setTimeout(resolve, 15_000);
+        });
+        wake = null;
+        if (!closed && pending.length === 0) await stream.writeSSE({ event: "ping", data: "{}" });
+      }
+    } finally {
+      unsubscribe();
+    }
+  });
+});
+
+// ------------------------------------------------------------------- chats
+
+app.get("/api/chats", (c) => c.json(chats.list()));
+
+app.post("/api/chats", async (c) => {
+  const { scope } = z.object({ scope: z.array(z.string()).default([]) }).parse(await c.req.json().catch(() => ({})));
+  return c.json(chats.create(scope), 201);
+});
+
+app.get("/api/chats/:id", (c) => {
+  const chat = chats.get(c.req.param("id"));
+  if (!chat) throw new HttpError(404, "Chat not found");
+  return c.json({ ...chat, messages: chats.messages(chat.id), busy: isChatBusy(chat.id) });
+});
+
+app.patch("/api/chats/:id", async (c) => {
+  const patch = z
+    .object({ scope: z.array(z.string()).optional(), title: z.string().trim().min(1).max(120).optional() })
+    .parse(await c.req.json());
+  if (!chats.get(c.req.param("id"))) throw new HttpError(404, "Chat not found");
+  chats.update(c.req.param("id"), patch);
+  return c.json(chats.get(c.req.param("id")));
+});
+
+app.delete("/api/chats/:id", (c) => {
+  chats.remove(c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+/** Sends a question; the answer is streamed back as server-sent events on the same response. */
+app.post("/api/chats/:id/messages", async (c) => {
+  const chatId = c.req.param("id");
+  const { text } = z.object({ text: z.string().trim().min(1).max(8000) }).parse(await c.req.json());
+  if (!chats.get(chatId)) throw new HttpError(404, "Chat not found");
+  if (isChatBusy(chatId)) throw new HttpError(409, "An answer is already being prepared in this chat");
+  return streamSSE(c, async (stream) => {
+    let open = true;
+    // Leaving the page only stops the streaming; the answer is still finished and stored.
+    stream.onAbort(() => {
+      open = false;
+    });
+    await answer(chatId, text, (event) => {
+      if (open) void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
+    }).catch((e) => {
+      if (open) void stream.writeSSE({ data: JSON.stringify({ type: "error", message: (e as Error).message }) });
+    });
+    // Let queued writes flush before the stream closes.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+});
+
+app.post("/api/chats/:id/stop", (c) => c.json({ ok: stopAnswer(c.req.param("id")) }));
+
+// ------------------------------------------------------------------ static
+
+const dist = path.join(ROOT, "dist");
+if (existsSync(dist)) {
+  const root = path.relative(process.cwd(), dist) || ".";
+  app.use("/*", serveStatic({ root }));
+  // Client-side routes fall back to the SPA shell.
+  app.get("*", async (c) => c.html(await readFile(path.join(dist, "index.html"), "utf8")));
+}
+
+serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
+  console.log(`Atlas API listening on http://${info.address}:${info.port}  (data: ${DATA_DIR})`);
+});

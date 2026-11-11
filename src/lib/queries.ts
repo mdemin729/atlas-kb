@@ -1,0 +1,84 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import type { JobEvent, JobStatus } from "@shared/types";
+import { api } from "./api";
+
+// Server state lives in TanStack Query. Lists poll faster while something is running,
+// so cards and the sidebar follow job progress without a dedicated push channel.
+
+export function useKbs() {
+  return useQuery({
+    queryKey: ["kbs"],
+    queryFn: api.kbs,
+    refetchInterval: (query) => (query.state.data?.some((kb) => kb.activeJobId) ? 2500 : 20_000),
+  });
+}
+
+export function useKb(id: string | undefined) {
+  return useQuery({
+    queryKey: ["kb", id],
+    queryFn: () => api.kb(id!),
+    enabled: !!id,
+    refetchInterval: (query) => (query.state.data?.activeJobId ? 2500 : false),
+  });
+}
+
+export function useJobs() {
+  return useQuery({
+    queryKey: ["jobs"],
+    queryFn: api.jobs,
+    refetchInterval: (query) =>
+      query.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 2500 : 20_000,
+  });
+}
+
+export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: api.connections });
+export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: api.settings });
+export const useSystem = () => useQuery({ queryKey: ["system"], queryFn: api.system, staleTime: 60_000 });
+export const useChats = () => useQuery({ queryKey: ["chats"], queryFn: api.chats });
+
+/**
+ * Live event log of a job over Server-Sent Events. The server replays what was
+ * already logged, so opening the page mid-run shows the whole history.
+ */
+export function useJobEvents(jobId: string | null | undefined) {
+  const [events, setEvents] = useState<JobEvent[]>([]);
+  const [status, setStatus] = useState<JobStatus | "connecting">("connecting");
+  const queryClient = useQueryClient();
+  const seen = useRef(0);
+
+  useEffect(() => {
+    setEvents([]);
+    setStatus("connecting");
+    seen.current = 0;
+    if (!jobId) return;
+    const source = new EventSource(`/api/jobs/${jobId}/events`);
+    source.onmessage = (message) => {
+      const event = JSON.parse(message.data) as JobEvent;
+      if (event.seq <= seen.current) return;
+      seen.current = event.seq;
+      setStatus((s) => (s === "connecting" ? "running" : s));
+      setEvents((prev) => [...prev, event]);
+    };
+    source.addEventListener("end", (message) => {
+      setStatus((JSON.parse((message as MessageEvent).data) as { status: JobStatus }).status);
+      source.close();
+      void queryClient.invalidateQueries({ queryKey: ["kbs"] });
+      void queryClient.invalidateQueries({ queryKey: ["kb"] });
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    });
+    return () => source.close();
+  }, [jobId, queryClient]);
+
+  return { events, status };
+}
+
+/** Re-renders every second while `active`, for elapsed-time counters. */
+export function useTicker(active: boolean) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setTick((t) => t + 1), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+}

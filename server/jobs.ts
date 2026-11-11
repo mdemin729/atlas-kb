@@ -1,0 +1,352 @@
+import { EventEmitter } from "node:events";
+import { rm } from "node:fs/promises";
+import path from "node:path";
+import type { Job, JobEvent, JobType, Kb, KbSourceRef } from "../shared/types.ts";
+import { AgentError, runAgent, type AgentEvent } from "./agent.ts";
+import { KB_DIR, REPO_DIR, STAGING_DIR } from "./config.ts";
+import { decrypt } from "./crypto.ts";
+import { connections, getSettings, jobs, kbs } from "./db.ts";
+import { diffSummary, syncRepo } from "./git.ts";
+import { listPages, prepareStaging, promoteStaging, writeCatalog, writeManifest } from "./kb.ts";
+import { lintMermaid } from "./mermaidLint.ts";
+import { gitAuthEnv, parseRepoUrl } from "./providers.ts";
+import {
+  composeInstructions,
+  composePrompt,
+  generatePrompt,
+  generationInstructions,
+  mermaidRepairPrompt,
+  updatePrompt,
+} from "./prompts.ts";
+
+// An in-process job queue. Jobs are persisted (status + event log) so the UI can
+// replay progress after a reload, but execution state lives in this process:
+// a restart fails whatever was running. That is the right trade for a local PoC;
+// a production version would hand jobs to a durable queue and remote agent runners.
+
+const bus = new EventEmitter();
+bus.setMaxListeners(0);
+
+const queue: string[] = [];
+const running = new Map<string, AbortController>();
+
+export function subscribe(jobId: string, listener: (event: JobEvent) => void): () => void {
+  bus.on(jobId, listener);
+  return () => bus.off(jobId, listener);
+}
+
+function emit(jobId: string, ev: Omit<JobEvent, "seq" | "ts">) {
+  bus.emit(jobId, jobs.addEvent(jobId, ev));
+}
+
+export function enqueue(kb: Kb, type: JobType): Job {
+  const existing = jobs.activeForKb(kb.id);
+  if (existing) return existing;
+  const job = jobs.create(kb.id, kb.title, type);
+  kbs.update(kb.id, { status: "queued", lastError: null });
+  emit(job.id, { kind: "info", message: "Job queued" });
+  queue.push(job.id);
+  setImmediate(pump);
+  return job;
+}
+
+export function cancel(jobId: string): boolean {
+  const queuedAt = queue.indexOf(jobId);
+  if (queuedAt >= 0) {
+    queue.splice(queuedAt, 1);
+    finish(jobId, "cancelled", { error: "Cancelled by user" });
+    return true;
+  }
+  const controller = running.get(jobId);
+  if (!controller) return false;
+  // The agent process winds down on its own schedule (it can take a few seconds), so say that the request was heard.
+  if (!controller.signal.aborted) emit(jobId, { kind: "info", message: "Stop requested; waiting for the agent to shut down" });
+  controller.abort();
+  return true;
+}
+
+function pump() {
+  const limit = Math.max(1, getSettings().maxConcurrentJobs);
+  while (running.size < limit && queue.length > 0) {
+    const jobId = queue.shift()!;
+    const controller = new AbortController();
+    running.set(jobId, controller);
+    void execute(jobId, controller.signal).finally(() => {
+      running.delete(jobId);
+      pump();
+    });
+  }
+}
+
+function finish(
+  jobId: string,
+  status: "succeeded" | "failed" | "cancelled",
+  extra: { error?: string; costUsd?: number | null; numTurns?: number | null; summary?: string | null } = {},
+) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  jobs.setStatus(jobId, status, extra);
+  const kb = kbs.get(job.kbId);
+  if (kb) {
+    if (status === "succeeded") kbs.update(kb.id, { status: "ready", lastError: null });
+    else {
+      // A cancelled job is not a failure of the pages that are already there.
+      const keepQuiet = status === "cancelled" && kb.pageCount > 0;
+      kbs.update(kb.id, { status: kb.pageCount > 0 ? "ready" : "failed", lastError: keepQuiet ? null : (extra.error ?? null) });
+    }
+  }
+  emit(jobId, {
+    kind: status === "succeeded" ? "done" : "error",
+    message: status === "succeeded" ? "Done" : (extra.error ?? "The job failed"),
+  });
+}
+
+async function execute(jobId: string, signal: AbortSignal) {
+  const job = jobs.get(jobId);
+  const kb = job && kbs.get(job.kbId);
+  if (!job || !kb) return;
+  const stagingDir = path.join(STAGING_DIR, jobId);
+  jobs.setStatus(jobId, "running");
+  kbs.update(kb.id, { status: "generating" });
+  try {
+    const outcome = kb.kind === "repo" ? await runRepoJob(job, kb, stagingDir, signal) : await runComposeJob(job, kb, stagingDir, signal);
+    finish(jobId, "succeeded", outcome);
+  } catch (e) {
+    const cancelled = signal.aborted;
+    const message = e instanceof Error ? e.message : String(e);
+    if (!(e instanceof AgentError) && !cancelled) console.error(`[job ${jobId}]`, e);
+    finish(jobId, cancelled ? "cancelled" : "failed", { error: cancelled ? "Cancelled by user" : message });
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
+    await writeCatalog().catch(() => {});
+  }
+}
+
+interface Outcome {
+  costUsd: number | null;
+  numTurns: number | null;
+  summary: string | null;
+}
+
+/** Turns raw agent activity into the short progress lines the UI shows. */
+function progressReporter(jobId: string, roots: { label: string; dir: string }[]) {
+  const rel = (p: unknown): string => {
+    if (typeof p !== "string" || !p) return "";
+    const abs = path.resolve(p);
+    for (const root of roots) {
+      const r = path.relative(root.dir, abs);
+      if (!r.startsWith("..") && !path.isAbsolute(r)) return (root.label + r.split(path.sep).join("/")) || ".";
+    }
+    return p;
+  };
+  let changes = 0;
+  return {
+    /** How many times the agent wrote or edited a page. */
+    get changes() {
+      return changes;
+    },
+    onEvent(event: AgentEvent) {
+      if (event.type === "init") {
+        emit(jobId, { kind: "info", message: `Agent started (model ${event.model})` });
+      } else if (event.type === "text") {
+        const text = event.text.trim();
+        emit(jobId, { kind: "text", message: text.length > 600 ? `${text.slice(0, 600)}…` : text });
+      } else if (event.type === "tool") {
+        const input = event.input;
+        if (event.tool === "Write" || event.tool === "Edit") changes++;
+        const detail =
+          event.tool === "Read" || event.tool === "Write" || event.tool === "Edit"
+            ? rel(input.file_path)
+            : event.tool === "Glob"
+              ? String(input.pattern ?? "")
+              : event.tool === "Grep"
+                ? `${String(input.pattern ?? "")}${input.path ? ` in ${rel(input.path)}` : ""}`
+                : "";
+        emit(jobId, { kind: "tool", tool: event.tool, message: event.tool, detail });
+      }
+    },
+  };
+}
+
+/** Validates every diagram and gives the agent up to two chances to repair the broken ones. */
+async function repairMermaid(opts: {
+  jobId: string;
+  stagingDir: string;
+  cwd: string;
+  readDirs: string[];
+  instructions: string;
+  signal: AbortSignal;
+  onEvent: (e: AgentEvent) => void;
+}): Promise<{ costUsd: number; remaining: number }> {
+  let costUsd = 0;
+  let problems = await lintMermaid(opts.stagingDir);
+  for (let round = 1; round <= 2 && problems.length > 0; round++) {
+    emit(opts.jobId, {
+      kind: "phase",
+      message: `Diagram check: ${problems.length} failed to parse, the agent is repairing them (attempt ${round})`,
+    });
+    const fix = await runAgent({
+      prompt: mermaidRepairPrompt(opts.stagingDir, problems),
+      cwd: opts.cwd,
+      readDirs: opts.readDirs,
+      writeDir: opts.stagingDir,
+      instructions: opts.instructions,
+      maxTurns: 60,
+      signal: opts.signal,
+      onEvent: opts.onEvent,
+    });
+    costUsd += fix.costUsd ?? 0;
+    problems = await lintMermaid(opts.stagingDir);
+  }
+  emit(opts.jobId, {
+    kind: "info",
+    message:
+      problems.length === 0
+        ? "All Mermaid diagrams passed the syntax check"
+        : `Diagrams still failing after repair: ${problems.length} (${problems.map((p) => p.page).join(", ")})`,
+  });
+  return { costUsd, remaining: problems.length };
+}
+
+async function publish(kb: Kb, stagingDir: string, patch: Parameters<typeof kbs.update>[1], contentChanged = true) {
+  const pages = await listPages(stagingDir);
+  if (!pages.some((p) => p.path.toLowerCase() === "index.md")) {
+    throw new AgentError("The agent did not produce index.md, so the knowledge base was not saved.");
+  }
+  await promoteStaging(stagingDir, kb.id);
+  // generatedAt is the version stamp system knowledge bases compare against, so it moves only when pages did.
+  kbs.update(kb.id, {
+    ...patch,
+    pageCount: pages.length,
+    ...(contentChanged || !kb.generatedAt ? { generatedAt: new Date().toISOString() } : {}),
+  });
+  const fresh = kbs.get(kb.id)!;
+  // The description shown on cards comes from the index page's summary unless the user wrote one.
+  const indexSummary = pages.find((p) => p.path.toLowerCase() === "index.md")?.summary;
+  if (!fresh.description && indexSummary) kbs.update(kb.id, { description: indexSummary });
+  await writeManifest(kbs.get(kb.id)!, pages);
+  return pages.length;
+}
+
+async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal): Promise<Outcome> {
+  const parsed = parseRepoUrl(kb.repoUrl!);
+  const repoDir = path.join(REPO_DIR, kb.id);
+
+  emit(job.id, { kind: "phase", message: `Fetching repository ${parsed.path}` });
+  const conn = kb.connectionId ? connections.get(kb.connectionId) : connections.findByHost(parsed.host);
+  const tokenEnc = conn && connections.tokenEnc(conn.id);
+  const env = conn && tokenEnc ? gitAuthEnv(conn.provider, parsed.host, decrypt(tokenEnc)) : undefined;
+  const synced = await syncRepo({ url: parsed.url, dir: repoDir, branch: kb.branch, env });
+  if (signal.aborted) throw new AgentError("Cancelled by user");
+  emit(job.id, {
+    kind: "info",
+    message: `${synced.reused ? "Clone updated" : "Repository cloned"}: branch ${synced.branch}, commit ${synced.sha.slice(0, 10)}`,
+  });
+
+  // Incremental update is possible when there is a previous wiki and git can tell what changed since.
+  let diff = null;
+  if (job.type === "update" && kb.commitSha && kb.pageCount > 0) {
+    if (kb.commitSha === synced.sha) {
+      emit(job.id, { kind: "info", message: "No new commits since the knowledge base was generated" });
+      return { costUsd: 0, numTurns: 0, summary: "The knowledge base is already up to date: there are no new commits." };
+    }
+    diff = await diffSummary(repoDir, kb.commitSha, synced.sha);
+    if (!diff) emit(job.id, { kind: "info", message: "Could not compute the changes, falling back to full generation" });
+  }
+
+  await prepareStaging(stagingDir, diff ? kb.id : undefined);
+  const reporter = progressReporter(job.id, [
+    { label: "wiki/", dir: stagingDir },
+    { label: "", dir: repoDir },
+  ]);
+  const instructions = generationInstructions();
+  const base = { kb, repoDir, outDir: stagingDir, sha: synced.sha, branch: synced.branch };
+
+  emit(job.id, {
+    kind: "phase",
+    message: diff
+      ? `Incremental update: ${diff.files.length}${diff.truncated ? "+" : ""} changed files, ${diff.commits.length} commits`
+      : "The agent is exploring the repository and writing the knowledge base",
+  });
+  const result = await runAgent({
+    prompt: diff ? updatePrompt({ ...base, fromSha: kb.commitSha!, diff }) : generatePrompt(base),
+    cwd: repoDir,
+    writeDir: stagingDir,
+    instructions,
+    maxTurns: 400,
+    signal,
+    onEvent: reporter.onEvent,
+  });
+
+  const repair = await repairMermaid({
+    jobId: job.id,
+    stagingDir,
+    cwd: repoDir,
+    readDirs: [],
+    instructions,
+    signal,
+    onEvent: reporter.onEvent,
+  });
+
+  emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });
+  const contentChanged = !diff || reporter.changes > 0;
+  const pageCount = await publish(kb, stagingDir, { commitSha: synced.sha, branch: synced.branch }, contentChanged);
+  emit(job.id, {
+    kind: "info",
+    message: contentChanged ? `Pages in the knowledge base: ${pageCount}` : "No page needed changes; the knowledge base now tracks the new commit",
+  });
+  return { costUsd: (result.costUsd ?? 0) + repair.costUsd, numTurns: result.numTurns, summary: result.text.slice(0, 4000) };
+}
+
+async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal): Promise<Outcome> {
+  const sources = kb.sources.map((s) => kbs.get(s.id)).filter((s): s is Kb => !!s && s.pageCount > 0);
+  const missing = kb.sources.filter((s) => !sources.some((x) => x.id === s.id));
+  if (sources.length < 2) {
+    throw new AgentError("A system knowledge base needs at least two ready source knowledge bases.");
+  }
+  if (missing.length > 0) {
+    emit(job.id, { kind: "info", message: `Skipped sources that are not ready: ${missing.map((s) => s.title).join(", ")}` });
+  }
+
+  await writeCatalog();
+  await prepareStaging(stagingDir);
+  const reporter = progressReporter(job.id, [
+    { label: "wiki/", dir: stagingDir },
+    { label: "", dir: KB_DIR },
+  ]);
+  const instructions = composeInstructions();
+
+  emit(job.id, { kind: "phase", message: `The agent is reading ${sources.length} source knowledge bases and composing the system view` });
+  const result = await runAgent({
+    prompt: composePrompt({ kb, kbRoot: KB_DIR, outDir: stagingDir, sources }),
+    cwd: KB_DIR,
+    writeDir: stagingDir,
+    instructions,
+    maxTurns: 300,
+    signal,
+    onEvent: reporter.onEvent,
+  });
+
+  const repair = await repairMermaid({
+    jobId: job.id,
+    stagingDir,
+    cwd: KB_DIR,
+    readDirs: [],
+    instructions,
+    signal,
+    onEvent: reporter.onEvent,
+  });
+
+  emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });
+  // Remember exactly which version of each source this synthesis is based on, to detect staleness later.
+  const snapshot: KbSourceRef[] = sources.map((s) => ({
+    id: s.id,
+    title: s.title,
+    kind: s.kind,
+    generatedAt: s.generatedAt,
+    commitSha: s.commitSha,
+  }));
+  const pageCount = await publish(kb, stagingDir, { sources: snapshot });
+  emit(job.id, { kind: "info", message: `Pages in the knowledge base: ${pageCount}` });
+  return { costUsd: (result.costUsd ?? 0) + repair.costUsd, numTurns: result.numTurns, summary: result.text.slice(0, 4000) };
+}

@@ -1,0 +1,187 @@
+// Types shared between the API server and the web client.
+
+export type Provider = "github" | "gitlab" | "git";
+export type KbKind = "repo" | "system";
+export type KbStatus = "empty" | "queued" | "generating" | "ready" | "failed";
+export type JobType = "generate" | "update" | "compose";
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export interface Connection {
+  id: string;
+  provider: Exclude<Provider, "git">;
+  /** Web host, e.g. "github.com" or "gitlab.example.com". */
+  host: string;
+  label: string;
+  username: string;
+  /** Last characters of the token, for recognition only. The token itself never leaves the server. */
+  tokenHint: string;
+  createdAt: string;
+}
+
+export interface RemoteRepo {
+  fullName: string;
+  url: string;
+  description: string | null;
+  defaultBranch: string | null;
+  private: boolean;
+  updatedAt: string | null;
+  /** Set when a knowledge base for this repository already exists. */
+  kbId?: string;
+}
+
+export interface KbPageMeta {
+  /** Path relative to the KB root, forward slashes, e.g. "components/api.md". */
+  path: string;
+  title: string;
+  summary: string;
+  order: number;
+}
+
+export interface KbSourceRef {
+  id: string;
+  title: string;
+  kind: KbKind;
+  /** generatedAt of the source at the time this system KB was composed. */
+  generatedAt: string | null;
+  commitSha: string | null;
+}
+
+export interface Kb {
+  id: string;
+  kind: KbKind;
+  title: string;
+  description: string;
+  status: KbStatus;
+  // repo KBs
+  repoUrl: string | null;
+  provider: Provider | null;
+  connectionId: string | null;
+  branch: string | null;
+  commitSha: string | null;
+  // system KBs
+  sources: KbSourceRef[];
+  /** Free-form guidance the user gave when composing a system KB. */
+  focus: string | null;
+  pageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  generatedAt: string | null;
+  /** True when a source KB was regenerated after this system KB was composed. */
+  stale: boolean;
+  activeJobId: string | null;
+  lastError: string | null;
+}
+
+export interface KbDetail extends Kb {
+  pages: KbPageMeta[];
+  /** System KBs that include this KB as a source. */
+  usedBy: { id: string; title: string }[];
+}
+
+export interface KbPage {
+  path: string;
+  title: string;
+  summary: string;
+  /** Repo-relative files the page is based on (from frontmatter). */
+  sources: string[];
+  /** Markdown body without frontmatter. */
+  content: string;
+}
+
+export interface Job {
+  id: string;
+  kbId: string;
+  kbTitle: string;
+  type: JobType;
+  status: JobStatus;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  error: string | null;
+  costUsd: number | null;
+  numTurns: number | null;
+  summary: string | null;
+}
+
+export type JobEventKind =
+  | "phase" // high-level stage change: clone, analyze, write, finalize
+  | "tool" // the agent used a tool (read a file, wrote a page…)
+  | "text" // a short narration from the agent
+  | "info"
+  | "error"
+  | "done";
+
+export interface JobEvent {
+  seq: number;
+  ts: string;
+  kind: JobEventKind;
+  message: string;
+  /** Tool name for kind === "tool". */
+  tool?: string;
+  /** Extra detail, e.g. the path of a written page. */
+  detail?: string;
+}
+
+export interface ChatStep {
+  tool: string;
+  detail: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  steps: ChatStep[];
+  costUsd: number | null;
+  durationMs: number | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  /** KB ids the conversation is limited to; empty means all knowledge bases. */
+  scope: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatDetail extends Chat {
+  messages: ChatMessage[];
+  /** True while an answer is being generated for this chat. */
+  busy: boolean;
+}
+
+/** Events of the chat SSE stream. */
+export type ChatStreamEvent =
+  | { type: "start"; messageId: string }
+  | { type: "delta"; text: string }
+  | { type: "step"; step: ChatStep }
+  | { type: "done"; message: ChatMessage; chat: Chat }
+  | { type: "error"; message: string };
+
+export interface AppSettings {
+  /** Model alias passed to Claude Code; empty string means "Claude Code default". */
+  model: string;
+  maxConcurrentJobs: number;
+}
+
+export interface SystemInfo {
+  claudeAvailable: boolean;
+  claudeVersion: string | null;
+  gitVersion: string | null;
+  ghCliAvailable: boolean;
+  dataDir: string;
+  /** Which model provider the agent will use, judged from the server environment. */
+  provider: string;
+}
+
+export interface AgentCheck {
+  ok: boolean;
+  model: string | null;
+  provider: string;
+  claudeCodeVersion: string | null;
+  reply: string | null;
+  error: string | null;
+}

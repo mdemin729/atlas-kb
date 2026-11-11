@@ -1,0 +1,125 @@
+import type {
+  AgentCheck,
+  AppSettings,
+  Chat,
+  ChatDetail,
+  ChatStreamEvent,
+  Connection,
+  Job,
+  JobEvent,
+  Kb,
+  KbDetail,
+  KbPage,
+  RemoteRepo,
+  SystemInfo,
+} from "@shared/types";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function http<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`;
+    try {
+      message = ((await res.json()) as { error?: string }).error ?? message;
+    } catch {
+      // not JSON: keep the status line
+    }
+    throw new ApiError(res.status, message);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  system: () => http<SystemInfo>("GET", "/api/system"),
+  agentCheck: () => http<AgentCheck>("POST", "/api/system/agent-check"),
+  settings: () => http<AppSettings>("GET", "/api/settings"),
+  saveSettings: (patch: Partial<AppSettings>) => http<AppSettings>("PUT", "/api/settings", patch),
+
+  connections: () => http<Connection[]>("GET", "/api/connections"),
+  addConnection: (input: { provider: "github" | "gitlab"; host?: string; token: string; label?: string }) =>
+    http<Connection>("POST", "/api/connections", input),
+  importGhConnection: () => http<Connection>("POST", "/api/connections/import-gh", {}),
+  removeConnection: (id: string) => http<{ ok: boolean }>("DELETE", `/api/connections/${id}`),
+  connectionRepos: (id: string, search: string, page: number) =>
+    http<{ repos: RemoteRepo[]; hasMore: boolean }>(
+      "GET",
+      `/api/connections/${id}/repos?${new URLSearchParams({ search, page: String(page) })}`,
+    ),
+
+  kbs: () => http<Kb[]>("GET", "/api/kbs"),
+  kb: (id: string) => http<KbDetail>("GET", `/api/kbs/${id}`),
+  kbPage: (id: string, path: string) => http<KbPage>("GET", `/api/kbs/${id}/page?${new URLSearchParams({ path })}`),
+  addRepos: (input: { repos: { url: string; connectionId?: string | null; branch?: string | null }[] }) =>
+    http<{ created: string[]; skipped: { url: string; reason: string }[] }>("POST", "/api/kbs/repos", input),
+  composeSystem: (input: { title: string; description?: string; focus?: string; sourceIds: string[] }) =>
+    http<{ id: string; jobId: string }>("POST", "/api/kbs/systems", input),
+  refreshKb: (id: string, mode: "update" | "regenerate") => http<Job>("POST", `/api/kbs/${id}/refresh`, { mode }),
+  removeKb: (id: string) => http<{ ok: boolean }>("DELETE", `/api/kbs/${id}`),
+
+  jobs: () => http<Job[]>("GET", "/api/jobs"),
+  job: (id: string) => http<Job & { events: JobEvent[] }>("GET", `/api/jobs/${id}`),
+  cancelJob: (id: string) => http<{ ok: boolean }>("POST", `/api/jobs/${id}/cancel`),
+
+  chats: () => http<Chat[]>("GET", "/api/chats"),
+  chat: (id: string) => http<ChatDetail>("GET", `/api/chats/${id}`),
+  createChat: (scope: string[]) => http<Chat>("POST", "/api/chats", { scope }),
+  updateChat: (id: string, patch: { scope?: string[]; title?: string }) => http<Chat>("PATCH", `/api/chats/${id}`, patch),
+  removeChat: (id: string) => http<{ ok: boolean }>("DELETE", `/api/chats/${id}`),
+  stopChat: (id: string) => http<{ ok: boolean }>("POST", `/api/chats/${id}/stop`),
+};
+
+/**
+ * Sends a chat message and reads the answer as server-sent events from the POST response.
+ * (EventSource cannot POST, so the stream is parsed by hand.)
+ */
+export async function streamChat(
+  chatId: string,
+  text: string,
+  onEvent: (event: ChatStreamEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`/api/chats/${chatId}/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    let message = `${res.status} ${res.statusText}`;
+    try {
+      message = ((await res.json()) as { error?: string }).error ?? message;
+    } catch {
+      // keep the status line
+    }
+    throw new ApiError(res.status, message);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let boundary: number;
+    while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary).replace(/^\r?\n\r?\n/, "");
+      const data = frame
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      if (data) onEvent(JSON.parse(data) as ChatStreamEvent);
+    }
+  }
+}
