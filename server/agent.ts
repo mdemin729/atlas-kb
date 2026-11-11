@@ -1,6 +1,6 @@
 import path from "node:path";
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentCheck } from "../shared/types.ts";
+import type { AgentCheck, ModelList } from "../shared/types.ts";
 import { CLAUDE_PATH } from "./config.ts";
 import { getSettings } from "./db.ts";
 import { isInside } from "./kb.ts";
@@ -30,6 +30,8 @@ export interface AgentRun {
   instructions: string;
   /** Use only `instructions` as the system prompt (for the Q&A agent, which is not a coding task). */
   plainSystemPrompt?: boolean;
+  /** Model alias or id for this run; when omitted, the model from Settings is used. */
+  model?: string | null;
   resume?: string | null;
   persistSession?: boolean;
   maxTurns?: number;
@@ -83,7 +85,7 @@ function toolPath(input: Record<string, unknown>, cwd: string): string {
 }
 
 export async function runAgent(run: AgentRun): Promise<AgentResult> {
-  const settings = getSettings();
+  const model = run.model || getSettings().model;
   const abortController = new AbortController();
   const onAbort = () => abortController.abort();
   if (run.signal.aborted) abortController.abort();
@@ -134,7 +136,7 @@ export async function runAgent(run: AgentRun): Promise<AgentResult> {
     abortController,
     env: agentEnv(),
     ...(run.resume ? { resume: run.resume } : {}),
-    ...(settings.model ? { model: settings.model } : {}),
+    ...(model ? { model } : {}),
     ...(CLAUDE_PATH ? { pathToClaudeCodeExecutable: CLAUDE_PATH } : {}),
   };
 
@@ -224,6 +226,79 @@ export function describeProvider(env: NodeJS.ProcessEnv = agentEnv()): string {
   if (env.CLAUDE_CODE_USE_FOUNDRY) return "Microsoft Foundry";
   if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) return "Anthropic API key";
   return "Claude Code user settings / login";
+}
+
+// Aliases are version-less names that Claude Code maps to a model itself, so the same
+// choice works with any provider. They are the offer when Claude Code cannot be asked.
+const ALIAS_ORDER = ["fable", "opus", "sonnet", "haiku"];
+const FALLBACK_MODELS: ModelList = {
+  defaultModel: null,
+  models: ALIAS_ORDER.map((value) => ({
+    value,
+    label: value[0].toUpperCase() + value.slice(1),
+    description: "",
+    resolved: null,
+    alias: true,
+  })),
+};
+
+let modelList: Promise<ModelList> | null = null;
+
+/** The models Claude Code offers on this machine. Asked once per server run; costs no model usage. */
+export function listModels(): Promise<ModelList> {
+  modelList ??= loadModels().catch(() => {
+    modelList = null; // try again on the next request
+    return FALLBACK_MODELS;
+  });
+  return modelList;
+}
+
+async function loadModels(): Promise<ModelList> {
+  const abortController = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Claude Code did not answer in time")), 30_000);
+  });
+  // A streaming prompt that never yields: Claude Code starts and answers control requests,
+  // but no turn runs, so nothing is sent to a model.
+  async function* idle(): AsyncGenerator<never> {
+    await new Promise<void>((resolve) => abortController.signal.addEventListener("abort", () => resolve(), { once: true }));
+  }
+  const session = query({
+    prompt: idle(),
+    options: {
+      tools: [],
+      settingSources: SETTING_SOURCES,
+      strictMcpConfig: true,
+      persistSession: false,
+      abortController,
+      env: agentEnv(),
+      ...(CLAUDE_PATH ? { pathToClaudeCodeExecutable: CLAUDE_PATH } : {}),
+    },
+  });
+  try {
+    const rows = await Promise.race([session.supportedModels(), timeout]);
+    const rank = (value: string) => {
+      const index = ALIAS_ORDER.indexOf(value);
+      return index < 0 ? ALIAS_ORDER.length : index;
+    };
+    const models = rows
+      .filter((row) => row.value !== "default")
+      .map((row) => ({
+        value: row.value,
+        label: row.displayName,
+        description: row.description ?? "",
+        resolved: row.resolvedModel ?? null,
+        alias: !/\d/.test(row.value), // a full model id always carries a version
+      }))
+      .sort((a, b) => Number(b.alias) - Number(a.alias) || rank(a.value) - rank(b.value));
+    if (models.length === 0) return FALLBACK_MODELS;
+    return { defaultModel: rows.find((row) => row.value === "default")?.description || null, models };
+  } finally {
+    clearTimeout(timer);
+    abortController.abort();
+    session.close();
+  }
 }
 
 /** A one-turn round trip that proves the agent can start and reach its model provider. */

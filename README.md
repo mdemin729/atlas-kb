@@ -40,6 +40,10 @@ Claude Code settings, so it uses whatever Claude Code is configured for on the m
 
 Settings → *Run agent check* does a one-turn round trip and shows the provider, model and any error.
 
+The model is chosen in Settings and can be overridden per chat in Ask. Both lists come from Claude Code
+itself, so they show what this machine's provider offers; a model id that is not listed can be typed in
+as a custom one.
+
 ### Repository access
 
 Public repositories need nothing. For private ones add a connection in Settings: a read-only token

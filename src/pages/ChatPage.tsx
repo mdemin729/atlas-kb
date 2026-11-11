@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Boxes, Check, ChevronRight, CircleAlert, Copy, FileSearch, FileText, GitBranch, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowUp, Boxes, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Cpu, FileSearch, FileText, GitBranch, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router";
@@ -8,7 +8,7 @@ import type { ChatDetail, ChatMessage, ChatStep, Kb } from "@shared/types";
 import { Markdown } from "@/components/Markdown";
 import { Button, Checkbox, EmptyState, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
 import { api, streamChat } from "@/lib/api";
-import { useChats, useKbs } from "@/lib/queries";
+import { useChats, useKbs, useModels, useSettings } from "@/lib/queries";
 import { cn, formatCost, formatDuration, timeAgo } from "@/lib/utils";
 
 function stepLabel(step: ChatStep): string {
@@ -95,6 +95,7 @@ function AssistantAvatar() {
 }
 
 function Message({ message }: { message: ChatMessage }) {
+  const models = useModels();
   if (message.role === "user") {
     return (
       <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="flex justify-end">
@@ -123,7 +124,9 @@ function Message({ message }: { message: ChatMessage }) {
         <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
           {message.content && <CopyButton text={message.content} />}
           <span className="opacity-0 transition-opacity group-hover:opacity-100">
-            {[formatDuration(message.durationMs), formatCost(message.costUsd)].filter(Boolean).join(" · ")}
+            {[message.model && (models.find(message.model)?.label ?? message.model), formatDuration(message.durationMs), formatCost(message.costUsd)]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         </div>
       </div>
@@ -138,8 +141,8 @@ function ScopePicker({ kbs, scope, onChange }: { kbs: Kb[]; scope: string[]; onC
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-          <Library className="size-3.5" /> {label}
+        <button className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+          <Library className="size-3.5 shrink-0" /> <span className="truncate">{label}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-80 p-1.5">
@@ -153,6 +156,65 @@ function ScopePicker({ kbs, scope, onChange }: { kbs: Kb[]; scope: string[]; onC
             </label>
           ))}
           {kbs.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground">No knowledge bases yet.</p>}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Which model answers in this chat: the one from Settings, or one picked for this conversation. */
+function ModelPicker({ model, onChange }: { model: string | null; onChange: (model: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const models = useModels();
+  const { data: settings } = useSettings();
+  const inherited = settings?.model
+    ? (models.find(settings.model)?.label ?? settings.model)
+    : (models.defaultModel ?? "Claude Code's default");
+  const current = model ? models.find(model) : undefined;
+  const label = model ? (current?.label ?? model) : inherited;
+  const options = models.models.filter((m) => m.alias);
+  const pick = (value: string | null) => {
+    onChange(value);
+    setOpen(false);
+  };
+  const row = "flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent";
+  const mark = (on: boolean) => <Check className={cn("mt-0.5 size-3.5 shrink-0 text-primary", !on && "invisible")} />;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          aria-label="Model"
+          className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <Cpu className="size-3.5 shrink-0" /> <span className="max-w-40 truncate">{label}</span>
+          <ChevronDown className="size-3 shrink-0 opacity-70" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" side="top" className="w-72 p-1.5">
+        <div className="px-2 py-1.5 text-xs text-muted-foreground">The model that answers in this chat. It can be changed between questions.</div>
+        <div role="listbox" aria-label="Model" className="max-h-72 overflow-y-auto">
+          <button role="option" aria-selected={!model} className={row} onClick={() => pick(null)}>
+            {mark(!model)}
+            <span className="min-w-0">
+              <span className="block">Same as Settings</span>
+              <span className="block truncate text-xs text-muted-foreground">{inherited}</span>
+            </span>
+          </button>
+          {options.map((m) => (
+            <button key={m.value} role="option" aria-selected={current === m} className={row} onClick={() => pick(m.value)}>
+              {mark(current === m)}
+              <span className="min-w-0">
+                <span className="block">{m.label}</span>
+                {m.description && <span className="block truncate text-xs text-muted-foreground">{m.description}</span>}
+              </span>
+            </button>
+          ))}
+          {model && !(current && options.includes(current)) && (
+            <div className={cn(row, "hover:bg-transparent")}>
+              {mark(true)}
+              <span className="min-w-0 truncate">{label}</span>
+            </div>
+          )}
         </div>
       </PopoverContent>
     </Popover>
@@ -183,6 +245,7 @@ export function ChatPage() {
 
   const [draft, setDraft] = useState("");
   const [newScope, setNewScope] = useState<string[]>([]);
+  const [newModel, setNewModel] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -190,6 +253,7 @@ export function ChatPage() {
   const input = useRef<HTMLTextAreaElement>(null);
 
   const scope = chatId ? (chat.data?.scope ?? []) : newScope;
+  const model = chatId ? (chat.data?.model ?? null) : newModel;
 
   const send = useCallback(
     async (id: string, text: string) => {
@@ -218,7 +282,7 @@ export function ChatPage() {
                         ...old.messages,
                         ...(old.messages.some((m) => m.role === "user" && m.content === text && m.createdAt >= event.chat.createdAt && old.messages.at(-1) === m)
                           ? []
-                          : [{ id: `local-${Date.now()}`, role: "user" as const, content: text, steps: [], costUsd: null, durationMs: null, error: null, createdAt: new Date().toISOString() }]),
+                          : [{ id: `local-${Date.now()}`, role: "user" as const, content: text, steps: [], costUsd: null, durationMs: null, model: null, error: null, createdAt: new Date().toISOString() }]),
                         event.message,
                       ],
                     }
@@ -259,7 +323,7 @@ export function ChatPage() {
   }, [pending?.text, pending?.steps.length, chat.data?.messages.length]);
 
   const create = useMutation({
-    mutationFn: (text: string) => api.createChat(newScope).then((created) => ({ created, text })),
+    mutationFn: (text: string) => api.createChat(newScope, newModel).then((created) => ({ created, text })),
     onSuccess: ({ created, text }) => {
       void queryClient.invalidateQueries({ queryKey: ["chats"] });
       navigate(`/chat/${created.id}`, { state: { ask: text } });
@@ -277,6 +341,11 @@ export function ChatPage() {
     if (!chatId) return setNewScope(next);
     queryClient.setQueryData<ChatDetail>(["chat", chatId], (old) => (old ? { ...old, scope: next } : old));
     void api.updateChat(chatId, { scope: next });
+  };
+  const setModel = (next: string | null) => {
+    if (!chatId) return setNewModel(next);
+    queryClient.setQueryData<ChatDetail>(["chat", chatId], (old) => (old ? { ...old, model: next } : old));
+    void api.updateChat(chatId, { model: next });
   };
 
   const submit = (text = draft) => {
@@ -440,8 +509,11 @@ export function ChatPage() {
               }}
               className="block max-h-[200px] w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground/70"
             />
-            <div className="flex items-center justify-between px-2.5 pb-2.5 pt-1">
-              <ScopePicker kbs={kbs} scope={scope} onChange={setScope} />
+            <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+              <div className="flex min-w-0 items-center gap-0.5">
+                <ScopePicker kbs={kbs} scope={scope} onChange={setScope} />
+                <ModelPicker model={model} onChange={setModel} />
+              </div>
               {pending || remoteBusy ? (
                 <Button size="icon" variant="secondary" className="size-8 rounded-full" onClick={() => chatId && void api.stopChat(chatId)} aria-label="Stop">
                   <Square className="!size-3 fill-current" />

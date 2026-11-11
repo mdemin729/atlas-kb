@@ -51,7 +51,8 @@ a server change.
   be made in `server/prompts.ts` (what the agent writes), `server/kb.ts` (how pages are parsed) and
   `src/components/Markdown.tsx` (how links and citations are rendered) together.
 - **No database migrations.** Tables are created with `CREATE TABLE IF NOT EXISTS`. A changed column does
-  not reach an existing `data/atlas.db`; handle that explicitly or say that `data/` must be reset.
+  not reach an existing `data/atlas.db`; handle that explicitly (a new column also goes through
+  `ensureColumn` in `server/db.ts`) or say that `data/` must be reset.
 - **Icons:** `lucide-react` has no brand icons; GitHub and GitLab marks are in `src/components/icons.tsx`.
 
 ## Running the agent costs real usage

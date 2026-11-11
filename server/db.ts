@@ -90,6 +90,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     scope TEXT NOT NULL DEFAULT '[]',
+    model TEXT,
     agent_session_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -103,6 +104,7 @@ db.exec(`
     steps TEXT NOT NULL DEFAULT '[]',
     cost_usd REAL,
     duration_ms INTEGER,
+    model TEXT,
     error TEXT,
     created_at TEXT NOT NULL
   );
@@ -110,6 +112,18 @@ db.exec(`
 `);
 
 type Row = Record<string, any>;
+
+/**
+ * There are no migrations, and CREATE TABLE IF NOT EXISTS leaves an existing table as it is.
+ * A column added after the first release is declared above and also added here, so that a
+ * database created by an older version gets it.
+ */
+function ensureColumn(table: string, column: string, definition: string) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+  if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+ensureColumn("chats", "model", "TEXT");
+ensureColumn("chat_messages", "model", "TEXT");
 const now = () => new Date().toISOString();
 export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
@@ -416,6 +430,7 @@ const toChat = (r: Row): Chat => ({
   id: r.id,
   title: r.title,
   scope: JSON.parse(r.scope),
+  model: r.model ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -427,6 +442,7 @@ const toMessage = (r: Row): ChatMessage => ({
   steps: JSON.parse(r.steps),
   costUsd: r.cost_usd,
   durationMs: r.duration_ms,
+  model: r.model ?? null,
   error: r.error,
   createdAt: r.created_at,
 });
@@ -439,22 +455,24 @@ export const chats = {
   },
   sessionId: (id: string): string | null =>
     (db.prepare("SELECT agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined)?.agent_session_id ?? null,
-  create(scope: string[]): Chat {
+  create(scope: string[], model: string | null = null): Chat {
     const id = newId();
     const ts = now();
-    db.prepare("INSERT INTO chats (id, title, scope, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?)").run(
+    db.prepare("INSERT INTO chats (id, title, scope, model, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?, ?)").run(
       id,
       JSON.stringify(scope),
+      model,
       ts,
       ts,
     );
     return chats.get(id)!;
   },
-  update(id: string, patch: { title?: string; scope?: string[]; sessionId?: string | null }) {
+  update(id: string, patch: { title?: string; scope?: string[]; model?: string | null; sessionId?: string | null }) {
     const sets = ["updated_at = ?"];
     const values: any[] = [now()];
     if (patch.title !== undefined) (sets.push("title = ?"), values.push(patch.title));
     if (patch.scope !== undefined) (sets.push("scope = ?"), values.push(JSON.stringify(patch.scope)));
+    if (patch.model !== undefined) (sets.push("model = ?"), values.push(patch.model));
     if (patch.sessionId !== undefined) (sets.push("agent_session_id = ?"), values.push(patch.sessionId));
     db.prepare(`UPDATE chats SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
   },
@@ -465,12 +483,31 @@ export const chats = {
     ),
   addMessage(
     chatId: string,
-    msg: { role: "user" | "assistant"; content: string; steps?: ChatStep[]; costUsd?: number | null; durationMs?: number | null; error?: string | null },
+    msg: {
+      role: "user" | "assistant";
+      content: string;
+      steps?: ChatStep[];
+      costUsd?: number | null;
+      durationMs?: number | null;
+      model?: string | null;
+      error?: string | null;
+    },
   ): ChatMessage {
     const id = newId();
     db.prepare(
-      "INSERT INTO chat_messages (id, chat_id, role, content, steps, cost_usd, duration_ms, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(id, chatId, msg.role, msg.content, JSON.stringify(msg.steps ?? []), msg.costUsd ?? null, msg.durationMs ?? null, msg.error ?? null, now());
+      "INSERT INTO chat_messages (id, chat_id, role, content, steps, cost_usd, duration_ms, model, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      id,
+      chatId,
+      msg.role,
+      msg.content,
+      JSON.stringify(msg.steps ?? []),
+      msg.costUsd ?? null,
+      msg.durationMs ?? null,
+      msg.model ?? null,
+      msg.error ?? null,
+      now(),
+    );
     return toMessage(db.prepare("SELECT * FROM chat_messages WHERE id = ?").get(id) as Row);
   },
 };

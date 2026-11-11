@@ -8,7 +8,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
-import { checkAgent, describeProvider } from "./agent.ts";
+import { checkAgent, describeProvider, listModels } from "./agent.ts";
 import { answer, isChatBusy, stopAnswer } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
@@ -76,6 +76,8 @@ app.get("/api/system", async (c) => {
 });
 
 app.post("/api/system/agent-check", async (c) => c.json(await checkAgent()));
+
+app.get("/api/models", async (c) => c.json(await listModels()));
 
 app.get("/api/settings", (c) => c.json(getSettings()));
 
@@ -341,9 +343,19 @@ app.get("/api/jobs/:id/events", (c) => {
 
 app.get("/api/chats", (c) => c.json(chats.list()));
 
+/** A chat's own model: an alias or id, or null (also an empty string) to follow Settings. */
+const chatModel = z
+  .string()
+  .trim()
+  .max(100)
+  .nullable()
+  .transform((value) => value || null);
+
 app.post("/api/chats", async (c) => {
-  const { scope } = z.object({ scope: z.array(z.string()).default([]) }).parse(await c.req.json().catch(() => ({})));
-  return c.json(chats.create(scope), 201);
+  const { scope, model } = z
+    .object({ scope: z.array(z.string()).default([]), model: chatModel.default(null) })
+    .parse(await c.req.json().catch(() => ({})));
+  return c.json(chats.create(scope, model), 201);
 });
 
 app.get("/api/chats/:id", (c) => {
@@ -354,7 +366,11 @@ app.get("/api/chats/:id", (c) => {
 
 app.patch("/api/chats/:id", async (c) => {
   const patch = z
-    .object({ scope: z.array(z.string()).optional(), title: z.string().trim().min(1).max(120).optional() })
+    .object({
+      scope: z.array(z.string()).optional(),
+      title: z.string().trim().min(1).max(120).optional(),
+      model: chatModel.optional(),
+    })
     .parse(await c.req.json());
   if (!chats.get(c.req.param("id"))) throw new HttpError(404, "Chat not found");
   chats.update(c.req.param("id"), patch);

@@ -42,6 +42,7 @@ export async function answer(
   const scope = chat.scope.map((id) => all.find((kb) => kb.id === id)).filter((kb): kb is Kb => !!kb);
   const steps: ChatStep[] = [];
   let streamed = "";
+  let usedModel: string | null = null;
   const started = Date.now();
 
   const rel = (p: unknown) => {
@@ -57,13 +58,17 @@ export async function answer(
       cwd: KB_DIR,
       instructions: chatInstructions({ scope, all }),
       plainSystemPrompt: true,
+      // A chat can pick its own model; the session is resumed with it, so it may change between questions.
+      model: chat.model,
       resume: chats.sessionId(chatId),
       persistSession: true,
       maxTurns: 60,
       streamText: true,
       signal,
       onEvent(event) {
-        if (event.type === "text-start") {
+        if (event.type === "init") {
+          usedModel = event.model;
+        } else if (event.type === "text-start") {
           // Text written before a tool call and the text after it are separate blocks.
           if (streamed && !streamed.endsWith("\n\n")) {
             streamed += "\n\n";
@@ -94,6 +99,7 @@ export async function answer(
       steps,
       costUsd: result.costUsd,
       durationMs: Date.now() - started,
+      model: usedModel,
     });
     chats.update(chatId, { sessionId: result.sessionId });
     send({ type: "done", message, chat: chats.get(chatId)! });
@@ -105,6 +111,7 @@ export async function answer(
       content: streamed.trim(),
       steps,
       durationMs: Date.now() - started,
+      model: usedModel,
       error: text,
     });
     chats.update(chatId, {});

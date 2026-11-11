@@ -7,8 +7,11 @@ import type { AppSettings, Connection } from "@shared/types";
 import { Github, Gitlab } from "@/components/icons";
 import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Select } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useConnections, useSettings, useSystem } from "@/lib/queries";
+import { useConnections, useModels, useSettings, useSystem } from "@/lib/queries";
 import { timeAgo } from "@/lib/utils";
+
+/** Select value that reveals a free-text field; never stored as a model. */
+const CUSTOM_MODEL = "__custom__";
 
 function Section({ icon, title, description, children, action }: { icon: ReactNode; title: string; description: ReactNode; children: ReactNode; action?: ReactNode }) {
   return (
@@ -143,15 +146,37 @@ export function SettingsPage() {
   const { data: settings } = useSettings();
   const { data: connections = [] } = useConnections();
   const [addOpen, setAddOpen] = useState(false);
-  const [model, setModel] = useState("");
-
-  useEffect(() => setModel(settings?.model ?? ""), [settings?.model]);
+  const models = useModels();
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customDraft, setCustomDraft] = useState("");
 
   const save = useMutation({
     mutationFn: (patch: Partial<AppSettings>) => api.saveSettings(patch),
     onSuccess: (next) => queryClient.setQueryData(["settings"], next),
     onError: (e) => toast.error("Could not save", { description: (e as Error).message }),
   });
+
+  // The stored model is one of the listed ones, or a custom id typed by hand (a provider-specific
+  // id, for example). Until the list has loaded, a stored value is shown as it is.
+  const stored = settings?.model ?? "";
+  const known = models.find(stored);
+  const pinned = models.models.filter((m) => !m.alias);
+  const unlisted = !!stored && !known;
+  const isCustom = customOpen || (unlisted && models.isSuccess);
+  const selected = isCustom ? CUSTOM_MODEL : unlisted ? stored : (known?.value ?? "");
+  useEffect(() => {
+    if (!customOpen) setCustomDraft(stored);
+  }, [stored, customOpen]);
+  const saveCustom = () => {
+    const next = customDraft.trim();
+    if (next) {
+      if (next !== stored) save.mutate({ model: next });
+      return;
+    }
+    // Left empty: keep a listed model as it was; a custom id that was cleared falls back to the default.
+    if (unlisted) save.mutate({ model: "" });
+    setCustomOpen(false);
+  };
   const check = useMutation({ mutationFn: api.agentCheck });
   const importGh = useMutation({
     mutationFn: api.importGhConnection,
@@ -257,20 +282,55 @@ export function SettingsPage() {
           )}
 
           <div className="mt-6 grid gap-4 border-t pt-5 sm:grid-cols-2">
-            <Field label="Model" hint="Alias or full model id. Empty uses Claude Code's default.">
-              <Input
-                placeholder="default"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                onBlur={() => model !== (settings?.model ?? "") && save.mutate({ model })}
-                list="model-suggestions"
-                spellCheck={false}
-              />
-              <datalist id="model-suggestions">
-                <option value="opus" />
-                <option value="sonnet" />
-                <option value="haiku" />
-              </datalist>
+            <Field
+              label="Model"
+              hint="Writes the knowledge bases and answers in Ask, unless a chat picks its own model. The list comes from Claude Code on this machine."
+            >
+              <Select
+                value={selected}
+                onChange={(e) => {
+                  if (e.target.value === CUSTOM_MODEL) {
+                    setCustomDraft(known ? "" : stored);
+                    setCustomOpen(true);
+                  } else {
+                    setCustomOpen(false);
+                    save.mutate({ model: e.target.value });
+                  }
+                }}
+              >
+                <option value="">{models.defaultModel ? `Default (${models.defaultModel})` : "Default"}</option>
+                {unlisted && !isCustom && <option value={stored}>{stored}</option>}
+                {models.models
+                  .filter((m) => m.alias)
+                  .map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                {pinned.length > 0 && (
+                  <optgroup label="Pinned versions">
+                    {pinned.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <option value={CUSTOM_MODEL}>Custom model id…</option>
+              </Select>
+              {isCustom && (
+                <Input
+                  autoFocus={customOpen}
+                  placeholder="Model id or alias"
+                  aria-label="Custom model id"
+                  value={customDraft}
+                  onChange={(e) => setCustomDraft(e.target.value)}
+                  onBlur={saveCustom}
+                  onKeyDown={(e) => e.key === "Enter" && saveCustom()}
+                  spellCheck={false}
+                  className="font-mono text-[13px]"
+                />
+              )}
             </Field>
             <Field label="Parallel jobs" hint="How many repositories are processed at once.">
               <Select value={settings?.maxConcurrentJobs ?? 2} onChange={(e) => save.mutate({ maxConcurrentJobs: Number(e.target.value) })}>

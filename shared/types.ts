@@ -134,6 +134,8 @@ export interface ChatMessage {
   steps: ChatStep[];
   costUsd: number | null;
   durationMs: number | null;
+  /** The model that wrote an assistant message, as Claude Code reported it. */
+  model: string | null;
   error: string | null;
   createdAt: string;
 }
@@ -143,6 +145,8 @@ export interface Chat {
   title: string;
   /** KB ids the conversation is limited to; empty means all knowledge bases. */
   scope: string[];
+  /** Model for this conversation; null follows the model chosen in Settings. */
+  model: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -165,6 +169,23 @@ export interface AppSettings {
   /** Model alias passed to Claude Code; empty string means "Claude Code default". */
   model: string;
   maxConcurrentJobs: number;
+}
+
+export interface ModelOption {
+  /** What is passed to Claude Code: an alias such as "opus", or a full model id. */
+  value: string;
+  label: string;
+  description: string;
+  /** The model id the value stands for on this machine, when Claude Code reports it. */
+  resolved: string | null;
+  /** True for a version-less alias that follows the newest model; false for a pinned version. */
+  alias: boolean;
+}
+
+export interface ModelList {
+  /** What Claude Code uses when no model is chosen, e.g. "Fable 5.2"; null when unknown. */
+  defaultModel: string | null;
+  models: ModelOption[];
 }
 
 export interface SystemInfo {

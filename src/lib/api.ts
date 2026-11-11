@@ -10,6 +10,7 @@ import type {
   Kb,
   KbDetail,
   KbPage,
+  ModelList,
   RemoteRepo,
   SystemInfo,
 } from "@shared/types";
@@ -43,6 +44,7 @@ async function http<T>(method: string, url: string, body?: unknown): Promise<T> 
 export const api = {
   system: () => http<SystemInfo>("GET", "/api/system"),
   agentCheck: () => http<AgentCheck>("POST", "/api/system/agent-check"),
+  models: () => http<ModelList>("GET", "/api/models"),
   settings: () => http<AppSettings>("GET", "/api/settings"),
   saveSettings: (patch: Partial<AppSettings>) => http<AppSettings>("PUT", "/api/settings", patch),
 
@@ -73,8 +75,9 @@ export const api = {
 
   chats: () => http<Chat[]>("GET", "/api/chats"),
   chat: (id: string) => http<ChatDetail>("GET", `/api/chats/${id}`),
-  createChat: (scope: string[]) => http<Chat>("POST", "/api/chats", { scope }),
-  updateChat: (id: string, patch: { scope?: string[]; title?: string }) => http<Chat>("PATCH", `/api/chats/${id}`, patch),
+  createChat: (scope: string[], model: string | null = null) => http<Chat>("POST", "/api/chats", { scope, model }),
+  updateChat: (id: string, patch: { scope?: string[]; title?: string; model?: string | null }) =>
+    http<Chat>("PATCH", `/api/chats/${id}`, patch),
   removeChat: (id: string) => http<{ ok: boolean }>("DELETE", `/api/chats/${id}`),
   stopChat: (id: string) => http<{ ok: boolean }>("POST", `/api/chats/${id}/stop`),
 };

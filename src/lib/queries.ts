@@ -37,6 +37,21 @@ export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: api
 export const useSystem = () => useQuery({ queryKey: ["system"], queryFn: api.system, staleTime: 60_000 });
 export const useChats = () => useQuery({ queryKey: ["chats"], queryFn: api.chats });
 
+/** The models Claude Code offers on this machine. The list does not change while the server runs. */
+export function useModels() {
+  const query = useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: Infinity });
+  const models = query.data?.models ?? [];
+  /** Matches an alias, a full id, or the id an alias stands for; aliases are not case-sensitive. */
+  const find = (value: string | null | undefined) => {
+    const wanted = value?.toLowerCase();
+    if (!wanted) return undefined;
+    return (
+      models.find((m) => m.value.toLowerCase() === wanted) ?? models.find((m) => m.alias && m.resolved?.toLowerCase() === wanted)
+    );
+  };
+  return { ...query, models, find, defaultModel: query.data?.defaultModel ?? null };
+}
+
 /**
  * Live event log of a job over Server-Sent Events. The server replays what was
  * already logged, so opening the page mid-run shows the whole history.
