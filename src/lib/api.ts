@@ -1,6 +1,7 @@
 import type {
   AgentCheck,
   AppSettings,
+  ArchTemplate,
   Chat,
   ChatDetail,
   ChatStreamEvent,
@@ -64,8 +65,11 @@ export const api = {
   kbPage: (id: string, path: string) => http<KbPage>("GET", `/api/kbs/${id}/page?${new URLSearchParams({ path })}`),
   addRepos: (input: { repos: { url: string; connectionId?: string | null; branch?: string | null }[] }) =>
     http<{ created: string[]; skipped: { url: string; reason: string }[] }>("POST", "/api/kbs/repos", input),
-  composeSystem: (input: { title: string; description?: string; focus?: string; sourceIds: string[] }) =>
+  composeSystem: (input: { title: string; description?: string; focus?: string; template: ArchTemplate; sourceIds: string[] }) =>
     http<{ id: string; jobId: string }>("POST", "/api/kbs/systems", input),
+  /** Changes what a system is composed from or which template it follows, and recomposes it. */
+  recomposeSystem: (id: string, input: { sourceIds: string[]; template: ArchTemplate; focus: string }) =>
+    http<Job>("POST", `/api/kbs/${id}/refresh`, input),
   refreshKb: (id: string, mode: "update" | "regenerate") => http<Job>("POST", `/api/kbs/${id}/refresh`, { mode }),
   removeKb: (id: string) => http<{ ok: boolean }>("DELETE", `/api/kbs/${id}`),
 

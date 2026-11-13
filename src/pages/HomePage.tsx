@@ -2,6 +2,7 @@ import { Boxes, CircleAlert, FileText, GitBranch, GitCommitHorizontal, Layers, P
 import { AnimatePresence, motion } from "motion/react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
+import { templateName } from "@shared/templates";
 import type { Kb } from "@shared/types";
 import { AddReposDialog } from "@/components/AddReposDialog";
 import { ComposeDialog } from "@/components/ComposeDialog";
@@ -71,7 +72,7 @@ function KbCard({ kb, index, selected, onSelect, selecting }: { kb: Kb; index: n
           <div className="min-w-0 flex-1 pr-6">
             <h3 className="truncate font-display text-[16px] font-semibold leading-tight">{kb.title}</h3>
             <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {system ? `System · ${kb.sources.length} sources` : (kb.repoUrl ?? "").replace(/^https?:\/\//, "")}
+              {system ? `System · ${templateName(kb.template)} · ${kb.sources.length} sources` : (kb.repoUrl ?? "").replace(/^https?:\/\//, "")}
             </p>
           </div>
         </div>

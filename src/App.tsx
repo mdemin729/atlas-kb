@@ -1,9 +1,9 @@
-import { Activity, Boxes, GitBranch, Library, MessagesSquare, Moon, Settings2, Sun } from "lucide-react";
+import { Activity, Library, MessagesSquare, Moon, Settings2, Sun } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { NavLink, Route, Routes, useLocation } from "react-router";
-import type { Kb } from "@shared/types";
-import { Spinner, Tooltip } from "./components/ui";
-import { useJobs, useKbs } from "./lib/queries";
+import { SidebarKbs } from "./components/SidebarKbs";
+import { Tooltip } from "./components/ui";
+import { useJobs } from "./lib/queries";
 import { useTheme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { ChatPage } from "./pages/ChatPage";
@@ -38,55 +38,10 @@ function Logo() {
   );
 }
 
-function KbDot({ kb }: { kb: Kb }) {
-  if (kb.activeJobId) return <Spinner className="size-3 text-primary" />;
-  return (
-    <span
-      className={cn(
-        "size-1.5 rounded-full",
-        kb.status === "failed" ? "bg-destructive" : kb.kind === "system" ? "bg-system" : "bg-primary/70",
-      )}
-    />
-  );
-}
-
 function Sidebar() {
-  const { data: kbs = [] } = useKbs();
   const { data: jobs = [] } = useJobs();
   const { theme, toggle } = useTheme();
   const active = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
-  const systems = kbs.filter((kb) => kb.kind === "system");
-  const repos = kbs.filter((kb) => kb.kind === "repo");
-
-  const group = (title: string, icon: typeof Boxes, items: Kb[]) =>
-    items.length > 0 && (
-      <div>
-        <div className="mb-1 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-          {(() => {
-            const Icon = icon;
-            return <Icon className="size-3" />;
-          })()}
-          {title}
-        </div>
-        {items.map((kb) => (
-          <NavLink
-            key={kb.id}
-            to={`/kb/${kb.id}`}
-            className={({ isActive }) =>
-              cn(
-                "flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] transition-colors",
-                isActive ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-              )
-            }
-          >
-            <span className="grid w-3 place-items-center">
-              <KbDot kb={kb} />
-            </span>
-            <span className="truncate">{kb.title}</span>
-          </NavLink>
-        ))}
-      </div>
-    );
 
   return (
     <aside className="flex w-[244px] shrink-0 flex-col border-r bg-sidebar">
@@ -128,10 +83,7 @@ function Sidebar() {
           </NavLink>
         ))}
       </nav>
-      <div className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-3">
-        {group("Systems", Boxes, systems)}
-        {group("Repositories", GitBranch, repos)}
-      </div>
+      <SidebarKbs />
       <div className="flex items-center justify-between border-t px-4 py-2.5">
         <span className="text-[11px] text-muted-foreground">Local proof of concept</span>
         <Tooltip label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}>

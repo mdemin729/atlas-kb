@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { rm } from "node:fs/promises";
 import path from "node:path";
+import { DEFAULT_TEMPLATE, templateName } from "../shared/templates.ts";
 import type { Job, JobEvent, JobType, Kb, KbSourceRef } from "../shared/types.ts";
 import { AgentError, runAgent, type AgentEvent } from "./agent.ts";
 import { KB_DIR, REPO_DIR, STAGING_DIR } from "./config.ts";
@@ -314,9 +315,12 @@ async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: Abort
     { label: "wiki/", dir: stagingDir },
     { label: "", dir: KB_DIR },
   ]);
-  const instructions = composeInstructions();
+  const instructions = composeInstructions(kb.template ?? DEFAULT_TEMPLATE);
 
-  emit(job.id, { kind: "phase", message: `The agent is reading ${sources.length} source knowledge bases and composing the system view` });
+  emit(job.id, {
+    kind: "phase",
+    message: `The agent is reading ${sources.length} source knowledge bases and composing the system view (${templateName(kb.template)})`,
+  });
   const result = await runAgent({
     prompt: composePrompt({ kb, kbRoot: KB_DIR, outDir: stagingDir, sources }),
     cwd: KB_DIR,

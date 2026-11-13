@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Boxes, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Cpu, FileSearch, FileText, GitBranch, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Cpu, FileSearch, FileText, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import type { ChatDetail, ChatMessage, ChatStep, Kb } from "@shared/types";
+import { KbPicker } from "@/components/KbPicker";
 import { Markdown } from "@/components/Markdown";
-import { Button, Checkbox, EmptyState, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
+import { Button, EmptyState, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
 import { api, streamChat } from "@/lib/api";
 import { useChats, useKbs, useModels, useSettings } from "@/lib/queries";
 import { cn, formatCost, formatDuration, timeAgo } from "@/lib/utils";
@@ -137,7 +138,6 @@ function Message({ message }: { message: ChatMessage }) {
 function ScopePicker({ kbs, scope, onChange }: { kbs: Kb[]; scope: string[]; onChange: (scope: string[]) => void }) {
   const label =
     scope.length === 0 ? "All knowledge bases" : scope.length === 1 ? (kbs.find((kb) => kb.id === scope[0])?.title ?? "1 knowledge base") : `${scope.length} knowledge bases`;
-  const toggle = (id: string) => onChange(scope.includes(id) ? scope.filter((s) => s !== id) : [...scope, id]);
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -145,18 +145,16 @@ function ScopePicker({ kbs, scope, onChange }: { kbs: Kb[]; scope: string[]; onC
           <Library className="size-3.5 shrink-0" /> <span className="truncate">{label}</span>
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-80 p-1.5">
-        <div className="px-2 py-1.5 text-xs text-muted-foreground">Limit the answer to selected knowledge bases. Nothing selected means all of them.</div>
-        <div className="max-h-64 overflow-y-auto">
-          {kbs.map((kb) => (
-            <label key={kb.id} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-accent">
-              <Checkbox checked={scope.includes(kb.id)} onCheckedChange={() => toggle(kb.id)} />
-              {kb.kind === "system" ? <Boxes className="size-3.5 text-system" /> : <GitBranch className="size-3.5 text-primary" />}
-              <span className="truncate">{kb.title}</span>
-            </label>
-          ))}
-          {kbs.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground">No knowledge bases yet.</p>}
-        </div>
+      <PopoverContent align="start" side="top" className="w-[26rem] max-w-[calc(100vw-1.5rem)] p-2">
+        <div className="px-1 pb-2 text-xs text-muted-foreground">Limit the answer to the knowledge bases you select.</div>
+        <KbPicker
+          kbs={kbs}
+          selected={scope}
+          onChange={onChange}
+          autoFocus
+          listClassName="h-72 max-h-[45vh]"
+          emptySelectionHint="Nothing selected: all knowledge bases are used."
+        />
       </PopoverContent>
     </Popover>
   );

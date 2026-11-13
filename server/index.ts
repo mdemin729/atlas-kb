@@ -7,6 +7,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
 import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
 import { checkAgent, describeProvider, listModels } from "./agent.ts";
 import { answer, isChatBusy, stopAnswer } from "./chat.ts";
@@ -54,6 +55,9 @@ function uniqueId(...candidates: string[]): string {
   const base = slugify(candidates[candidates.length - 1]);
   for (let n = 2; ; n++) if (!kbs.exists(`${base}-${n}`)) return `${base}-${n}`;
 }
+
+/** How many knowledge bases one system can be composed from. */
+const MAX_SOURCES = 60;
 
 const run = (cmd: string, args: string[]) =>
   new Promise<string | null>((resolve) =>
@@ -207,6 +211,32 @@ app.post("/api/kbs/repos", async (c) => {
   return c.json({ created, skipped }, 201);
 });
 
+const sourceIdsInput = z.array(z.string()).min(2).max(MAX_SOURCES);
+
+/**
+ * Resolves the sources of a system knowledge base. `systemId` is the system being edited:
+ * it cannot be its own source, directly or through another system that is built on it.
+ * `generatedAt` is left empty; the compose job records the version of each source it read.
+ */
+function resolveSources(sourceIds: string[], systemId?: string): KbSourceRef[] {
+  const all = new Map(kbs.list().map((kb) => [kb.id, kb]));
+  const buildsOn = (id: string, target: string, seen = new Set<string>()): boolean => {
+    if (id === target) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return (all.get(id)?.sources ?? []).some((s) => buildsOn(s.id, target, seen));
+  };
+  return [...new Set(sourceIds)].map((id) => {
+    const source = all.get(id);
+    if (!source) throw new HttpError(400, `Unknown knowledge base: ${id}`);
+    if (source.pageCount === 0) throw new HttpError(400, `"${source.title}" has no pages yet; wait until it is generated.`);
+    if (systemId && buildsOn(id, systemId)) {
+      throw new HttpError(400, `"${source.title}" is built on this system, so it cannot be one of its sources.`);
+    }
+    return { id, title: source.title, kind: source.kind, generatedAt: null, commitSha: source.commitSha };
+  });
+}
+
 /** Creates a system-level knowledge base composed from existing ones. */
 app.post("/api/kbs/systems", async (c) => {
   const input = z
@@ -214,23 +244,18 @@ app.post("/api/kbs/systems", async (c) => {
       title: z.string().trim().min(2).max(80),
       description: z.string().trim().max(600).optional(),
       focus: z.string().trim().max(1000).optional(),
-      sourceIds: z.array(z.string()).min(2).max(60),
+      template: z.enum(TEMPLATE_IDS).default(DEFAULT_TEMPLATE),
+      sourceIds: sourceIdsInput,
     })
     .parse(await c.req.json());
-  const sources: KbSourceRef[] = [];
-  for (const id of new Set(input.sourceIds)) {
-    const source = kbs.get(id);
-    if (!source) throw new HttpError(400, `Unknown knowledge base: ${id}`);
-    if (source.pageCount === 0) throw new HttpError(400, `"${source.title}" has no pages yet; wait until it is generated.`);
-    sources.push({ id, title: source.title, kind: source.kind, generatedAt: source.generatedAt, commitSha: source.commitSha });
-  }
   const kb = kbs.create({
     id: uniqueId(input.title, `${input.title}-system`),
     kind: "system",
     title: input.title,
     description: input.description ?? "",
     focus: input.focus || null,
-    sources,
+    template: input.template,
+    sources: resolveSources(input.sourceIds),
   });
   const job = enqueue(kb, "compose");
   return c.json({ id: kb.id, jobId: job.id }, 201);
@@ -252,17 +277,22 @@ app.get("/api/kbs/:id/page", async (c) => {
 app.post("/api/kbs/:id/refresh", async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
-  const { mode, sourceIds } = z
-    .object({ mode: z.enum(["update", "regenerate"]).default("update"), sourceIds: z.array(z.string()).min(2).optional() })
+  // A system can change what it is composed from and which template it follows; either way it is recomposed.
+  const { mode, sourceIds, template, focus } = z
+    .object({
+      mode: z.enum(["update", "regenerate"]).default("update"),
+      sourceIds: sourceIdsInput.optional(),
+      template: z.enum(TEMPLATE_IDS).optional(),
+      focus: z.string().trim().max(1000).optional(),
+    })
     .parse(await c.req.json().catch(() => ({})));
   if (kb.kind === "system") {
-    if (sourceIds) {
-      const refs = sourceIds
-        .map((id) => kbs.get(id))
-        .filter((s) => !!s && s.id !== kb.id)
-        .map((s) => ({ id: s!.id, title: s!.title, kind: s!.kind, generatedAt: null, commitSha: s!.commitSha }));
-      kbs.update(kb.id, { sources: refs });
-    }
+    if (kb.activeJobId) throw new HttpError(409, "A job is already running for this knowledge base.");
+    kbs.update(kb.id, {
+      ...(sourceIds ? { sources: resolveSources(sourceIds, kb.id) } : {}),
+      ...(template ? { template } : {}),
+      ...(focus !== undefined ? { focus: focus || null } : {}),
+    });
     return c.json(enqueue(kbs.get(kb.id)!, "compose"));
   }
   return c.json(enqueue(kb, mode === "update" ? "update" : "generate"));
@@ -411,6 +441,12 @@ app.post("/api/chats/:id/stop", (c) => c.json({ ok: stopAnswer(c.req.param("id")
 const dist = path.join(ROOT, "dist");
 if (existsSync(dist)) {
   const root = path.relative(process.cwd(), dist) || ".";
+  // Built assets have a content hash in their name; the page that points at them does not,
+  // so it must be revalidated or a browser keeps showing the app from before a rebuild.
+  app.use("/*", async (c, next) => {
+    await next();
+    if (!c.req.path.startsWith("/assets/") && !c.req.path.startsWith("/api/")) c.header("Cache-Control", "no-cache");
+  });
   app.use("/*", serveStatic({ root }));
   // Client-side routes fall back to the SPA shell.
   app.get("*", async (c) => c.html(await readFile(path.join(dist, "index.html"), "utf8")));

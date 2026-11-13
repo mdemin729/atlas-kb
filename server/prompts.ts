@@ -1,3 +1,4 @@
+import { DEFAULT_TEMPLATE, type ArchTemplate } from "../shared/templates.ts";
 import type { Kb } from "../shared/types.ts";
 import type { DiffSummary } from "./git.ts";
 import type { MermaidProblem } from "./mermaidLint.ts";
@@ -136,8 +137,68 @@ ${REPO_PAGE_SET}
 6. Finish with a brief plain-text report of what you changed and why.`;
 }
 
-export function composeInstructions(): string {
-  return `You are writing a system-level knowledge base that sits above several existing knowledge bases, in the way the C4 model's context and container levels sit above its component level. Each source knowledge base describes one repository (or a smaller system); yours explains how they form a whole.
+// A system knowledge base follows one architecture description template. The template decides
+// which pages exist and what each one must establish; everything else (page format, grounding,
+// confidence of relationships, diagrams) is the same for all of them. Two pages are fixed in
+// every template, because agents and higher-level compositions rely on finding them:
+// index.md (the map) and integration.md (the contracts between parts).
+
+const RELATIONSHIP_TABLE = "a table Relationship | From | To | Mechanism | Confidence | Evidence";
+
+const systemIndexPage = (template: string) =>
+  `- \`index.md\` — written last. What the system is and does, a system context diagram, a table of the parts (name, one-line responsibility, link to its knowledge base), and a "Pages" section listing every page with its one-line summary. Say in one line that the wiki follows ${template}. Its frontmatter \`summary\` is shown wherever the knowledge base is listed, so make it one sentence that says what the system itself is and does, not a description of the page.`;
+
+const SYSTEM_INTEGRATION_PAGE = `- \`integration.md\` — the contracts between parts: APIs, events and topics, shared libraries and shared data stores, each with provider, consumers and links to the source pages. End with the list of unmatched interfaces. This page has the same name and job in every template, because other agents and higher-level knowledge bases look for it.`;
+
+const TEMPLATES: Record<ArchTemplate, { intro: string; pages: string }> = {
+  c4: {
+    intro:
+      "It follows the C4 model: your pages are its context and container levels, and the source knowledge bases are the component level below them.",
+    pages: `${systemIndexPage("the C4 model")}
+- \`system-context.md\` — C4 level 1: the system as a whole, the people and external systems around it, and what flows across that boundary.
+- \`containers.md\` — C4 level 2: every source as a part of the system, grouped where grouping is real (by domain, by deployment, by team if evident), with a diagram of the relationships and ${RELATIONSHIP_TABLE}.
+${SYSTEM_INTEGRATION_PAGE}
+- \`flows.md\` — the key end-to-end scenarios that cross part boundaries, as sequence diagrams with short walkthroughs.
+- Add \`data.md\` (which part owns which data, how it propagates), \`cross-cutting.md\` (authentication, configuration, observability, deployment conventions shared across parts) or \`glossary.md\` where the sources give you enough material. Do not create pages you cannot ground.`,
+  },
+  arc42: {
+    intro:
+      "It follows the arc42 template: one page per arc42 section, in the template's order, so a reader who knows arc42 finds everything where they expect it.",
+    pages: `${systemIndexPage("the arc42 template")}
+- \`01-introduction-and-goals.md\` — what the system is for, its essential features, the quality goals that visibly shape it, and who depends on it (stakeholders only as far as the sources name them).
+- \`02-constraints.md\` — the technical and organisational constraints the sources show: languages and runtimes, supported versions, licences, conventions every part follows.
+- \`03-context-and-scope.md\` — the system boundary: the business context (users and neighbouring systems, what is exchanged with them) and the technical context (protocols and channels), with a context diagram.
+- \`04-solution-strategy.md\` — the few fundamental decisions that shape the whole: how the system is decomposed, the key technologies, how the main quality goals are reached.
+- \`05-building-block-view.md\` — the static decomposition. Level 1 shows every source as a building block (a black box: responsibility, interfaces, link to its knowledge base), with a diagram of the relationships and ${RELATIONSHIP_TABLE}. Level 2 opens only the blocks whose inside matters for understanding the whole, briefly, and links down.
+- \`06-runtime-view.md\` — the important scenarios that cross building-block boundaries, as sequence diagrams with short walkthroughs.
+- \`07-deployment-view.md\` — where the parts run and how they are delivered: environments, nodes, packaging, distribution channels.
+- \`08-crosscutting-concepts.md\` — approaches that apply across parts: configuration, error handling, security, logging and observability, testing, versioning.
+- \`09-architecture-decisions.md\` — the significant decisions as short records: context, decision, consequences.
+- \`10-quality-requirements.md\` — the quality tree and concrete quality scenarios.
+- \`11-risks-and-technical-debt.md\` — known problems, fragile spots, inconsistencies between parts, deprecated paths.
+- \`12-glossary.md\` — domain terms and project-specific names.
+${SYSTEM_INTEGRATION_PAGE}
+
+Sections 1, 3, 5 and 6 are always written. Write each of the others only when the sources give you real material for it: arc42 itself says to leave out a section that has nothing to say, and the sources are derived from code, so goals, stakeholders and quality requirements are often not stated anywhere. In index.md, after the page list, name the arc42 sections you left out and say in a few words what was missing. Set \`order\` so the pages keep the section order, with integration.md last.`,
+  },
+  "4plus1": {
+    intro:
+      'It follows the 4+1 architectural view model (Kruchten): four views of the same system, each for a different concern, and a set of scenarios (the "+1") that ties them together.',
+    pages: `${systemIndexPage("the 4+1 architectural view model")}
+- \`logical-view.md\` — what the system does for its users, as a decomposition into parts and key abstractions: every source as an element with its responsibility, a diagram of the relationships and ${RELATIONSHIP_TABLE}, and the shared concepts with the part that owns each.
+- \`process-view.md\` — the system at run time: the units that run, how they communicate (calls, events, hooks, queues), what happens concurrently, startup and shutdown order, where state lives. Use sequence and state diagrams.
+- \`development-view.md\` — the system as its developers see it: repositories and packages, how they depend on each other at build time, shared libraries, layering rules, tooling, and how a change is built, tested and released.
+- \`physical-view.md\` — how the software maps onto infrastructure: runtimes, nodes, environments, distribution channels, network paths. Write what the sources establish and say plainly what they do not (a library has no deployment of its own, for example).
+- \`scenarios.md\` — the "+1": the handful of use cases that matter most. For each one give the actor and the goal, a sequence diagram, and then how it shows in each of the four views (which elements, which run-time interaction, which code units, which nodes). The scenarios are what proves the four views describe the same system, so refer to elements by the same names the other pages use.
+${SYSTEM_INTEGRATION_PAGE}
+- Add \`glossary.md\` where the sources give you enough material.
+
+Set \`order\` so the pages keep this order.`,
+  },
+};
+
+export function composeInstructions(template: ArchTemplate = DEFAULT_TEMPLATE): string {
+  return `You are writing a system-level knowledge base that sits above several existing knowledge bases. Each source knowledge base describes one repository (or a smaller system); yours explains how they form a whole. ${TEMPLATES[template].intro}
 
 Its primary readers are LLM agents that need the big picture: which parts exist, which part owns what, how a request or an event travels across parts, and where to look for the details. Engineers read the same pages in a web UI.
 
@@ -183,16 +244,11 @@ Use only these sources, even though the root contains other folders.
 
 ## What the wiki contains
 
-- \`index.md\` — written last. What the system is and does, a system context diagram, a table of the parts (name, one-line responsibility, link to its knowledge base), and a "Pages" section listing every page with its one-line summary. Its frontmatter \`summary\` is shown wherever the knowledge base is listed, so make it one sentence that says what the system itself is and does, not a description of the page.
-- \`system-context.md\` — C4 level 1: the system as a whole, the people and external systems around it, and what flows across that boundary.
-- \`containers.md\` — C4 level 2: every source as a part of the system, grouped where grouping is real (by domain, by deployment, by team if evident), with a diagram of the relationships and a table Relationship | From | To | Mechanism | Confidence | Evidence.
-- \`integration.md\` — the contracts between parts: APIs, events and topics, shared libraries and shared data stores, each with provider, consumers and links to the source pages. End with the list of unmatched interfaces.
-- \`flows.md\` — the key end-to-end scenarios that cross part boundaries, as sequence diagrams with short walkthroughs.
-- Add \`data.md\` (which part owns which data, how it propagates), \`cross-cutting.md\` (authentication, configuration, observability, deployment conventions shared across parts) or \`glossary.md\` where the sources give you enough material. Do not create pages you cannot ground.
+${TEMPLATES[opts.kb.template ?? DEFAULT_TEMPLATE].pages}
 
 ## How to work
 
-1. For each source read \`kb.json\`, \`index.md\`, \`architecture.md\` and \`interfaces.md\` (for a source that is itself a system knowledge base: \`index.md\`, \`containers.md\`, \`integration.md\`). Read further pages only where you need them to establish a relationship or a flow.
+1. For each source read \`kb.json\`, \`index.md\`, \`architecture.md\` and \`interfaces.md\` (for a source that is itself a system knowledge base: \`index.md\`, \`integration.md\`, and the page its index lists for the structure of the system). Read further pages only where you need them to establish a relationship or a flow.
 2. Build the inventory of provided and consumed interfaces across all sources and match them.
 3. Write the pages, then index.md last.
 4. Finish with a brief plain-text report: the pages you wrote, how many relationships are confirmed versus inferred, and what could not be matched.`;

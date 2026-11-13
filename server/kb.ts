@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import matter from "gray-matter";
+import { templateName } from "../shared/templates.ts";
 import type { Kb, KbPage, KbPageMeta } from "../shared/types.ts";
 import { KB_DIR } from "./config.ts";
 import { kbs } from "./db.ts";
@@ -125,6 +126,8 @@ export async function writeManifest(kb: Kb, pages: KbPageMeta[]) {
     generatedAt: kb.generatedAt,
     repository: kb.kind === "repo" ? { url: kb.repoUrl, branch: kb.branch, commit: kb.commitSha } : undefined,
     composedFrom: kb.kind === "system" ? kb.sources : undefined,
+    // Which architecture description template the pages follow (system knowledge bases only).
+    template: kb.kind === "system" ? { id: kb.template, name: templateName(kb.template) } : undefined,
     pages,
   };
   await writeFile(path.join(kbDir(kb.id), "kb.json"), JSON.stringify(manifest, null, 2));
@@ -145,7 +148,7 @@ export async function writeCatalog() {
             const origin =
               kb.kind === "repo"
                 ? `repository ${kb.repoUrl}${kb.commitSha ? ` @ ${kb.commitSha.slice(0, 10)}` : ""}`
-                : `composed from: ${kb.sources.map((s) => s.id).join(", ")}`;
+                : `${templateName(kb.template)}, composed from: ${kb.sources.map((s) => s.id).join(", ")}`;
             return `- [${kb.title}](${kb.id}/index.md) — \`${kb.id}/\` — ${kb.description || "no description"} (${origin})`;
           })
           .join("\n") +
@@ -153,7 +156,9 @@ export async function writeCatalog() {
   const body =
     `# Knowledge base catalog\n\n` +
     `Each entry is a folder with an \`index.md\` (page catalog with summaries) and a \`kb.json\` (provenance).\n` +
-    `System knowledge bases describe how several repositories work together; repository knowledge bases describe one codebase.\n\n` +
+    `System knowledge bases describe how several repositories work together; repository knowledge bases describe one codebase.\n` +
+    `A system knowledge base follows one architecture template (C4 model, arc42 or 4+1 views), which decides its page names; ` +
+    `\`index.md\` and \`integration.md\` exist in all of them.\n\n` +
     section("System knowledge bases", ready.filter((kb) => kb.kind === "system")) +
     section("Repository knowledge bases", ready.filter((kb) => kb.kind === "repo"));
   await writeFile(path.join(KB_DIR, "CATALOG.md"), body);

@@ -23,7 +23,8 @@ a server change.
 
 - `server/` — Hono API on Node. `agent.ts` is the only module that talks to the agent, `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
-- `shared/types.ts` — types used by both sides. Change the API shape here first.
+- `shared/types.ts` — types used by both sides. Change the API shape here first. `shared/templates.ts` is
+  the one shared file with runtime values (the list of architecture templates).
 - `src/` — React app. Design tokens live in `src/index.css`, primitives in `src/components/ui.tsx`.
 - `data/` — runtime state, git-ignored: clones, generated wikis, SQLite database, token encryption key.
 
@@ -50,6 +51,10 @@ a server change.
 - **The wiki format has three owners.** A change to page frontmatter, file layout or link conventions must
   be made in `server/prompts.ts` (what the agent writes), `server/kb.ts` (how pages are parsed) and
   `src/components/Markdown.tsx` (how links and citations are rendered) together.
+- **Architecture templates are for system knowledge bases only.** Their ids and UI texts are in
+  `shared/templates.ts`, their page sets in `server/prompts.ts`. Every template must keep `index.md` and
+  `integration.md`, because compositions and chat answers look for them. Repository knowledge bases keep one
+  fixed structure.
 - **No database migrations.** Tables are created with `CREATE TABLE IF NOT EXISTS`. A changed column does
   not reach an existing `data/atlas.db`; handle that explicitly (a new column also goes through
   `ensureColumn` in `server/db.ts`) or say that `data/` must be reset.

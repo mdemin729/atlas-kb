@@ -12,13 +12,16 @@ import {
   MessagesSquare,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
+import { templateName } from "@shared/templates";
 import type { KbDetail, KbPageMeta } from "@shared/types";
+import { ComposeDialog } from "@/components/ComposeDialog";
 import { JobProgress } from "@/components/JobProgress";
 import { Markdown } from "@/components/Markdown";
 import { Badge, Button, Dialog, DialogFooter, EmptyState, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
@@ -106,6 +109,7 @@ function Header({ kb }: { kb: KbDetail }) {
   const queryClient = useQueryClient();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const system = kb.kind === "system";
   const busy = !!kb.activeJobId;
 
@@ -148,6 +152,11 @@ function Header({ kb }: { kb: KbDetail }) {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate font-display text-xl font-semibold">{kb.title}</h1>
             <Badge tone={system ? "system" : "primary"}>{system ? "System" : "Repository"}</Badge>
+            {system && (
+              <Tooltip label="The architecture description template these pages follow. Change it with Edit.">
+                <Badge>{templateName(kb.template)}</Badge>
+              </Tooltip>
+            )}
             {kb.stale && (
               <Tooltip label="A source knowledge base was regenerated after this one was composed. Recompose to bring it up to date.">
                 <Badge tone="warning">
@@ -195,9 +204,16 @@ function Header({ kb }: { kb: KbDetail }) {
             <MessagesSquare /> Ask
           </Button>
           {system ? (
-            <Button variant="outline" size="sm" disabled={busy} loading={refresh.isPending} onClick={() => refresh.mutate("regenerate")}>
-              <RefreshCw /> Recompose
-            </Button>
+            <>
+              <Tooltip label="Add or remove sources, or switch the architecture template">
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditOpen(true)}>
+                  <SlidersHorizontal /> Edit
+                </Button>
+              </Tooltip>
+              <Button variant="outline" size="sm" disabled={busy} loading={refresh.isPending} onClick={() => refresh.mutate("regenerate")}>
+                <RefreshCw /> Recompose
+              </Button>
+            </>
           ) : (
             <Popover open={menuOpen} onOpenChange={setMenuOpen}>
               <PopoverTrigger asChild>
@@ -245,6 +261,7 @@ function Header({ kb }: { kb: KbDetail }) {
           </Tooltip>
         </div>
       </div>
+      {system && <ComposeDialog open={editOpen} onOpenChange={setEditOpen} system={kb} />}
       <Dialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}

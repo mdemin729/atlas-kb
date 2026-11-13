@@ -8,7 +8,7 @@ same machine.
 | Stage | What it does |
 | --- | --- |
 | 1. Repository knowledge bases | Pick repositories by URL or from a GitHub/GitLab connection. For each one the agent clones it, explores the code with read-only tools and writes Markdown pages with Mermaid diagrams. "Update" revises only the pages affected by new commits. |
-| 2. System knowledge bases | Select several knowledge bases and compose the level above them (C4 context and container views, integration contracts, end-to-end flows). Systems can be sources for larger systems. |
+| 2. System knowledge bases | Select several knowledge bases and compose the level above them: the system in its context, how the parts connect, integration contracts, end-to-end flows. The description follows an architecture template of your choice (C4 model, arc42 or 4+1 views). Sources and template can be changed later, and systems can be sources for larger systems. |
 | 3. Ask | A chat with an agent that reads the wikis and answers in Markdown with diagrams and links to the pages it used. Answers can be copied as Markdown. |
 
 The research behind the design is in [reports/knowledge-bases-from-git-repositories.md](reports/knowledge-bases-from-git-repositories.md);
@@ -90,10 +90,31 @@ data/kbs/
     components/*.md, flows.md, data-model.md, development.md, glossary.md   as the repository warrants
 ```
 
+That is the layout of a repository knowledge base. A system knowledge base has `kb.json`, `index.md` and
+`integration.md`, plus the pages of its architecture template (see below).
+
 Every page starts with frontmatter (`title`, `summary`, `order`, `sources`) and cites code as
 `path/to/file.ts:42`; the UI turns citations into links to the exact commit. There is no vector index:
 an agent navigates catalog → index → page, and uses grep for names. The folder is plain files, so it can be
 committed, diffed and read by any other agent.
+
+### Architecture templates
+
+A system knowledge base follows one architecture description template, chosen when it is composed and
+changeable afterwards (Edit on the system page recomposes it from the same sources):
+
+| Template | Pages |
+| --- | --- |
+| C4 model (default) | `system-context.md`, `containers.md`, `flows.md`, optional `data.md`, `cross-cutting.md`, `glossary.md` |
+| arc42 | one page per arc42 section, `01-introduction-and-goals.md` to `12-glossary.md`; a section the sources cannot ground is left out and named in the index |
+| 4+1 views | `logical-view.md`, `process-view.md`, `development-view.md`, `physical-view.md`, `scenarios.md` |
+
+`index.md` and `integration.md` (the contracts between parts) exist in every template, so an agent, or a
+larger system composed on top, finds them regardless of the template.
+
+Repository knowledge bases always have the same structure. They are the input every composition and every
+chat answer reads, so one predictable layout matters more there than a choice of style, and most template
+sections (stakeholders, deployment, quality goals) cannot be derived from a single codebase anyway.
 
 ### Safety of running an agent over untrusted repositories
 

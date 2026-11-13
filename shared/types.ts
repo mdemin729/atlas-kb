@@ -1,5 +1,9 @@
 // Types shared between the API server and the web client.
 
+import type { ArchTemplate } from "./templates.ts";
+
+export type { ArchTemplate };
+
 export type Provider = "github" | "gitlab" | "git";
 export type KbKind = "repo" | "system";
 export type KbStatus = "empty" | "queued" | "generating" | "ready" | "failed";
@@ -62,6 +66,8 @@ export interface Kb {
   sources: KbSourceRef[];
   /** Free-form guidance the user gave when composing a system KB. */
   focus: string | null;
+  /** Architecture description template a system KB follows; null for repository KBs. */
+  template: ArchTemplate | null;
   pageCount: number;
   createdAt: string;
   updatedAt: string;
