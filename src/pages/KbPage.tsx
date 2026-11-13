@@ -24,8 +24,9 @@ import type { KbDetail, KbPageMeta } from "@shared/types";
 import { ComposeDialog } from "@/components/ComposeDialog";
 import { JobProgress } from "@/components/JobProgress";
 import { Markdown } from "@/components/Markdown";
-import { Badge, Button, Dialog, DialogFooter, EmptyState, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
+import { Badge, Button, Dialog, DialogFooter, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
 import { api } from "@/lib/api";
+import { usePersistentFlag } from "@/lib/hooks";
 import { useKb } from "@/lib/queries";
 import { cn, extractToc, shortSha, timeAgo, type TocItem } from "@/lib/utils";
 
@@ -295,6 +296,7 @@ export function KbPage() {
   const scroller = useRef<HTMLDivElement>(null);
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [navCollapsed, setNavCollapsed] = usePersistentFlag("atlas.kb.pages.collapsed");
 
   const hasPages = (kb?.pages.length ?? 0) > 0;
   const page = useQuery({
@@ -382,8 +384,26 @@ export function KbPage() {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
-          <aside className="hidden w-60 shrink-0 overflow-y-auto border-r px-3 py-5 md:block">
-            <PageNav kb={kb} current={pagePath} />
+          {/* The page list folds into a strip; the outer element animates and clips, the inner one keeps its width. */}
+          <aside
+            className={cn(
+              "hidden shrink-0 overflow-hidden border-r transition-[width] duration-200 ease-out md:block",
+              navCollapsed ? "w-11" : "w-60",
+            )}
+          >
+            {navCollapsed ? (
+              <div className="flex justify-center py-4">
+                <PanelToggle collapsed onToggle={() => setNavCollapsed(false)} what="the page list" side="right" />
+              </div>
+            ) : (
+              <div className="h-full w-60 overflow-y-auto px-3 py-4">
+                <div className="mb-2 flex items-center justify-between pl-2.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">Pages</span>
+                  <PanelToggle collapsed={false} onToggle={() => setNavCollapsed(true)} what="the page list" />
+                </div>
+                <PageNav kb={kb} current={pagePath} />
+              </div>
+            )}
           </aside>
           <div ref={scroller} className="min-w-0 flex-1 overflow-y-auto scroll-smooth">
             <div className="mx-auto flex max-w-[1180px] gap-10 px-8 py-8">

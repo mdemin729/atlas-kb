@@ -7,7 +7,8 @@ import { toast } from "sonner";
 import type { ChatDetail, ChatMessage, ChatStep, Kb } from "@shared/types";
 import { KbPicker } from "@/components/KbPicker";
 import { Markdown } from "@/components/Markdown";
-import { Button, EmptyState, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
+import { Button, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
+import { usePersistentFlag } from "@/lib/hooks";
 import { api, streamChat } from "@/lib/api";
 import { useChats, useKbs, useModels, useSettings } from "@/lib/queries";
 import { cn, formatCost, formatDuration, timeAgo } from "@/lib/utils";
@@ -245,6 +246,7 @@ export function ChatPage() {
   const [newScope, setNewScope] = useState<string[]>([]);
   const [newModel, setNewModel] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [listCollapsed, setListCollapsed] = usePersistentFlag("atlas.chat.list.collapsed");
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -376,13 +378,25 @@ export function ChatPage() {
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-64 shrink-0 flex-col border-r">
-        <div className="p-3">
-          <Button variant="outline" className="w-full justify-start" onClick={() => (navigate("/chat"), input.current?.focus())}>
-            <Plus /> New chat
-          </Button>
+      {/* The chat list folds into a strip that keeps "New chat" at hand. */}
+      <aside
+        className={cn("flex shrink-0 flex-col overflow-hidden border-r transition-[width] duration-200 ease-out", listCollapsed ? "w-12" : "w-64")}
+      >
+        <div className={cn("flex items-center gap-2 p-3", listCollapsed ? "flex-col-reverse px-0" : "w-64")}>
+          {listCollapsed ? (
+            <Tooltip label="New chat" side="right">
+              <Button variant="ghost" size="icon-sm" aria-label="New chat" onClick={() => (navigate("/chat"), input.current?.focus())}>
+                <Plus />
+              </Button>
+            </Tooltip>
+          ) : (
+            <Button variant="outline" className="min-w-0 flex-1 justify-start" onClick={() => (navigate("/chat"), input.current?.focus())}>
+              <Plus /> New chat
+            </Button>
+          )}
+          <PanelToggle collapsed={listCollapsed} onToggle={() => setListCollapsed(!listCollapsed)} what="the chat list" side={listCollapsed ? "right" : "bottom"} />
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        <div className={cn("min-h-0 w-64 flex-1 overflow-y-auto px-2 pb-3", listCollapsed && "hidden")}>
           <AnimatePresence initial={false}>
             {chats.map((c) => (
               <motion.div key={c.id} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, height: 0 }} className="group relative">

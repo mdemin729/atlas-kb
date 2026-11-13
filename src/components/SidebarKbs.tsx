@@ -10,6 +10,7 @@ import { Spinner } from "./ui";
 
 // The list of knowledge bases in the sidebar, built for hundreds of them: a filter that doubles
 // as a quick jump (Ctrl+K, type, Enter), sections that fold, and a bounded number of rows.
+// The Ctrl+K shortcut itself lives in the sidebar, which may have to unfold first.
 
 /** Rows a section shows before "Show all". */
 const SECTION_ROWS = 30;
@@ -41,7 +42,7 @@ function readCollapsed(): Set<KbKind> {
   }
 }
 
-export function SidebarKbs() {
+export function SidebarKbs({ focusRequest = 0 }: { focusRequest?: number }) {
   const { data: kbs = [] } = useKbs();
   const navigate = useNavigate();
   const location = useLocation();
@@ -82,18 +83,14 @@ export function SidebarKbs() {
     if (filtering) list.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
   }, [active, filtering]);
 
-  // Ctrl+K (Cmd+K on a Mac) from anywhere in the app puts the cursor into the filter.
+  // The sidebar asks for the cursor (Ctrl+K, or the search button of the folded sidebar) by bumping the counter.
+  const answered = useRef(focusRequest);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        input.current?.focus();
-        input.current?.select();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    if (answered.current === focusRequest) return;
+    answered.current = focusRequest;
+    input.current?.focus();
+    input.current?.select();
+  }, [focusRequest]);
 
   const toggleSection = (kind: KbKind) =>
     setCollapsed((prev) => {

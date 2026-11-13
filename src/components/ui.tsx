@@ -1,5 +1,5 @@
 import { cva, type VariantProps } from "class-variance-authority";
-import { Check, Loader2, X } from "lucide-react";
+import { Check, Loader2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { motion } from "motion/react";
 import { Checkbox as CheckboxPrimitive, Dialog as DialogPrimitive, Popover as PopoverPrimitive, Tooltip as TooltipPrimitive } from "radix-ui";
 import type { ComponentProps, ReactNode } from "react";
@@ -202,6 +202,41 @@ export function Tooltip({ label, children, side = "top" }: { label: ReactNode; c
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>
+  );
+}
+
+/** The button that folds a side panel into a narrow strip and opens it again. */
+export function PanelToggle({
+  collapsed,
+  onToggle,
+  what,
+  side = "bottom",
+  className,
+}: {
+  collapsed: boolean;
+  onToggle: () => void;
+  /** What the panel is, for the label: "the sidebar", "the page list". */
+  what: string;
+  side?: "top" | "right" | "bottom" | "left";
+  className?: string;
+}) {
+  const Icon = collapsed ? PanelLeftOpen : PanelLeftClose;
+  const label = `${collapsed ? "Expand" : "Collapse"} ${what}`;
+  return (
+    <Tooltip label={label} side={side}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label={label}
+        aria-expanded={!collapsed}
+        className={cn(
+          "grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+          className,
+        )}
+      >
+        <Icon className="size-4" />
+      </button>
+    </Tooltip>
   );
 }
 
