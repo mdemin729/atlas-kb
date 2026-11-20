@@ -8,7 +8,7 @@ import { KB_DIR, REPO_DIR, STAGING_DIR } from "./config.ts";
 import { decrypt } from "./crypto.ts";
 import { connections, getSettings, jobs, kbs } from "./db.ts";
 import { diffSummary, syncRepo } from "./git.ts";
-import { listPages, prepareStaging, promoteStaging, writeCatalog, writeManifest } from "./kb.ts";
+import { kbDir, listPages, prepareStaging, promoteStaging, readInterfaces, writeCatalog, writeManifest } from "./kb.ts";
 import { lintMermaid } from "./mermaidLint.ts";
 import { gitAuthEnv, parseRepoUrl } from "./providers.ts";
 import {
@@ -16,9 +16,11 @@ import {
   composePrompt,
   generatePrompt,
   generationInstructions,
+  interfacesRepairPrompt,
   mermaidRepairPrompt,
   updatePrompt,
 } from "./prompts.ts";
+import { expandScope, indexKb, relationships, withoutInterfaceLists } from "./search.ts";
 
 // An in-process job queue. Jobs are persisted (status + event log) so the UI can
 // replay progress after a reload, but execution state lives in this process:
@@ -209,6 +211,89 @@ async function repairMermaid(opts: {
   return { costUsd, remaining: problems.length };
 }
 
+/**
+ * Checks the machine-readable interface lists in interfaces.md and gives the agent up to two chances
+ * to make them valid. For a wiki written before the lists existed this is what adds them.
+ */
+async function repairInterfaces(opts: {
+  jobId: string;
+  stagingDir: string;
+  cwd: string;
+  instructions: string;
+  signal: AbortSignal;
+  onEvent: (e: AgentEvent) => void;
+}): Promise<{ costUsd: number; numTurns: number; text: string }> {
+  const spent = { costUsd: 0, numTurns: 0, text: "" };
+  let report = await readInterfaces(opts.stagingDir);
+  // A wiki without interfaces.md has nothing to check; the page set is the agent's call.
+  if (!report.exists) return spent;
+  for (let round = 1; round <= 2 && report.problems.length > 0; round++) {
+    emit(opts.jobId, {
+      kind: "phase",
+      message: report.declared
+        ? `Interface lists: ${report.problems.length} problems in interfaces.md, the agent is fixing them (attempt ${round})`
+        : `Interface lists: the agent is adding the provides and consumes lists to interfaces.md (attempt ${round})`,
+    });
+    const fix = await runAgent({
+      prompt: interfacesRepairPrompt(opts.stagingDir, report.problems.slice(0, 30)),
+      cwd: opts.cwd,
+      writeDir: opts.stagingDir,
+      instructions: opts.instructions,
+      maxTurns: 60,
+      signal: opts.signal,
+      onEvent: opts.onEvent,
+    });
+    spent.costUsd += fix.costUsd ?? 0;
+    spent.numTurns += fix.numTurns ?? 0;
+    spent.text = fix.text;
+    report = await readInterfaces(opts.stagingDir);
+  }
+  emit(opts.jobId, {
+    kind: "info",
+    message:
+      report.problems.length === 0
+        ? `Interface lists are valid: ${report.provides.length} provided, ${report.consumes.length} consumed`
+        : `Interface lists still have problems after repair: ${report.problems.slice(0, 3).join(" ")}`,
+  });
+  return spent;
+}
+
+/** The sources' interface lists joined by name, as text for the composing agent. Empty when no source has lists. */
+function matchedInterfaces(sources: Kb[]): string {
+  const repos = new Set(kbs.list().filter((kb) => kb.kind === "repo").map((kb) => kb.id));
+  const members = expandScope(sources.map((s) => s.id)).filter((id) => repos.has(id));
+  const missing = withoutInterfaceLists(members);
+  if (missing.length === members.length) return "";
+  const found = relationships(members);
+  const cap = (lines: string[]) => {
+    const unique = [...new Set(lines)];
+    return unique.length > 80 ? [...unique.slice(0, 80), `- … and ${unique.length - 80} more`] : unique;
+  };
+  const label = (row: { kind: string; name: string }) => `${row.kind} "${row.name}"`;
+  const perKb = (rows: { kbId: string; kind: string; name: string }[]) => {
+    const grouped = new Map<string, string[]>();
+    for (const row of rows) grouped.set(row.kbId, [...(grouped.get(row.kbId) ?? []), label(row)]);
+    return [...grouped].map(([id, names]) => `- \`${id}\`: ${names.join(", ")}`);
+  };
+  const out: string[] = [];
+  const section = (title: string, lines: string[]) => {
+    if (lines.length > 0) out.push(`${title}\n\n${cap(lines).join("\n")}`);
+  };
+  section(
+    "Matched between the sources:",
+    found.internal.map((e) => `- \`${e.consumer.kbId}\` consumes ${label(e.provider)}, provided by \`${e.provider.kbId}\``),
+  );
+  section(
+    "Consumed by a source and provided by no source (external to this system, or a match the names do not show):",
+    perKb([...found.unprovided, ...found.outbound.map((e) => e.consumer)]),
+  );
+  section("Provided by a source and consumed by no other source:", perKb(found.unconsumed));
+  if (missing.length > 0) {
+    out.push(`These sources have no machine-readable lists, so they are not in the join; read their interfaces.md: ${missing.map((id) => `\`${id}\``).join(", ")}`);
+  }
+  return out.join("\n\n");
+}
+
 async function publish(kb: Kb, stagingDir: string, patch: Parameters<typeof kbs.update>[1], contentChanged = true) {
   const pages = await listPages(stagingDir);
   if (!pages.some((p) => p.path.toLowerCase() === "index.md")) {
@@ -226,6 +311,8 @@ async function publish(kb: Kb, stagingDir: string, patch: Parameters<typeof kbs.
   const indexSummary = pages.find((p) => p.path.toLowerCase() === "index.md")?.summary;
   if (!fresh.description && indexSummary) kbs.update(kb.id, { description: indexSummary });
   await writeManifest(kbs.get(kb.id)!, pages);
+  // The search index is derived from the files; if this fails, the next server start indexes the knowledge base.
+  await indexKb(kb.id).catch((e) => console.error(`Search index update failed for ${kb.id}:`, e));
   return pages.length;
 }
 
@@ -246,16 +333,25 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
 
   // Incremental update is possible when there is a previous wiki and git can tell what changed since.
   let diff = null;
+  // An update also brings a wiki up to the current format: one written before interfaces.md had
+  // machine-readable lists gets them even when the repository has not changed.
+  let formatOnly = false;
   if (job.type === "update" && kb.commitSha && kb.pageCount > 0) {
     if (kb.commitSha === synced.sha) {
-      emit(job.id, { kind: "info", message: "No new commits since the knowledge base was generated" });
-      return { costUsd: 0, numTurns: 0, summary: "The knowledge base is already up to date: there are no new commits." };
+      const lists = await readInterfaces(kbDir(kb.id));
+      if (!lists.exists || lists.problems.length === 0) {
+        emit(job.id, { kind: "info", message: "No new commits since the knowledge base was generated" });
+        return { costUsd: 0, numTurns: 0, summary: "The knowledge base is already up to date: there are no new commits." };
+      }
+      formatOnly = true;
+      emit(job.id, { kind: "info", message: "No new commits; the interface lists in interfaces.md are missing or invalid and will be written" });
+    } else {
+      diff = await diffSummary(repoDir, kb.commitSha, synced.sha);
+      if (!diff) emit(job.id, { kind: "info", message: "Could not compute the changes, falling back to full generation" });
     }
-    diff = await diffSummary(repoDir, kb.commitSha, synced.sha);
-    if (!diff) emit(job.id, { kind: "info", message: "Could not compute the changes, falling back to full generation" });
   }
 
-  await prepareStaging(stagingDir, diff ? kb.id : undefined);
+  await prepareStaging(stagingDir, diff || formatOnly ? kb.id : undefined);
   const reporter = progressReporter(job.id, [
     { label: "wiki/", dir: stagingDir },
     { label: "", dir: repoDir },
@@ -263,21 +359,26 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   const instructions = generationInstructions();
   const base = { kb, repoDir, outDir: stagingDir, sha: synced.sha, branch: synced.branch };
 
-  emit(job.id, {
-    kind: "phase",
-    message: diff
-      ? `Incremental update: ${diff.files.length}${diff.truncated ? "+" : ""} changed files, ${diff.commits.length} commits`
-      : "The agent is exploring the repository and writing the knowledge base",
-  });
-  const result = await runAgent({
-    prompt: diff ? updatePrompt({ ...base, fromSha: kb.commitSha!, diff }) : generatePrompt(base),
-    cwd: repoDir,
-    writeDir: stagingDir,
-    instructions,
-    maxTurns: 400,
-    signal,
-    onEvent: reporter.onEvent,
-  });
+  let result = { costUsd: 0 as number | null, numTurns: 0 as number | null, text: "" };
+  if (!formatOnly) {
+    emit(job.id, {
+      kind: "phase",
+      message: diff
+        ? `Incremental update: ${diff.files.length}${diff.truncated ? "+" : ""} changed files, ${diff.commits.length} commits`
+        : "The agent is exploring the repository and writing the knowledge base",
+    });
+    result = await runAgent({
+      prompt: diff ? updatePrompt({ ...base, fromSha: kb.commitSha!, diff }) : generatePrompt(base),
+      cwd: repoDir,
+      writeDir: stagingDir,
+      instructions,
+      maxTurns: 400,
+      signal,
+      onEvent: reporter.onEvent,
+    });
+  }
+
+  const lists = await repairInterfaces({ jobId: job.id, stagingDir, cwd: repoDir, instructions, signal, onEvent: reporter.onEvent });
 
   const repair = await repairMermaid({
     jobId: job.id,
@@ -290,13 +391,22 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   });
 
   emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });
-  const contentChanged = !diff || reporter.changes > 0;
+  // Adding the interface lists changes no prose, so it does not make the systems built on this wiki stale.
+  const contentChanged = !formatOnly && (!diff || reporter.changes > 0);
   const pageCount = await publish(kb, stagingDir, { commitSha: synced.sha, branch: synced.branch }, contentChanged);
   emit(job.id, {
     kind: "info",
-    message: contentChanged ? `Pages in the knowledge base: ${pageCount}` : "No page needed changes; the knowledge base now tracks the new commit",
+    message: formatOnly
+      ? "Interface lists written; the text of the pages is unchanged"
+      : contentChanged
+        ? `Pages in the knowledge base: ${pageCount}`
+        : "No page needed changes; the knowledge base now tracks the new commit",
   });
-  return { costUsd: (result.costUsd ?? 0) + repair.costUsd, numTurns: result.numTurns, summary: result.text.slice(0, 4000) };
+  return {
+    costUsd: (result.costUsd ?? 0) + lists.costUsd + repair.costUsd,
+    numTurns: (result.numTurns ?? 0) + lists.numTurns,
+    summary: (result.text || lists.text).slice(0, 4000),
+  };
 }
 
 async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal): Promise<Outcome> {
@@ -322,7 +432,7 @@ async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: Abort
     message: `The agent is reading ${sources.length} source knowledge bases and composing the system view (${templateName(kb.template)})`,
   });
   const result = await runAgent({
-    prompt: composePrompt({ kb, kbRoot: KB_DIR, outDir: stagingDir, sources }),
+    prompt: composePrompt({ kb, kbRoot: KB_DIR, outDir: stagingDir, sources, matchedInterfaces: matchedInterfaces(sources) }),
     cwd: KB_DIR,
     writeDir: stagingDir,
     instructions,

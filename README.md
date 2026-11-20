@@ -10,6 +10,7 @@ same machine.
 | 1. Repository knowledge bases | Pick repositories by URL or from a GitHub/GitLab connection. For each one the agent clones it, explores the code with read-only tools and writes Markdown pages with Mermaid diagrams. "Update" revises only the pages affected by new commits. |
 | 2. System knowledge bases | Select several knowledge bases and compose the level above them: the system in its context, how the parts connect, integration contracts, end-to-end flows. The description follows an architecture template of your choice (C4 model, arc42 or 4+1 views). Sources and template can be changed later, and systems can be sources for larger systems. |
 | 3. Ask | A chat with an agent that reads the wikis and answers in Markdown with diagrams and links to the pages it used. Answers can be copied as Markdown. |
+| 4. Use from other agents | An MCP endpoint lets any other agent session find the wiki of the repository it is working in, search all wikis and read pages. See [Use the knowledge bases from another agent](#use-the-knowledge-bases-from-another-agent). |
 
 The research behind the design is in [reports/knowledge-bases-from-git-repositories.md](reports/knowledge-bases-from-git-repositories.md);
 the source notes it was written from are in [research_notes/](research_notes/knowledge-bases-from-git-repositories/).
@@ -65,6 +66,8 @@ flowchart LR
   agent -->|"writes .md"| kbs["Knowledge bases<br/>Markdown on disk"]
   queue --> lint["Mermaid lint<br/>parse and repair loop"]
   api -->|"chat: read-only agent"| kbs
+  kbs --> index["Search index and relationship graph<br/>SQLite, derived"]
+  others["Other agents<br/>any MCP client"] -->|"MCP: find, search, read, relationships"| api
   hosts["GitHub / GitLab API"] --- api
 ```
 
@@ -73,17 +76,21 @@ flowchart LR
 - `server/prompts.ts` defines what a knowledge base is: the page set, the page format, citation and diagram
   rules, and the instructions for composing and for answering.
 - `server/jobs.ts` runs generate / update / compose jobs: sync the clone, run the agent into a staging
-  folder, validate every Mermaid diagram (the agent repairs the ones that fail to parse), then swap the
-  staging folder in.
+  folder, validate the interface lists and every Mermaid diagram (the agent repairs what fails to parse),
+  then swap the staging folder in.
 - `server/chat.ts` answers questions with a read-only agent over the knowledge-base folder.
+- `server/mcp.ts` serves the knowledge bases to other agents over MCP, and `server/search.ts` keeps the
+  full-text index and the relationship graph behind it. Neither calls the model.
 
 ### What a knowledge base is
 
 ```
 data/kbs/
-  CATALOG.md               every knowledge base with a one-line description (entry point for agents)
+  CATALOG.md               entry point for agents: systems with the ids of their repositories, then the
+                           repositories that belong to no system
   <kb-id>/
-    kb.json                provenance: repository, branch, commit, generation time, or composed-from list
+    kb.json                provenance: repository, branch, commit, generation time, or composed-from list;
+                           for a repository also its provided and consumed interfaces
     index.md               what this is + every page with a one-line summary
     architecture.md        C4-style context and container/component views
     interfaces.md          what the repository provides and consumes (the input for system-level wikis)
@@ -93,10 +100,77 @@ data/kbs/
 That is the layout of a repository knowledge base. A system knowledge base has `kb.json`, `index.md` and
 `integration.md`, plus the pages of its architecture template (see below).
 
+`CATALOG.md` is a hierarchy rather than a list of everything. A system has one descriptive line and names
+its repositories by id; a repository inside a system has no line of its own, because the system's `index.md`
+describes it. With hundreds of repositories the catalog therefore stays short as long as they are grouped
+into systems, and systems can be nested.
+
+### Interfaces and the relationship graph
+
+`interfaces.md` describes what crosses the repository boundary twice: as "Provides" and "Consumes" tables
+for readers, and as two lists in its frontmatter for machines.
+
+```yaml
+provides:
+  - kind: package
+    name: "@fastify/cors"
+consumes:
+  - kind: package
+    name: "fastify-plugin"
+  - kind: http-endpoint
+    name: "POST /orders/{id}/cancel"
+    note: Called when a payment fails
+```
+
+`kind` is one of `package`, `http-endpoint`, `rpc-service`, `topic`, `datastore`, `cli`, `service`,
+`other`. The lists hold only what another repository could be on the other side of, named the way that
+other side would name it. After the agent finishes, the server parses the lists and sends the agent back
+to fix them if they are missing or invalid, the same way it does for diagrams.
+
+The relationship graph is the join of these lists across repositories: a repository that consumes
+`package "fastify-plugin"` depends on the one that provides it. Names are normalised before matching
+(package versions are dropped, `:id` and `{id}` in endpoint paths are the same, an endpoint written without
+a method matches any method), and nothing is inferred: a relationship spelled differently on the two sides
+is not in the graph. The graph answers `get_relationships` over MCP, and the matches are handed to the
+agent that composes a system knowledge base as its starting inventory.
+
+A wiki written before the lists existed gets them on its next **Update**, even when the repository has no
+new commits; only the frontmatter of `interfaces.md` changes then. Until that happens the repository is
+reported as "not covered" instead of being shown as having no dependencies.
+
 Every page starts with frontmatter (`title`, `summary`, `order`, `sources`) and cites code as
 `path/to/file.ts:42`; the UI turns citations into links to the exact commit. There is no vector index:
 an agent navigates catalog → index → page, and uses grep for names. The folder is plain files, so it can be
-committed, diffed and read by any other agent.
+committed, diffed and read by any other agent. An agent that cannot reach the files uses the MCP endpoint,
+where a full-text index stands in for grep.
+
+### Use the knowledge bases from another agent
+
+The server exposes the knowledge bases at `/mcp` (MCP over Streamable HTTP, stateless, read-only), so an
+agent working in some repository can consult them as if they lived on another machine. For Claude Code:
+
+```bash
+claude mcp add --transport http atlas http://127.0.0.1:4317/mcp
+```
+
+| Tool | What it returns |
+| --- | --- |
+| `find_knowledge_base` | The knowledge base for a repository URL (any git remote form), or the ones that best match a few words. |
+| `get_overview` | Without an id: systems with their members, and repositories that belong to no system. With an id: provenance, the systems it is part of, page paths and `index.md`. |
+| `search` | Ranked page sections for names and keywords, across everything or inside a scope. A system id as scope also covers what the system is composed from. |
+| `read_page` | One page as Markdown, or one section of it by heading. |
+| `get_relationships` | For a repository: what it depends on and what depends on it. For a system: the relationships between its repositories and across its boundary. For a name (a package, endpoint, topic, data store): every repository that provides or consumes it. |
+
+Listings, overviews and pages name the commit and date a knowledge base was generated from, so the calling
+agent can tell when its checkout is newer than the wiki.
+
+Search is lexical: SQLite FTS5 with BM25 ranking over page sections (split at headings of level 1-3), with
+headings weighted above body text. It needs no embedding model, so it works with any model provider. The
+index lives in `data/atlas.db`, is rebuilt for a knowledge base whenever it is published, and is brought up
+to date at server start; it can always be rebuilt from the Markdown files.
+
+`get_overview` is hierarchical in the same way as `CATALOG.md`, so that an agent never has to read a list of
+every repository.
 
 ### Architecture templates
 
@@ -137,12 +211,15 @@ plan limits instead.
 | Compose a system from two knowledge bases | 7 pages | ~4 min | $2.55 |
 | Chat answer with a diagram (6 pages read) | | 30 s | $0.49 |
 | Follow-up question in the same chat | | 3 s | |
+| Add the interface lists to a wiki written before they existed (no new commits, `claude-opus-5-5`) | frontmatter of `interfaces.md` only | 16-26 s | $0.08-0.12 |
 
 Large repositories will cost more; pick a cheaper model in Settings for bulk runs.
 
 ## Proof-of-concept limits
 
-- Single user, bound to `127.0.0.1`, no login.
+- Single user, bound to `127.0.0.1`, no login. The MCP endpoint has no authentication either: it refuses
+  browser cross-origin requests and unexpected `Host` headers, which is enough only while the server
+  listens on loopback. Exposing it on a network needs a token check in front of it.
 - The job queue lives in the server process; a restart fails running jobs (they can be started again).
 - The token encryption key is a file next to the data; a deployment would use an OS keychain or a KMS.
 - Access is by pasted token. The multi-user version would use a GitHub App and a GitLab OAuth application,

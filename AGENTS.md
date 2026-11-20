@@ -23,6 +23,8 @@ a server change.
 
 - `server/` — Hono API on Node. `agent.ts` is the only module that talks to the agent, `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
+  `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
+  relationship graph behind it.
 - `shared/types.ts` — types used by both sides. Change the API shape here first. `shared/templates.ts` is
   the one shared file with runtime values (the list of architecture templates).
 - `src/` — React app. Design tokens live in `src/index.css`, primitives in `src/components/ui.tsx`.
@@ -51,13 +53,26 @@ a server change.
 - **The wiki format has three owners.** A change to page frontmatter, file layout or link conventions must
   be made in `server/prompts.ts` (what the agent writes), `server/kb.ts` (how pages are parsed) and
   `src/components/Markdown.tsx` (how links and citations are rendered) together.
+- **Interface kinds are listed twice.** The `provides` / `consumes` lists in the frontmatter of
+  `interfaces.md` use a closed set of kinds: `INTERFACE_KINDS` in `server/kb.ts` validates them and
+  `INTERFACE_LISTS` in `server/prompts.ts` tells the agent what they are. Change both, and remember that
+  wikis already on disk keep the old kinds until they are updated. Matching is by `interfaceKey` in
+  `server/kb.ts`; a change there changes the graph, so bump `SCHEMA_VERSION` in `server/search.ts`.
+- **A format change needs an upgrade path, not a regeneration.** An update job brings an old wiki to the
+  current format by running a lint-and-repair pass over the existing pages (`repairInterfaces` in
+  `server/jobs.ts`); follow that pattern instead of asking for wikis to be generated again.
 - **Architecture templates are for system knowledge bases only.** Their ids and UI texts are in
   `shared/templates.ts`, their page sets in `server/prompts.ts`. Every template must keep `index.md` and
   `integration.md`, because compositions and chat answers look for them. Repository knowledge bases keep one
   fixed structure.
 - **No database migrations.** Tables are created with `CREATE TABLE IF NOT EXISTS`. A changed column does
   not reach an existing `data/atlas.db`; handle that explicitly (a new column also goes through
-  `ensureColumn` in `server/db.ts`) or say that `data/` must be reset.
+  `ensureColumn` in `server/db.ts`) or say that `data/` must be reset. The search index tables in
+  `server/search.ts` are the exception: they are derived from the Markdown files, so change them freely
+  and bump `SCHEMA_VERSION` there, which drops and rebuilds them.
+- **The MCP endpoint is unauthenticated and its output lands in other agents' contexts.** Keep its tools
+  read-only and free of model calls, keep the Origin and Host check in `handleMcp`, and keep tool
+  results bounded (snippets, sections, capped lists) rather than returning whole knowledge bases.
 - **Icons:** `lucide-react` has no brand icons; GitHub and GitLab marks are in `src/components/icons.tsx`.
 
 ## Running the agent costs real usage

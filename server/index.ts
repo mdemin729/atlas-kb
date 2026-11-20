@@ -17,10 +17,14 @@ import { chats, connections, getSettings, jobs, kbs, saveSettings } from "./db.t
 import { gitVersion } from "./git.ts";
 import { cancel, enqueue, subscribe } from "./jobs.ts";
 import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
+import { handleMcp } from "./mcp.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
+import { removeKbIndex, syncIndex } from "./search.ts";
 
 jobs.failInterrupted();
 void writeCatalog();
+// Knowledge bases published before the search index existed, or while it was out of date, are indexed now.
+void syncIndex().catch((e) => console.error("Search index sync failed:", e));
 
 const app = new Hono();
 
@@ -304,6 +308,7 @@ app.delete("/api/kbs/:id", async (c) => {
   if (kb.activeJobId) throw new HttpError(409, "A job is running for this knowledge base. Cancel it first.");
   kbs.remove(kb.id);
   await removeKbFiles(kb.id);
+  removeKbIndex(kb.id);
   await rm(path.join(REPO_DIR, kb.id), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   await writeCatalog();
   return c.json({ ok: true });
@@ -435,6 +440,11 @@ app.post("/api/chats/:id/messages", async (c) => {
 });
 
 app.post("/api/chats/:id/stop", (c) => c.json({ ok: stopAnswer(c.req.param("id")) }));
+
+// --------------------------------------------------------------------- mcp
+
+/** The knowledge bases for other agents: search and read-only navigation over MCP (Streamable HTTP). */
+app.all("/mcp", (c) => handleMcp(c.req.raw));
 
 // ------------------------------------------------------------------ static
 
