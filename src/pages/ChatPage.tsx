@@ -168,10 +168,12 @@ function ModelPicker({ model, onChange }: { model: string | null; onChange: (mod
   const { data: settings } = useSettings();
   const inherited = settings?.model
     ? (models.find(settings.model)?.label ?? settings.model)
-    : (models.defaultModel ?? "Claude Code's default");
+    : (models.defaultModel ?? "Default model");
   const current = model ? models.find(model) : undefined;
   const label = model ? (current?.label ?? model) : inherited;
-  const options = models.models.filter((m) => m.alias);
+  // The short list: version-less aliases where the backend has them, otherwise everything it offers.
+  const aliases = models.models.filter((m) => m.alias);
+  const options = aliases.length > 0 ? aliases : models.models;
   const pick = (value: string | null) => {
     onChange(value);
     setOpen(false);

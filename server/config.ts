@@ -20,5 +20,12 @@ export const HOST = process.env.ATLAS_HOST ?? "127.0.0.1";
 
 /** Optional path to a specific Claude Code binary; by default the Agent SDK uses the one it ships with. */
 export const CLAUDE_PATH = process.env.ATLAS_CLAUDE_PATH || undefined;
+/** The OpenCode executable; it is not bundled, so by default it is looked up on PATH. */
+export const OPENCODE_PATH = process.env.ATLAS_OPENCODE_PATH || "opencode";
+/**
+ * Directory OpenCode sessions start in. It must stay empty and must not be inside a git repository,
+ * because OpenCode treats the whole enclosing repository as its own. Defaults to a folder under the OS temp directory.
+ */
+export const OPENCODE_WORKDIR = process.env.ATLAS_OPENCODE_WORKDIR ? path.resolve(process.env.ATLAS_OPENCODE_WORKDIR) : undefined;
 
 for (const dir of [DATA_DIR, KB_DIR, REPO_DIR, STAGING_DIR]) mkdirSync(dir, { recursive: true });

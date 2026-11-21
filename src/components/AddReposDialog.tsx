@@ -140,7 +140,7 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       open={open}
       onOpenChange={onOpenChange}
       title="Add repositories"
-      description="Each repository gets its own knowledge base. A local Claude Code agent clones it, reads the code and writes the wiki."
+      description="Each repository gets its own knowledge base. Atlas clones it, and a local agent reads the code and writes the wiki."
     >
       <DialogBody className="grid gap-4 pb-4">
         <Segmented

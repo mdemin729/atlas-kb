@@ -155,15 +155,14 @@ function progressReporter(jobId: string, roots: { label: string; dir: string }[]
         const text = event.text.trim();
         emit(jobId, { kind: "text", message: text.length > 600 ? `${text.slice(0, 600)}…` : text });
       } else if (event.type === "tool") {
-        const input = event.input;
         if (event.tool === "Write" || event.tool === "Edit") changes++;
         const detail =
           event.tool === "Read" || event.tool === "Write" || event.tool === "Edit"
-            ? rel(input.file_path)
+            ? rel(event.path)
             : event.tool === "Glob"
-              ? String(input.pattern ?? "")
+              ? (event.pattern ?? "")
               : event.tool === "Grep"
-                ? `${String(input.pattern ?? "")}${input.path ? ` in ${rel(input.path)}` : ""}`
+                ? `${event.pattern ?? ""}${event.path ? ` in ${rel(event.path)}` : ""}`
                 : "";
         emit(jobId, { kind: "tool", tool: event.tool, message: event.tool, detail });
       }

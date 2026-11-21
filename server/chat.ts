@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { ChatStep, ChatStreamEvent, Kb } from "../shared/types.ts";
-import { runAgent } from "./agent.ts";
+import { activeBackendId, runAgent } from "./agent.ts";
 import { KB_DIR } from "./config.ts";
 import { chats, kbs } from "./db.ts";
 import { writeCatalog } from "./kb.ts";
@@ -44,6 +44,7 @@ export async function answer(
   let streamed = "";
   let usedModel: string | null = null;
   const started = Date.now();
+  const backend = activeBackendId();
 
   const rel = (p: unknown) => {
     if (typeof p !== "string" || !p) return "";
@@ -59,8 +60,10 @@ export async function answer(
       instructions: chatInstructions({ scope, all }),
       plainSystemPrompt: true,
       // A chat can pick its own model; the session is resumed with it, so it may change between questions.
+      // Both belong to the backend that made them: after a switch in Settings the chat starts a new
+      // session with the default model, and the new agent does not see the earlier questions.
       model: chat.model,
-      resume: chats.sessionId(chatId),
+      resume: chats.session(chatId, backend),
       persistSession: true,
       maxTurns: 60,
       streamText: true,
@@ -78,15 +81,14 @@ export async function answer(
           streamed += event.text;
           send({ type: "delta", text: event.text });
         } else if (event.type === "tool") {
-          const input = event.input;
           const step: ChatStep = {
             tool: event.tool,
             detail:
               event.tool === "Read"
-                ? rel(input.file_path)
+                ? rel(event.path)
                 : event.tool === "Grep"
-                  ? `${String(input.pattern ?? "")}${input.path && rel(input.path) ? ` · ${rel(input.path)}` : ""}`
-                  : String(input.pattern ?? ""),
+                  ? `${event.pattern ?? ""}${event.path && rel(event.path) ? ` · ${rel(event.path)}` : ""}`
+                  : (event.pattern ?? ""),
           };
           steps.push(step);
           send({ type: "step", step });
@@ -101,7 +103,7 @@ export async function answer(
       durationMs: Date.now() - started,
       model: usedModel,
     });
-    chats.update(chatId, { sessionId: result.sessionId });
+    chats.update(chatId, { sessionId: result.sessionId, backend });
     send({ type: "done", message, chat: chats.get(chatId)! });
   } catch (e) {
     const text = e instanceof Error ? e.message : String(e);

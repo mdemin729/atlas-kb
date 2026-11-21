@@ -1,0 +1,68 @@
+import type { AgentBackendId, AgentCheck, ModelList } from "../../shared/types.ts";
+
+// What every agent backend has in common. Jobs and chat see only this: a small event stream
+// and a final result. A backend is one harness (Claude Code, OpenCode, …) driven headlessly.
+
+/** Tool names as the rest of the app knows them, whatever the harness calls its own tools. */
+export type ToolName = "Read" | "Glob" | "Grep" | "Write" | "Edit";
+
+export type AgentEvent =
+  | { type: "init"; sessionId: string; model: string }
+  /** A text block started (used to separate paragraphs while streaming). */
+  | { type: "text-start" }
+  | { type: "text-delta"; text: string }
+  /** A complete text block from the agent. */
+  | { type: "text"; text: string }
+  /** The agent called a tool. `path` is absolute; `pattern` is the glob or the search expression. */
+  | { type: "tool"; tool: ToolName | (string & {}); path: string | null; pattern: string | null };
+
+export interface AgentRun {
+  prompt: string;
+  /** Working directory; the agent may read anything inside it. */
+  cwd: string;
+  /** Extra directories the agent may read. */
+  readDirs?: string[];
+  /** The only directory the agent may write to (Markdown files only). Omit for a read-only agent. */
+  writeDir?: string;
+  /** Added to the harness's own system prompt, or used alone when `plainSystemPrompt` is set. */
+  instructions: string;
+  /** Use only `instructions` as the system prompt (for the Q&A agent, which is not a coding task). */
+  plainSystemPrompt?: boolean;
+  /** Model for this run, in the active backend's notation; when omitted, the model from Settings is used. */
+  model?: string | null;
+  /** Session id returned by an earlier run of the same backend. */
+  resume?: string | null;
+  persistSession?: boolean;
+  maxTurns?: number;
+  streamText?: boolean;
+  signal: AbortSignal;
+  onEvent: (event: AgentEvent) => void;
+}
+
+export interface AgentResult {
+  sessionId: string | null;
+  /** Final text of the run (the last assistant message). */
+  text: string;
+  /** What the harness reports; null when it reports nothing, 0 when it knows no price for the model. */
+  costUsd: number | null;
+  numTurns: number | null;
+  durationMs: number | null;
+}
+
+export class AgentError extends Error {}
+
+export interface AgentBackend {
+  id: AgentBackendId;
+  /** Name shown in the UI. */
+  label: string;
+  /** Runs one prompt to completion. `run.model` is already resolved: a model, or null for the harness default. */
+  run(run: AgentRun): Promise<AgentResult>;
+  /** The models the harness offers on this machine. Must not cost model usage. */
+  listModels(): Promise<ModelList>;
+  /** A one-turn round trip that proves the harness can start and reach its model provider. */
+  check(model: string | null): Promise<AgentCheck>;
+  /** Which model provider the harness will use, as far as it can be told without calling a model. */
+  describeProvider(): Promise<string>;
+  /** Version of the harness installed on this machine; null when it cannot be found. */
+  version(): Promise<string | null>;
+}

@@ -9,7 +9,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
 import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
-import { checkAgent, describeProvider, listModels } from "./agent.ts";
+import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels } from "./agent.ts";
 import { answer, isChatBusy, stopAnswer } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
@@ -71,14 +71,14 @@ const run = (cmd: string, args: string[]) =>
 // ------------------------------------------------------------------ system
 
 app.get("/api/system", async (c) => {
-  const [git, claude, gh] = await Promise.all([gitVersion(), run("claude", ["--version"]), run("gh", ["--version"])]);
+  const [git, gh, backends, provider] = await Promise.all([gitVersion(), run("gh", ["--version"]), listBackends(), describeProvider()]);
   const info: SystemInfo = {
-    claudeAvailable: true, // the Agent SDK ships its own Claude Code binary
-    claudeVersion: claude?.split("\n")[0] ?? null,
+    backend: activeBackendId(),
+    backends,
     gitVersion: git,
     ghCliAvailable: !!gh,
     dataDir: DATA_DIR,
-    provider: describeProvider(),
+    provider,
   };
   return c.json(info);
 });
@@ -92,6 +92,7 @@ app.get("/api/settings", (c) => c.json(getSettings()));
 app.put("/api/settings", async (c) => {
   const patch = z
     .object({
+      backend: z.enum(BACKEND_IDS),
       model: z.string().trim().max(100),
       maxConcurrentJobs: z.number().int().min(1).max(8),
     })
@@ -390,7 +391,7 @@ app.post("/api/chats", async (c) => {
   const { scope, model } = z
     .object({ scope: z.array(z.string()).default([]), model: chatModel.default(null) })
     .parse(await c.req.json().catch(() => ({})));
-  return c.json(chats.create(scope, model), 201);
+  return c.json(chats.create(scope, model, activeBackendId()), 201);
 });
 
 app.get("/api/chats/:id", (c) => {
@@ -408,7 +409,7 @@ app.patch("/api/chats/:id", async (c) => {
     })
     .parse(await c.req.json());
   if (!chats.get(c.req.param("id"))) throw new HttpError(404, "Chat not found");
-  chats.update(c.req.param("id"), patch);
+  chats.update(c.req.param("id"), patch.model === undefined ? patch : { ...patch, backend: activeBackendId() });
   return c.json(chats.get(c.req.param("id")));
 });
 

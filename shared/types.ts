@@ -140,7 +140,7 @@ export interface ChatMessage {
   steps: ChatStep[];
   costUsd: number | null;
   durationMs: number | null;
-  /** The model that wrote an assistant message, as Claude Code reported it. */
+  /** The model that wrote an assistant message, as the agent backend reported it. */
   model: string | null;
   error: string | null;
   createdAt: string;
@@ -151,7 +151,10 @@ export interface Chat {
   title: string;
   /** KB ids the conversation is limited to; empty means all knowledge bases. */
   scope: string[];
-  /** Model for this conversation; null follows the model chosen in Settings. */
+  /**
+   * Model for this conversation; null follows the model chosen in Settings. A model picked under
+   * another agent backend is reported as null, because it means nothing to the active one.
+   */
   model: string | null;
   createdAt: string;
   updatedAt: string;
@@ -171,44 +174,66 @@ export type ChatStreamEvent =
   | { type: "done"; message: ChatMessage; chat: Chat }
   | { type: "error"; message: string };
 
+/** A harness that runs the agent: the program that holds the model loop and the file tools. */
+export type AgentBackendId = "claude" | "opencode";
+
 export interface AppSettings {
-  /** Model alias passed to Claude Code; empty string means "Claude Code default". */
+  /** Which agent backend writes the knowledge bases and answers questions. */
+  backend: AgentBackendId;
+  /** Model in the active backend's own notation; empty string means the backend's default. */
   model: string;
   maxConcurrentJobs: number;
 }
 
 export interface ModelOption {
-  /** What is passed to Claude Code: an alias such as "opus", or a full model id. */
+  /** What is passed to the backend: an alias such as "opus", a full model id, or "provider/model". */
   value: string;
   label: string;
   description: string;
-  /** The model id the value stands for on this machine, when Claude Code reports it. */
+  /** The model id the value stands for on this machine, when the backend reports it. */
   resolved: string | null;
   /** True for a version-less alias that follows the newest model; false for a pinned version. */
   alias: boolean;
+  /** Heading the model is listed under (a provider, "Pinned versions"); null for the top of the list. */
+  group: string | null;
 }
 
 export interface ModelList {
-  /** What Claude Code uses when no model is chosen, e.g. "Fable 5.2"; null when unknown. */
+  backend: AgentBackendId;
+  /** What the backend uses when no model is chosen, e.g. "Fable 5.2"; null when unknown. */
   defaultModel: string | null;
+  /** Whether a model id that is not in the list may be typed by hand. */
+  customAllowed: boolean;
   models: ModelOption[];
 }
 
+export interface BackendInfo {
+  id: AgentBackendId;
+  label: string;
+  /** Version of the harness found on this machine; null when it is not installed. */
+  version: string | null;
+}
+
 export interface SystemInfo {
-  claudeAvailable: boolean;
-  claudeVersion: string | null;
+  /** The agent backend chosen in Settings. */
+  backend: AgentBackendId;
+  backends: BackendInfo[];
   gitVersion: string | null;
   ghCliAvailable: boolean;
   dataDir: string;
-  /** Which model provider the agent will use, judged from the server environment. */
+  /** Which model provider the active backend will use, judged without calling a model. */
   provider: string;
 }
 
 export interface AgentCheck {
   ok: boolean;
+  backend: AgentBackendId;
   model: string | null;
   provider: string;
-  claudeCodeVersion: string | null;
+  /** Version of the harness that answered. */
+  version: string | null;
   reply: string | null;
   error: string | null;
+  /** How to fix a failed check; Markdown-free text with `code` spans. */
+  hint: string | null;
 }

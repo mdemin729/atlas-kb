@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_TEMPLATE, type ArchTemplate } from "../shared/templates.ts";
 import type {
+  AgentBackendId,
   AppSettings,
   Chat,
   ChatMessage,
@@ -93,6 +94,7 @@ db.exec(`
     title TEXT NOT NULL,
     scope TEXT NOT NULL DEFAULT '[]',
     model TEXT,
+    backend TEXT,
     agent_session_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -126,13 +128,14 @@ function ensureColumn(table: string, column: string, definition: string) {
 }
 ensureColumn("kbs", "template", "TEXT");
 ensureColumn("chats", "model", "TEXT");
+ensureColumn("chats", "backend", "TEXT");
 ensureColumn("chat_messages", "model", "TEXT");
 const now = () => new Date().toISOString();
 export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------------------------------------------------------------- settings
 
-const DEFAULT_SETTINGS: AppSettings = { model: "", maxConcurrentJobs: 2 };
+const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", maxConcurrentJobs: 2 };
 
 export function getSettings(): AppSettings {
   const rows = db.prepare("SELECT key, value FROM settings").all() as Row[];
@@ -145,7 +148,16 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
   const stmt = db.prepare(
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   );
-  for (const [key, value] of Object.entries(patch)) stmt.run(key, JSON.stringify(value));
+  const before = getSettings();
+  const next = { ...patch };
+  if (next.backend && next.backend !== before.backend && next.model === undefined) {
+    // A model is written in its backend's own notation, so each backend keeps its own choice:
+    // the current one is put aside and the one last used with the new backend comes back.
+    stmt.run(`model.${before.backend}`, JSON.stringify(before.model));
+    const kept = db.prepare("SELECT value FROM settings WHERE key = ?").get(`model.${next.backend}`) as Row | undefined;
+    next.model = kept ? JSON.parse(kept.value) : "";
+  }
+  for (const [key, value] of Object.entries(next)) stmt.run(key, JSON.stringify(value));
   return getSettings();
 }
 
@@ -435,11 +447,14 @@ export const jobs = {
 
 // ------------------------------------------------------------------- chats
 
+/** A chat's model and agent session belong to the backend they were made with; rows from before backends existed are Claude's. */
+const chatBackend = (r: Row): AgentBackendId => r.backend ?? "claude";
+
 const toChat = (r: Row): Chat => ({
   id: r.id,
   title: r.title,
   scope: JSON.parse(r.scope),
-  model: r.model ?? null,
+  model: chatBackend(r) === getSettings().backend ? (r.model ?? null) : null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -462,25 +477,43 @@ export const chats = {
     const r = db.prepare("SELECT * FROM chats WHERE id = ?").get(id) as Row | undefined;
     return r ? toChat(r) : null;
   },
-  sessionId: (id: string): string | null =>
-    (db.prepare("SELECT agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined)?.agent_session_id ?? null,
-  create(scope: string[], model: string | null = null): Chat {
+  /** The agent session to resume, if the chat's last answer came from this backend. */
+  session(id: string, backend: AgentBackendId): string | null {
+    const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;
+    return r && chatBackend(r) === backend ? (r.agent_session_id ?? null) : null;
+  },
+  create(scope: string[], model: string | null, backend: AgentBackendId): Chat {
     const id = newId();
     const ts = now();
-    db.prepare("INSERT INTO chats (id, title, scope, model, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?, ?)").run(
+    db.prepare("INSERT INTO chats (id, title, scope, model, backend, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?, ?, ?)").run(
       id,
       JSON.stringify(scope),
       model,
+      backend,
       ts,
       ts,
     );
     return chats.get(id)!;
   },
-  update(id: string, patch: { title?: string; scope?: string[]; model?: string | null; sessionId?: string | null }) {
+  /** Pass `backend` together with a model or a session id: it says which backend they belong to. */
+  update(
+    id: string,
+    patch: { title?: string; scope?: string[]; model?: string | null; sessionId?: string | null; backend?: AgentBackendId },
+  ) {
     const sets = ["updated_at = ?"];
     const values: any[] = [now()];
     if (patch.title !== undefined) (sets.push("title = ?"), values.push(patch.title));
     if (patch.scope !== undefined) (sets.push("scope = ?"), values.push(JSON.stringify(patch.scope)));
+    if (patch.backend !== undefined) {
+      const row = db.prepare("SELECT backend FROM chats WHERE id = ?").get(id) as Row | undefined;
+      if (row && chatBackend(row) !== patch.backend) {
+        // What the other backend left behind means nothing to this one.
+        if (patch.model === undefined) sets.push("model = NULL");
+        if (patch.sessionId === undefined) sets.push("agent_session_id = NULL");
+      }
+      sets.push("backend = ?");
+      values.push(patch.backend);
+    }
     if (patch.model !== undefined) (sets.push("model = ?"), values.push(patch.model));
     if (patch.sessionId !== undefined) (sets.push("agent_session_id = ?"), values.push(patch.sessionId));
     db.prepare(`UPDATE chats SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);

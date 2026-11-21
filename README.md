@@ -2,8 +2,8 @@
 
 A proof of concept: a web app that turns git repositories (GitHub, GitLab) into architecture wikis written
 for LLM agents, composes several of them into system-level wikis, and answers questions over all of them.
-The writing is done by a coding agent — Claude Code, driven through the Claude Agent SDK — running on the
-same machine.
+The writing is done by a coding agent running on the same machine. Which agent harness drives it is a
+setting: Claude Code (through the Claude Agent SDK) or OpenCode.
 
 | Stage | What it does |
 | --- | --- |
@@ -17,8 +17,9 @@ the source notes it was written from are in [research_notes/](research_notes/kno
 
 ## Run it
 
-Requirements: Node.js 22.18+ (uses native TypeScript execution and `node:sqlite`), git, and Claude Code
-able to reach a model provider on this machine.
+Requirements: Node.js 22.18+ (uses native TypeScript execution and `node:sqlite`), git, and an agent
+backend able to reach a model provider on this machine. Claude Code comes with the app; OpenCode has to be
+installed separately.
 
 ```bash
 npm install
@@ -28,10 +29,13 @@ npm start
 
 Then open http://127.0.0.1:4317. For development with hot reload use `npm run dev` (web on :5317, API on :4317).
 
-### Model provider
+### Agent backend and model provider
 
-Atlas does not have its own model credentials. The agent inherits the server's environment and the user's
-Claude Code settings, so it uses whatever Claude Code is configured for on the machine:
+Atlas does not have its own model credentials and does not run the model loop itself. It drives an agent
+harness — a *backend* — which is chosen in Settings. Each backend inherits the server's environment and
+the user's own configuration of that harness, so it uses whatever the harness is set up for on the machine.
+
+**Claude Code** (default; the Claude Agent SDK ships its own binary):
 
 - **Anthropic subscription or Console login** — run `claude auth login` once.
 - **Google Vertex AI** — set `CLAUDE_CODE_USE_VERTEX=1`, `ANTHROPIC_VERTEX_PROJECT_ID`, `CLOUD_ML_REGION` and
@@ -39,11 +43,32 @@ Claude Code settings, so it uses whatever Claude Code is configured for on the m
   next to the app (see [.env.example](.env.example)), or in the `env` block of `~/.claude/settings.json`.
 - **API key / Bedrock / Foundry** — the corresponding Claude Code variables work the same way.
 
+**OpenCode** (install it yourself, for example `npm install -g opencode-ai`; tested with 1.19.6):
+
+- Atlas starts `opencode serve` on loopback when it needs it and stops it after five idle minutes, or
+  when Atlas itself stops, even if it is killed (a small supervisor process watches for that).
+- Any provider OpenCode is connected to can be used: one added with `opencode providers login`, or one
+  that OpenCode picks up from environment variables. For Google Vertex AI set `GOOGLE_CLOUD_PROJECT` (and
+  `GOOGLE_CLOUD_LOCATION`) and authenticate with `gcloud auth application-default login`. `opencode models`
+  shows what is available.
+- A Claude subscription cannot be used through OpenCode; that is Anthropic's policy, not a limit of Atlas.
+- The cost shown is OpenCode's own figure, which is zero for a model it has no price for.
+
 Settings → *Run agent check* does a one-turn round trip and shows the provider, model and any error.
 
-The model is chosen in Settings and can be overridden per chat in Ask. Both lists come from Claude Code
-itself, so they show what this machine's provider offers; a model id that is not listed can be typed in
-as a custom one.
+The model is chosen in Settings and can be overridden per chat in Ask. Both lists come from the backend
+itself, so they show what this machine's providers offer. A model belongs to its backend: Atlas remembers
+one choice per backend, and a chat that was answered by one backend starts a new agent session, without
+the earlier questions, when it is continued with another. With Claude Code a model id that is not listed
+can be typed in as a custom one.
+
+| Variable | Meaning |
+| --- | --- |
+| `ATLAS_CLAUDE_PATH` | A specific Claude Code binary instead of the bundled one. |
+| `ATLAS_CLAUDE_SETTINGS=none` | Run Claude Code without the user's settings files (provider from the environment only). |
+| `ATLAS_OPENCODE_PATH` | The OpenCode executable, when it is not `opencode` on `PATH`. |
+| `ATLAS_OPENCODE_WORKDIR` | The empty directory OpenCode sessions start in. It must be outside any git repository; the default is a folder under the OS temp directory. |
+| `ATLAS_OPENCODE_CONFIG=none` | Run OpenCode without the user's own configuration (providers from the environment and from `opencode providers login` only). |
 
 ### Repository access
 
@@ -61,7 +86,7 @@ flowchart LR
   api --> db[("SQLite<br/>jobs, chats, connections")]
   api --> queue["Job queue<br/>in-process"]
   queue --> git["git<br/>blobless clone, diff"]
-  queue --> agent["Agent runner<br/>Claude Agent SDK"]
+  queue --> agent["Agent runner<br/>Claude Code or OpenCode"]
   agent -->|"reads"| clone["Repository clone"]
   agent -->|"writes .md"| kbs["Knowledge bases<br/>Markdown on disk"]
   queue --> lint["Mermaid lint<br/>parse and repair loop"]
@@ -71,8 +96,10 @@ flowchart LR
   hosts["GitHub / GitLab API"] --- api
 ```
 
-- `server/agent.ts` is the only place that talks to the agent: a prompt and directories go in, a stream of
-  events and a final result come out. Replacing the local agent with a cloud runner means replacing this module.
+- `server/agent.ts` is the only place the rest of the app talks to the agent through: a prompt and
+  directories go in, a stream of events and a final result come out. Behind it, `server/agents/` holds one
+  module per backend (`claude.ts`, `opencode.ts`) and the path rule they all share (`guard.ts`). Adding a
+  harness, or a cloud runner, means adding a module that implements the `AgentBackend` interface.
 - `server/prompts.ts` defines what a knowledge base is: the page set, the page format, citation and diagram
   rules, and the instructions for composing and for answering.
 - `server/jobs.ts` runs generate / update / compose jobs: sync the clone, run the agent into a staging
@@ -192,11 +219,24 @@ sections (stakeholders, deployment, quality goals) cannot be derived from a sing
 
 ### Safety of running an agent over untrusted repositories
 
-Repository content is treated as untrusted input. The agent gets only `Read`, `Glob`, `Grep`, `Write` and
-`Edit` — no shell, no network tools, no subagents. A permission callback allows reads only inside the clone
-and writes only for `.md` files inside the job's staging folder. Project-level Claude configuration
-(`CLAUDE.md`, hooks, MCP servers shipped inside an analysed repository) is not loaded. Rendered Markdown is
-sanitised, and images may only be inline data, so a page cannot call out to a third-party host.
+Repository content is treated as untrusted input. Whatever the backend, the agent gets only tools to read,
+find and search files and to write and edit them — no shell, no network tools, no subagents — and one rule
+(`server/agents/guard.ts`) decides every path: reads only inside the clone, writes only for `.md` files
+inside the job's staging folder. Nothing an analysed repository ships is loaded as configuration or as
+instructions. How that is enforced depends on the harness:
+
+- **Claude Code**: an explicit tool list, a permission callback that sees every call, and no project or
+  local settings, so a `CLAUDE.md`, hook or MCP server inside a repository has no effect.
+- **OpenCode**: it has no trust prompt and loads configuration, plugins (which are code) and `AGENTS.md`
+  from its working directory and the enclosing git repository. Atlas therefore starts its sessions in an
+  empty directory outside any repository, where there is nothing to load, and reaches the clone as an
+  external directory. The agents Atlas defines deny every tool and then allow reading and searching;
+  denied tools are not offered to the model. Access outside the working directory and every edit are set
+  to ask, and Atlas answers each question with the path rule. The server listens on loopback with a
+  random password.
+
+Rendered Markdown is sanitised, and images may only be inline data, so a page cannot call out to a
+third-party host.
 
 ## What a run costs
 
@@ -214,6 +254,11 @@ plan limits instead.
 | Add the interface lists to a wiki written before they existed (no new commits, `claude-opus-5-5`) | frontmatter of `interfaces.md` only | 16-26 s | $0.08-0.12 |
 
 Large repositories will cost more; pick a cheaper model in Settings for bulk runs.
+
+The OpenCode backend was run end to end once, on Windows, with a free model from OpenCode's own provider:
+a five-page knowledge base for a one-file library (`jonschlinkert/is-number`) in 73 seconds, with valid
+interface lists and diagrams on the first pass, and chat answers in 4-16 seconds. That shows the pipeline
+works; it says nothing about how the wikis of different models compare.
 
 ## Proof-of-concept limits
 

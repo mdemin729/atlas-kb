@@ -150,17 +150,29 @@ export function SettingsPage() {
   const [customOpen, setCustomOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState("");
 
+  const check = useMutation({ mutationFn: api.agentCheck });
   const save = useMutation({
     mutationFn: (patch: Partial<AppSettings>) => api.saveSettings(patch),
-    onSuccess: (next) => queryClient.setQueryData(["settings"], next),
+    onSuccess: (next, patch) => {
+      queryClient.setQueryData(["settings"], next);
+      if (patch.backend) {
+        // Another backend means another provider, another model list and other chat models.
+        check.reset();
+        setCustomOpen(false);
+        void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "settings" });
+      }
+    },
     onError: (e) => toast.error("Could not save", { description: (e as Error).message }),
   });
+  const backend = system?.backends.find((b) => b.id === (settings?.backend ?? system.backend));
+  const backendLabel = backend?.label ?? "the agent";
 
   // The stored model is one of the listed ones, or a custom id typed by hand (a provider-specific
   // id, for example). Until the list has loaded, a stored value is shown as it is.
   const stored = settings?.model ?? "";
   const known = models.find(stored);
-  const pinned = models.models.filter((m) => !m.alias);
+  const ungrouped = models.models.filter((m) => !m.group);
+  const groups = [...new Set(models.models.flatMap((m) => (m.group ? [m.group] : [])))];
   const unlisted = !!stored && !known;
   const isCustom = customOpen || (unlisted && models.isSuccess);
   const selected = isCustom ? CUSTOM_MODEL : unlisted ? stored : (known?.value ?? "");
@@ -177,7 +189,6 @@ export function SettingsPage() {
     if (unlisted) save.mutate({ model: "" });
     setCustomOpen(false);
   };
-  const check = useMutation({ mutationFn: api.agentCheck });
   const importGh = useMutation({
     mutationFn: api.importGhConnection,
     onSuccess: (conn) => {
@@ -235,13 +246,30 @@ export function SettingsPage() {
         <Section
           icon={<Bot />}
           title="Agent"
-          description="Knowledge bases are written by Claude Code running on this machine through the Claude Agent SDK. It uses whichever model provider Claude Code is configured for here."
+          description="Knowledge bases are written by a coding agent running on this machine. The backend is the program that drives it; each one uses whichever model providers it is configured for here."
         >
           <dl className="grid grid-cols-[9rem_1fr] gap-y-2 text-sm">
+            <dt className="text-muted-foreground">Backend</dt>
+            <dd>
+              <Select
+                aria-label="Agent backend"
+                className="max-w-64"
+                value={settings?.backend ?? ""}
+                disabled={!settings || !system || save.isPending}
+                onChange={(e) => save.mutate({ backend: e.target.value as AppSettings["backend"] })}
+              >
+                {system?.backends.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.label}
+                    {b.version ? "" : " (not installed)"}
+                  </option>
+                ))}
+              </Select>
+            </dd>
+            <dt className="text-muted-foreground">Version</dt>
+            <dd>{system ? (backend?.version ?? <span className="text-destructive">not found: install it or choose another backend</span>) : "…"}</dd>
             <dt className="text-muted-foreground">Model provider</dt>
             <dd className="font-medium">{system?.provider ?? "…"}</dd>
-            <dt className="text-muted-foreground">Claude Code CLI</dt>
-            <dd>{system ? (system.claudeVersion ?? "not found on PATH (the SDK's bundled binary is used)") : "…"}</dd>
             <dt className="text-muted-foreground">git</dt>
             <dd>{system ? (system.gitVersion ?? <span className="text-destructive">not found: install git to clone repositories</span>) : "…"}</dd>
           </dl>
@@ -257,7 +285,7 @@ export function SettingsPage() {
                     <>
                       <CheckCircle2 className="size-4 shrink-0 text-success" />
                       <span>
-                        Agent is ready: <b>{check.data.model}</b>, Claude Code {check.data.claudeCodeVersion}
+                        Agent is ready: <b>{check.data.model}</b>, {backendLabel} {check.data.version}
                       </span>
                     </>
                   ) : (
@@ -270,21 +298,25 @@ export function SettingsPage() {
               )}
             </AnimatePresence>
           </div>
-          {check.data && !check.data.ok && (
+          {check.data && !check.data.ok && check.data.hint && (
             <p className="mt-3 rounded-xl bg-muted/60 px-4 py-3 text-[12.5px] leading-relaxed text-muted-foreground">
-              Authenticate Claude Code the way this machine is meant to use it, then restart the Atlas server. For an Anthropic
-              subscription run <code className="font-mono">claude auth login</code>. For Google Vertex AI set{" "}
-              <code className="font-mono">CLAUDE_CODE_USE_VERTEX=1</code>, <code className="font-mono">ANTHROPIC_VERTEX_PROJECT_ID</code> and{" "}
-              <code className="font-mono">CLOUD_ML_REGION</code> (in the environment, in <code className="font-mono">.env</code> next to the app, or in
-              the <code className="font-mono">env</code> block of <code className="font-mono">~/.claude/settings.json</code>) and sign in with{" "}
-              <code className="font-mono">gcloud auth application-default login</code>.
+              {/* The hint comes from the backend as plain text with `code` spans. */}
+              {check.data.hint.split("`").map((piece, i) =>
+                i % 2 ? (
+                  <code key={i} className="font-mono">
+                    {piece}
+                  </code>
+                ) : (
+                  piece
+                ),
+              )}
             </p>
           )}
 
           <div className="mt-6 grid gap-4 border-t pt-5 sm:grid-cols-2">
             <Field
               label="Model"
-              hint="Writes the knowledge bases and answers in Ask, unless a chat picks its own model. The list comes from Claude Code on this machine."
+              hint={`Writes the knowledge bases and answers in Ask, unless a chat picks its own model. The list comes from ${backendLabel} on this machine.`}
             >
               <Select
                 value={selected}
@@ -300,23 +332,23 @@ export function SettingsPage() {
               >
                 <option value="">{models.defaultModel ? `Default (${models.defaultModel})` : "Default"}</option>
                 {unlisted && !isCustom && <option value={stored}>{stored}</option>}
-                {models.models
-                  .filter((m) => m.alias)
-                  .map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                {pinned.length > 0 && (
-                  <optgroup label="Pinned versions">
-                    {pinned.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
-                      </option>
-                    ))}
+                {ungrouped.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+                {groups.map((group) => (
+                  <optgroup key={group} label={group}>
+                    {models.models
+                      .filter((m) => m.group === group)
+                      .map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
                   </optgroup>
-                )}
-                <option value={CUSTOM_MODEL}>Custom model id…</option>
+                ))}
+                {models.customAllowed && <option value={CUSTOM_MODEL}>Custom model id…</option>}
               </Select>
               {isCustom && (
                 <Input

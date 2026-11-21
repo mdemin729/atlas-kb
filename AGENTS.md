@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Atlas is a proof-of-concept web app that has a local Claude Code agent (through the Claude Agent SDK) write
-architecture wikis for git repositories, composes them into system-level wikis, and answers questions over
-them. [README.md](README.md) has the overview, the knowledge-base format and how to run it. This file holds
+Atlas is a proof-of-concept web app that has a local coding agent (Claude Code through the Claude Agent SDK,
+or OpenCode) write architecture wikis for git repositories, composes them into system-level wikis, and
+answers questions over them. [README.md](README.md) has the overview, the knowledge-base format and how to run it. This file holds
 only what you would otherwise get wrong.
 
 ## Commands
@@ -21,7 +21,9 @@ a server change.
 
 ## Layout
 
-- `server/` — Hono API on Node. `agent.ts` is the only module that talks to the agent, `prompts.ts` defines
+- `server/` — Hono API on Node. `agent.ts` is the only module the rest of the app reaches the agent through;
+  behind it `agents/` has one module per agent backend (`claude.ts`, `opencode.ts`), the interface they
+  implement (`types.ts`) and the path rule they share (`guard.ts`). `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
   `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
   relationship graph behind it.
@@ -37,13 +39,36 @@ a server change.
 - **Server TypeScript is run by Node directly**, with no compile step. Use only erasable syntax (no `enum`,
   no parameter properties, no namespaces), write `import type` for types, and keep the `.ts` extension in
   relative imports.
-- **Do not assume a model provider.** The app must work whether Claude Code uses an Anthropic login, Google
-  Vertex AI, Bedrock or an API key. The agent inherits the server environment and user-level Claude Code
-  settings; never hard-code credentials, a login flow or a model id.
-- **Repository content is untrusted input.** Keep the agent's guardrails in `server/agent.ts` intact: the
-  explicit tool list without a shell or network tools, the path check in `canUseTool`, and never loading
-  `project` or `local` setting sources. Loosening any of these lets a file in an analysed repository steer
-  the agent.
+- **Do not assume a model provider or an agent harness.** The app must work whether the backend is Claude
+  Code or OpenCode, and whether that backend uses an Anthropic login, Google Vertex AI, Bedrock or an API
+  key. A backend inherits the server environment and the user-level settings of its harness; never
+  hard-code credentials, a login flow or a model id. Outside `server/agents/` nothing may depend on one
+  harness: jobs and chat see only `AgentRun`, `AgentEvent` and `AgentResult`.
+- **Repository content is untrusted input.** Every backend must give the agent no shell and no network
+  tools, let `server/agents/guard.ts` decide every path it reads or writes, and load nothing from an
+  analysed repository as configuration or instructions. Loosening any of these lets a file in a
+  repository steer the agent. How each backend does it:
+  - `claude.ts`: the explicit tool list, the path check in `canUseTool`, and never loading `project` or
+    `local` setting sources.
+  - `opencode.ts`: sessions start in an empty directory outside any git repository (OpenCode loads
+    config, plugins and `AGENTS.md` from its working directory and treats the enclosing repository as
+    readable), the Atlas agents deny `*` before allowing `read`, `glob` and `grep`, and `edit` and
+    `external_directory` stay on `ask` so that the guard answers. Rule order matters there: the last
+    matching rule wins, and the agent's own rules must stay the last ones.
+  A new backend needs the same three properties, proven by a test that tries to read outside the roots,
+  write outside the staging folder and plant instructions in the repository.
+- **Backends report tools under common names.** `Read`, `Glob`, `Grep`, `Write`, `Edit`, with an absolute
+  `path` and a `pattern`. `jobs.ts`, `chat.ts` and `src/components/JobProgress.tsx` depend on these names;
+  map a harness's own tool names in its backend module.
+- **A model id and an agent session belong to one backend.** Settings keep one model per backend, and a
+  chat stores the backend its model and session came from (`chats.backend`). Never pass either to another
+  backend.
+- **OpenCode is pinned to the 1.x line.** `@opencode-ai/sdk` is an exact version and its `/v2` entry point
+  is still the client for the 1.x server. OpenCode 2.x has a different HTTP API and configuration format;
+  moving to it is a rewrite of `opencode.ts`, not a version bump.
+- **OpenCode runs under `opencode-supervisor.ts`, started detached.** That is what stops `opencode serve`
+  when the Atlas process is killed (a `node --watch` restart, a closed terminal). Spawning OpenCode
+  directly, or the supervisor without `detached`, leaves an orphan server on Windows after every restart.
 - **Access tokens stay on the server.** They are stored encrypted, never returned by an API response, and
   reach git only through `GIT_CONFIG_*` environment variables — never in a URL, a command line or a clone's
   config.

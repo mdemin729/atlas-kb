@@ -37,9 +37,10 @@ export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: api
 export const useSystem = () => useQuery({ queryKey: ["system"], queryFn: api.system, staleTime: 60_000 });
 export const useChats = () => useQuery({ queryKey: ["chats"], queryFn: api.chats });
 
-/** The models Claude Code offers on this machine. The list does not change while the server runs. */
+/** The models the active agent backend offers on this machine. The list changes only with the backend. */
 export function useModels() {
-  const query = useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: Infinity });
+  const { data: settings } = useSettings();
+  const query = useQuery({ queryKey: ["models", settings?.backend ?? null], queryFn: api.models, staleTime: Infinity, enabled: !!settings });
   const models = query.data?.models ?? [];
   /** Matches an alias, a full id, or the id an alias stands for; aliases are not case-sensitive. */
   const find = (value: string | null | undefined) => {
@@ -49,7 +50,7 @@ export function useModels() {
       models.find((m) => m.value.toLowerCase() === wanted) ?? models.find((m) => m.alias && m.resolved?.toLowerCase() === wanted)
     );
   };
-  return { ...query, models, find, defaultModel: query.data?.defaultModel ?? null };
+  return { ...query, models, find, defaultModel: query.data?.defaultModel ?? null, customAllowed: query.data?.customAllowed ?? true };
 }
 
 /**
