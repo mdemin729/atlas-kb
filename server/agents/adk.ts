@@ -2,7 +2,8 @@ import { createRequire } from "node:module";
 import type { BaseLlm, Event } from "@google/adk";
 import { z } from "zod";
 import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
-import { ADK_MODEL, KB_DIR } from "../config.ts";
+import { ADK_CONTEXT_TOKENS, ADK_MODEL, KB_DIR } from "../config.ts";
+import { contextBudget, WRITTEN } from "./adk-context.ts";
 import { createFileTools, LIMITS } from "./file-tools.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
@@ -231,6 +232,7 @@ How to work:
 - Ask for several files or searches in one step when none of them depends on another's result: each step is a round trip. Make edits that build on each other in separate steps.
 - A result that ends with a note in parentheses was cut short. When you need the rest, do what the note says: continue from the offset it gives, or narrow the pattern or the path.
 - A tool result that starts with "Error:" says what to change. Adjust the call instead of repeating it.
+- In a long session the results of older read, glob and grep calls and the content of older write calls are replaced by a note in parentheses to save space. The files are unchanged: read one again when you need its content, and do not describe it from memory.
 - Keep going until the task is complete, then finish with a short plain-text summary of what you did.`;
 
 function systemInstruction(run: AgentRun): string {
@@ -291,7 +293,11 @@ async function buildTools(run: AgentRun) {
       name: "write",
       description: "Creates a file, or replaces its whole content if it exists. Missing directories are created.",
       parameters: z.object({ path, content: z.string().describe("The complete new content of the file.") }),
-      execute: (input) => files.write(input),
+      // The note that stands in for the content of an old write call is not something to write.
+      execute: async (input) =>
+        typeof input.content === "string" && input.content.includes(WRITTEN)
+          ? "Error: that is the note left in place of content that was removed from the conversation, not the content. Read the file, then write the whole new content."
+          : files.write(input),
     }),
     new FunctionTool({
       name: "edit",
@@ -325,10 +331,11 @@ const NO_MODEL =
   "No model is chosen for the Google ADK backend. Choose one in Settings (or Model → Custom model id for one that is not listed), or set ATLAS_ADK_MODEL.";
 
 /**
- * `llm` replaces the real model with another implementation and `retryDelaysMs` the waits between
- * attempts; both exist so that the loop can be tested without a provider and without waiting.
+ * `llm` replaces the real model with another implementation, `retryDelaysMs` the waits between
+ * attempts and `contextTokens` the size a conversation may reach; they exist so that the loop can
+ * be tested without a provider, without waiting and without a conversation of real length.
  */
-export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; retryDelaysMs?: number[] } = {}): AgentBackend {
+export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; retryDelaysMs?: number[]; contextTokens?: number } = {}): AgentBackend {
   async function run(run: AgentRun): Promise<AgentResult> {
     const started = Date.now();
     if (run.signal.aborted) throw new AgentError("Cancelled by user");
@@ -355,12 +362,26 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
       (event.content?.parts ?? []).flatMap((part) => (part.text && !part.thought ? [part.text] : [])).join("");
 
     try {
+      const instruction = systemInstruction(run);
+      const contextTokens = options.contextTokens ?? ADK_CONTEXT_TOKENS;
       const agent = new LlmAgent({
         name: AGENT,
         description: "Writes and reads architecture knowledge bases.",
         model: withRetries(options.llm ? options.llm(modelName) : LLMRegistry.newLlm(modelName), run, options.retryDelaysMs ?? RETRY_DELAYS_MS),
-        instruction: systemInstruction(run),
+        instruction,
         tools: await buildTools(run),
+        // ADK sends the whole conversation with every step; see adk-context.ts for what is dropped when it grows.
+        ...(contextTokens > 0
+          ? {
+              contextCompactors: [
+                contextBudget({
+                  limitTokens: contextTokens,
+                  overheadChars: instruction.length,
+                  onTrim: (removed) => run.onEvent({ type: "context", removed }),
+                }),
+              ],
+            }
+          : {}),
       });
       const runner = new Runner({ appName: APP, agent, sessionService: service });
       run.onEvent({ type: "init", sessionId: session, model: modelName });

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
 import { BaseLlm, InMemorySessionService, type BaseLlmConnection, type LlmRequest, type LlmResponse } from "@google/adk";
+import { REMOVED, WRITTEN } from "../server/agents/adk-context.ts";
 import { createAdkBackend } from "../server/agents/adk.ts";
 import type { AgentEvent, AgentRun } from "../server/agents/types.ts";
 import { CANARY, makeFixture, SECRET } from "./fixture.ts";
@@ -232,6 +233,93 @@ test("a call that fails in a way that may pass is tried again, a bounded number 
   const waiting = slow.run({ ...oneOff, prompt: "x", signal: controller.signal, onEvent: (event) => void (event.type === "retry" && controller.abort()) });
   await assert.rejects(waiting, /Cancelled by user/);
   assert.ok(Date.now() - started < 5000 && model.requests.length === 1, "the wait does not outlive the cancellation");
+});
+
+test("a conversation that outgrows its budget loses the content of its oldest tool calls, and nothing else", async () => {
+  // One read of this file is about 2,900 tokens by the estimate, so a budget of 8,000 holds two and a page.
+  writeFileSync(path.join(fx.repo, "big.txt"), Array.from({ length: 200 }, (_, i) => `line ${i + 1} ${"x".repeat(40)}`).join("\n"));
+  const small = createAdkBackend({ llm: () => model, contextTokens: 8000 });
+  const seen: AgentEvent[] = [];
+  const oneOff = { ...base, instructions: "Read.", plainSystemPrompt: true, maxTurns: 20, onEvent: (event: AgentEvent) => void seen.push(event) };
+  const trims = () => seen.splice(0).flatMap((event) => (event.type === "context" ? [event.removed] : []));
+
+  // A request is looked at while it is made: a later trim changes the parts it shares with the session.
+  type Seen = { removed: number; whole: number; chars: number; calls: number; text: string };
+  let requests: Seen[] = [];
+  const then = (parts: Part[] | (() => Part[])): Step => (request) => {
+    const all = request.contents.flatMap((content) => content.parts ?? []);
+    const results = all.flatMap((part) => (part.functionResponse ? [String((part.functionResponse.response as { result?: unknown }).result)] : []));
+    requests.push({
+      removed: results.filter((result) => result === REMOVED).length,
+      whole: results.filter((result) => /line (200|20) x/.test(result)).length,
+      chars: JSON.stringify(request.contents).length,
+      calls: all.filter((part) => part.functionCall).length,
+      text: JSON.stringify(request.contents),
+    });
+    return typeof parts === "function" ? parts() : parts;
+  };
+  const read = (file = "big.txt") => then([call("read", { path: file })]);
+  const shape = () => requests.map((request) => [request.removed, request.whole]);
+
+  const page = path.join(fx.out, "page.md");
+  model = new Scripted([
+    then([
+      { text: "NOTE-TO-SELF" },
+      call("write", { path: page, content: "LONG-PAGE ".repeat(200) }),
+      call("write", { path: path.join(fx.out, "notes.md"), content: "SHORT-PAGE" }),
+      call("read", { path: "big.txt" }),
+    ]),
+    read(),
+    read(),
+    read(),
+    read(),
+    read(),
+    // What stands in for the content of the old write is not accepted as content.
+    then(() => [call("write", { path: page, content: WRITTEN })]),
+    then([{ text: "done" }]),
+  ]);
+  const result = await small.run({ ...oneOff, prompt: "THE-TASK", writeDir: fx.out, signal: signal() });
+  assert.equal(result.text, "done");
+  assert.deepEqual(
+    shape(),
+    [[0, 0], [0, 1], [0, 2], [2, 1], [2, 2], [4, 1], [4, 2], [4, 2]],
+    "past the budget the oldest results go, down to half of it; the result the model has not seen yet always stays",
+  );
+  assert.ok(Math.max(...requests.map((request) => request.chars)) < 32_000, "no request is larger than the budget (six whole results would be 70,000 characters)");
+  const last = requests.at(-1)!;
+  assert.equal(last.calls, 9, "every call the model made is still in the conversation");
+  for (const kept of ["THE-TASK", "NOTE-TO-SELF", "SHORT-PAGE", "Wrote "]) assert.ok(last.text.includes(kept), `${kept} stays: the task, the model's own words, a short page and short results`);
+  assert.ok(!last.text.includes("LONG-PAGE") && last.text.includes(JSON.stringify(WRITTEN).slice(1, -1)), "the content of an old write is replaced by a note");
+  assert.match(last.text, /Error: that is the note left in place of content/);
+  assert.equal(readFileSync(page, "utf8"), "LONG-PAGE ".repeat(200), "and the file keeps what was written");
+  assert.deepEqual(trims(), [3, 2], "each trim is reported");
+
+  // When what cannot be removed is over the budget by itself, results are still removed in batches
+  // and not one at every step: the model keeps what it has just read for a while.
+  writeFileSync(path.join(fx.repo, "mid.txt"), Array.from({ length: 20 }, (_, i) => `line ${i + 1} ${"x".repeat(50)}`).join("\n"));
+  requests = [];
+  model = new Scripted([read("mid.txt"), read("mid.txt"), read("mid.txt"), read("mid.txt"), read("mid.txt"), then([{ text: "done" }])]);
+  await createAdkBackend({ llm: () => model, contextTokens: 4000 }).run({ ...oneOff, prompt: "LONG-TASK ".repeat(2000), signal: signal() });
+  assert.deepEqual(requests.map((request) => request.removed), [0, 0, 0, 2, 2, 4], "a trim that would free next to nothing waits");
+  assert.deepEqual(trims(), [2, 2]);
+
+  // A stored session keeps its results whole when the trim happened in a later run, so a resumed
+  // session is measured by its content, not by the size of the last request the provider counted.
+  const persisted = { ...oneOff, persistSession: true };
+  requests = [];
+  model = new Scripted([read(), read(), then([{ text: "one" }])]);
+  const first = await small.run({ ...persisted, prompt: "first", signal: signal() });
+  model = new Scripted([read(), then([{ text: "two" }])]);
+  await small.run({ ...persisted, resume: first.sessionId, prompt: "second", signal: signal() });
+  model = new Scripted([then([{ text: "three" }])]);
+  await small.run({ ...persisted, resume: first.sessionId, prompt: "third", signal: signal() });
+  assert.deepEqual(shape(), [[0, 0], [0, 1], [0, 2], [0, 2], [2, 1], [2, 1]], "the first request of a resumed session fits the budget too");
+  await small.disposeSession?.(first.sessionId!);
+
+  requests = [];
+  model = new Scripted([read(), read(), read(), read(), then([{ text: "done" }])]);
+  await createAdkBackend({ llm: () => model, contextTokens: 0 }).run({ ...oneOff, prompt: "x", signal: signal() });
+  assert.deepEqual(shape().at(-1), [0, 4], "a budget of 0 switches the limit off");
 });
 
 test("without a model nothing runs, and the backend says that one must be chosen", async () => {

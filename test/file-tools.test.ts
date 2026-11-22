@@ -67,7 +67,8 @@ test("grep searches text files and reports path, line and text", async () => {
   assert.match(await tools.grep({ pattern: "TOP", path: fx.secretDir }), /^Error: Not permitted/);
 
   writeFileSync(path.join(fx.repo, "many.txt"), Array.from({ length: 500 }, (_, i) => `needle ${i}`).join("\n"));
-  const many = (await tools.grep({ pattern: "needle" })).split("\n");
+  // A file that appeared after the run listed the directory is found by the next run (see the inventory test).
+  const many = (await createFileTools({ cwd: fx.repo }, () => {}).grep({ pattern: "needle" })).split("\n");
   assert.equal(many.length, LIMITS.grepMatches + 1);
   assert.match(many.at(-1)!, /^\(more than 200 matches/);
 });
@@ -90,6 +91,25 @@ test("write and edit work only on Markdown files in the write directory", async 
 
   const readOnly = createFileTools({ cwd: fx.repo }, () => {});
   assert.match(await readOnly.write({ path: path.join(fx.out, "a.md"), content: "x" }), /^Error: Not permitted. This session is read-only/);
+});
+
+test("a run walks a directory once: it sees its own writes, and nothing that changed behind its back", async () => {
+  const run = createFileTools({ cwd: fx.out, writeDir: fx.out }, () => {});
+  const inv = (name: string) => path.join(fx.out, "inv", name);
+  await run.write({ path: inv("a.md"), content: "alpha\n" });
+  await run.write({ path: inv("deep/c.md"), content: "gamma\n" });
+  assert.equal(await run.glob({ pattern: "*.md", path: "inv" }), "inv/a.md\ninv/deep/c.md");
+
+  writeFileSync(inv("deep/behind.md"), "written by something else\n");
+  assert.equal(await run.glob({ pattern: "*.md", path: "inv" }), "inv/a.md\ninv/deep/c.md", "the directory is not walked again");
+  assert.equal(await run.glob({ pattern: "*.md", path: "inv/deep" }), "inv/deep/c.md", "a directory inside one that is known is answered from that listing");
+  assert.equal(await run.grep({ pattern: "something else", path: "inv" }), "No matches.", "a search uses the same listing");
+  assert.match(await run.read({ path: inv("deep/behind.md") }), /written by something else/, "a file can always be read by its path");
+
+  await run.write({ path: inv("b.md"), content: "beta\n" });
+  assert.equal(await run.glob({ pattern: "*.md", path: "inv" }), "inv/a.md\ninv/b.md\ninv/deep/behind.md\ninv/deep/c.md", "a write of the run makes it look again");
+  assert.equal(await run.glob({ pattern: "*.md", path: "inv/deep" }), "inv/deep/behind.md\ninv/deep/c.md");
+  assert.equal(await createFileTools({ cwd: fx.out }, () => {}).glob({ pattern: "b*.md", path: "inv" }), "inv/b.md\ninv/deep/behind.md", "and the next run starts from nothing");
 });
 
 test("on Windows a write to an alternate data stream is refused", { skip: process.platform !== "win32" && "alternate data streams exist only on Windows" }, async () => {

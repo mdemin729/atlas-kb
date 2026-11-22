@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { isInside } from "../paths.ts";
 import { denial, pathGuard, resolveToolPath } from "./guard.ts";
 import type { MatchReply, MatchRequest } from "./match-worker.ts";
 import type { AgentEvent, AgentRun } from "./types.ts";
@@ -179,8 +180,9 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
     return relative === "" ? "." : relative.startsWith("..") || path.isAbsolute(relative) ? target : posix(relative);
   };
 
-  /** Every file under a directory, not following symbolic links and not entering `.git`. */
-  async function* walk(root: string): AsyncGenerator<string> {
+  /** Every file under a directory, not following symbolic links and not entering `.git`; `complete` unless the walk reached its limit. */
+  async function walk(root: string): Promise<{ files: string[]; complete: boolean }> {
+    const files: string[] = [];
     const queue = [root];
     let seen = 0;
     while (queue.length > 0) {
@@ -193,19 +195,52 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
-        if (++seen > LIMITS.walkEntries) return;
+        if (++seen > LIMITS.walkEntries) return { files, complete: false };
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           if (entry.name !== ".git") queue.push(full);
-        } else if (entry.isFile()) yield full;
+        } else if (entry.isFile()) files.push(full);
       }
     }
+    return { files, complete: true };
   }
 
+  // The inventory of the run: what a directory holds is found once. An agent searches dozens of
+  // times, mostly from the same directory, and each search would otherwise walk the tree again.
+  // What a run reads does not change under it (a clone, a published wiki), except through its own
+  // writes, and those drop the listings they belong to.
+  const inventory = new Map<string, { files: string[]; complete: boolean }>();
+  /** Counts the writes of the run, so that a walk that a write overtook is not kept. */
+  let writes = 0;
+
   async function list(root: string): Promise<string[]> {
-    const files: string[] = [];
-    for await (const file of walk(root)) files.push(file);
-    return files;
+    const known = inventory.get(root);
+    if (known) return known.files;
+    // A listing of a directory above answers for this one, unless that walk stopped at its limit.
+    // The order is the same as a walk of this directory would give.
+    let listing: { files: string[]; complete: boolean } | null = null;
+    for (const [dir, above] of inventory) {
+      if (!above.complete || !isInside(dir, root)) continue;
+      listing = { files: above.files.filter((file) => isInside(root, file)), complete: true };
+      break;
+    }
+    if (!listing) {
+      const before = writes;
+      listing = await walk(root);
+      if (before !== writes) return listing.files; // tool calls of one step run together: this walk may have missed the file
+    }
+    inventory.set(root, listing);
+    return listing.files;
+  }
+
+  /**
+   * A file that was just written may be new: every listing that would contain it is taken again,
+   * and so is every listing below one of those, so that a directory and the ones inside it agree.
+   */
+  function forget(target: string): void {
+    writes++;
+    const stale = [...inventory.keys()].filter((dir) => isInside(dir, target));
+    for (const dir of [...inventory.keys()]) if (stale.some((above) => isInside(above, dir))) inventory.delete(dir);
   }
 
   const guarded = async (work: () => Promise<string>): Promise<string> => {
@@ -330,6 +365,7 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
         if (typeof input.content !== "string") return "Error: content is required.";
         await fs.mkdir(path.dirname(target), { recursive: true });
         await fs.writeFile(target, input.content, "utf8");
+        forget(target);
         return `Wrote ${show(target)} (${input.content.split("\n").length} lines).`;
       }),
 

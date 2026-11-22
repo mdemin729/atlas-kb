@@ -179,6 +179,11 @@ function progressReporter(jobId: string, roots: { label: string; dir: string }[]
           kind: "info",
           message: `The model provider answered with an error (${event.reason}). Trying again in ${Math.max(1, Math.round(event.delayMs / 1000))} s, attempt ${event.attempt} of ${event.attempts}`,
         });
+      } else if (event.type === "context") {
+        emit(jobId, {
+          kind: "info",
+          message: `The conversation reached its size limit, so the content of ${event.removed} older tool call${event.removed === 1 ? "" : "s"} was removed from it`,
+        });
       } else if (event.type === "text") {
         const text = event.text.trim();
         emit(jobId, { kind: "text", message: text.length > 600 ? `${text.slice(0, 600)}…` : text });

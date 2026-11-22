@@ -18,6 +18,12 @@ export type AgentEvent =
    * tried again after `delayMs`. `attempt` is the one that follows, out of `attempts`.
    */
   | { type: "retry"; attempt: number; attempts: number; delayMs: number; reason: string }
+  /**
+   * The backend shortened the conversation to keep it within its budget: `removed` older tool calls
+   * lost their content (what a read or a search returned, what a write carried). The agent may read
+   * some files again because of it.
+   */
+  | { type: "context"; removed: number }
   /** The agent called a tool. `path` is absolute; `pattern` is the glob or the search expression. */
   | { type: "tool"; tool: ToolName | (string & {}); path: string | null; pattern: string | null };
 

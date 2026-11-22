@@ -79,7 +79,8 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
     supplies is matched only through `matching` in `file-tools.ts`, which runs it in a worker thread
     with a deadline; a bare `RegExp.test` there lets one tool call stall the whole server. Whatever a
     tool returns goes through `fit`, because a result stays in the conversation and is sent again
-    with every later step.
+    with every later step. A run walks a directory once (the inventory in `file-tools.ts`); anything
+    that creates a file during a run must call `forget`, as `write` does.
   A new backend needs the same three properties, proven by a test that tries to read outside the roots,
   write outside the staging folder and plant instructions in the repository: add it to
   `test/live/lockdown.live.ts`, which must pass unchanged, and give it a file in `test/` for whatever
@@ -94,6 +95,12 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
 - **OpenCode is pinned to the 1.x line.** `@opencode-ai/sdk` is an exact version and its `/v2` entry point
   is still the client for the 1.x server. OpenCode 2.x has a different HTTP API and configuration format;
   moving to it is a rewrite of `opencode.ts`, not a version bump.
+- **The ADK conversation is trimmed in place.** `adk-context.ts` keeps a run within its token budget by
+  replacing old tool results and the content of old `write` calls with notes. It changes the parts of
+  existing events and never adds or replaces an event: ADK appends an event it has not seen before to
+  the session again. The model's last response and what follows it are never touched, because the model
+  has not seen those results yet. Check a change there against a real model (a provider may refuse a
+  history it does not recognise), not only with the scripted one.
 - **ADK is loaded on first use.** `adk.ts` imports `@google/adk` dynamically (it takes about a second and
   brings some two hundred packages) and only its types statically. Keep it that way, so that the other
   backends do not pay for it at server start.

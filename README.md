@@ -78,8 +78,12 @@ the user's own configuration of that harness, so it uses whatever the harness is
   over about half a minute; the job log says so.
 - No cost is shown, because ADK reports token counts without prices; jobs and answers show the tokens
   instead (as they do for every backend). Chat sessions are kept in memory, so
-  a chat starts without its earlier questions after a server restart. Nothing shortens a conversation
-  that outgrows the model's context window.
+  a chat starts without its earlier questions after a server restart.
+- A conversation has a size limit, 150,000 tokens unless `ATLAS_ADK_CONTEXT_TOKENS` says otherwise
+  (0 switches it off). ADK sends the whole conversation with every step, so past the limit the oldest
+  file content is taken out of it, down to half the limit: what `read`, `glob` and `grep` returned,
+  and the text of pages already written. The calls stay, with a note in place of the content, and
+  the agent reads a file again when it needs it; the job log says when this happens.
 - This backend has been run against Gemini on Vertex AI with a Flash model: the agent check, chat
   answers and the generation of one small repository. Updates, compositions, large repositories and
   the Gemini API key route have not been tried with it yet.
@@ -103,6 +107,7 @@ whatever is changed in Settings while it runs.
 | `ATLAS_OPENCODE_WORKDIR` | The empty directory OpenCode sessions start in. It must be outside any git repository; the default is a folder under the OS temp directory. |
 | `ATLAS_OPENCODE_CONFIG=none` | Run OpenCode without the user's own configuration (providers from the environment and from `opencode providers login` only). |
 | `ATLAS_ADK_MODEL` | The model the Google ADK backend uses when none is chosen in Settings. |
+| `ATLAS_ADK_CONTEXT_TOKENS` | How many tokens a Google ADK conversation may reach before its oldest file content is removed (default 150000, 0 for no limit). |
 
 ### Repository access
 
@@ -277,7 +282,8 @@ ships is loaded as configuration or as instructions. How that is enforced depend
   exactly the five file tools Atlas implements. Each one checks its path with the same rule before it
   touches the disk, and a read-only run is not offered the two tools that write. Search patterns come
   from the model, so they are matched under a deadline: one that backtracks without end is stopped
-  instead of stalling the server.
+  instead of stalling the server. A run finds out once what a directory holds and answers later
+  searches from that list, so a search does not walk the tree again.
 
 Rendered Markdown is sanitised, and images may only be inline data, so a page cannot call out to a
 third-party host.

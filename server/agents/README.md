@@ -18,6 +18,7 @@ This page is the checklist for adding another backend and the table of how the e
 | Sessions | files of the harness | storage of the harness, disposed | memory of this process, disposed |
 | Turn limit | the SDK's own | counted steps, then an abort | the framework's call limit |
 | Retries on a rate limit or outage | the harness's own | the harness's own | Atlas's (`withRetries`) |
+| A conversation that grows too long | compacted by the harness | compacted by the harness | trimmed by Atlas (`adk-context.ts`) |
 
 ## Adding a backend
 
@@ -29,7 +30,8 @@ This page is the checklist for adding another backend and the table of how the e
      under the common names (`Read`, `Glob`, `Grep`, `Write`, `Edit`) with an absolute `path` and the
      `pattern`, including calls that are refused; `text` for every complete block of text; `text-start`
      and `text-delta` as well when `streamText` is set; `retry` when the backend itself waits and
-     repeats a call to the model (a harness that retries on its own has nothing to report).
+     repeats a call to the model, and `context` when it shortens the conversation itself (a harness
+     that does either on its own has nothing to report).
    - Result: the final text, `costUsd` (`null` when the harness reports no price, never a guess),
      `tokens`, `numTurns`, and `sessionId` only when `persistSession` is set.
    - `model` is already resolved: a model in this backend's notation, or nothing for the harness

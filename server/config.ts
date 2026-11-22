@@ -29,5 +29,16 @@ export const OPENCODE_PATH = process.env.ATLAS_OPENCODE_PATH || "opencode";
 export const OPENCODE_WORKDIR = process.env.ATLAS_OPENCODE_WORKDIR ? path.resolve(process.env.ATLAS_OPENCODE_WORKDIR) : undefined;
 /** The model the Google ADK backend uses when none is chosen in Settings. ADK cannot be asked for a list or a default. */
 export const ADK_MODEL = process.env.ATLAS_ADK_MODEL?.trim() || undefined;
+/**
+ * How many tokens a conversation of the Google ADK backend may reach before its oldest file content
+ * is removed from it (see agents/adk-context.ts); 0 switches the limit off. The default stays clear
+ * of the 200,000 tokens above which some models cost more per token.
+ */
+export const ADK_CONTEXT_TOKENS = nonNegative(process.env.ATLAS_ADK_CONTEXT_TOKENS, 150_000);
+
+function nonNegative(value: string | undefined, fallback: number): number {
+  const number = Number(value?.trim() || NaN);
+  return Number.isFinite(number) && number >= 0 ? Math.floor(number) : fallback;
+}
 
 for (const dir of [DATA_DIR, KB_DIR, REPO_DIR, STAGING_DIR]) mkdirSync(dir, { recursive: true });
