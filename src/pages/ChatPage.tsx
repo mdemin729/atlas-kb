@@ -11,7 +11,7 @@ import { Button, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigge
 import { usePersistentFlag } from "@/lib/hooks";
 import { api, streamChat } from "@/lib/api";
 import { useChats, useKbs, useModels, useSettings } from "@/lib/queries";
-import { cn, formatCost, formatDuration, timeAgo } from "@/lib/utils";
+import { cn, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
 
 function stepLabel(step: ChatStep): string {
   if (step.tool === "Read") return `Read ${step.detail}`;
@@ -126,7 +126,12 @@ function Message({ message }: { message: ChatMessage }) {
         <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
           {message.content && <CopyButton text={message.content} />}
           <span className="opacity-0 transition-opacity group-hover:opacity-100">
-            {[message.model && (models.find(message.model)?.label ?? message.model), formatDuration(message.durationMs), formatCost(message.costUsd)]
+            {[
+              message.model && (models.find(message.model)?.label ?? message.model),
+              formatDuration(message.durationMs),
+              formatTokens(message.tokens),
+              formatCost(message.costUsd),
+            ]
               .filter(Boolean)
               .join(" · ")}
           </span>
@@ -168,7 +173,7 @@ function ModelPicker({ model, onChange }: { model: string | null; onChange: (mod
   const { data: settings } = useSettings();
   const inherited = settings?.model
     ? (models.find(settings.model)?.label ?? settings.model)
-    : (models.defaultModel ?? "Default model");
+    : (models.defaultModel ?? (models.selectionRequired ? "No model chosen" : "Default model"));
   const current = model ? models.find(model) : undefined;
   const label = model ? (current?.label ?? model) : inherited;
   // The short list: version-less aliases where the backend has them, otherwise everything it offers.
@@ -284,7 +289,7 @@ export function ChatPage() {
                         ...old.messages,
                         ...(old.messages.some((m) => m.role === "user" && m.content === text && m.createdAt >= event.chat.createdAt && old.messages.at(-1) === m)
                           ? []
-                          : [{ id: `local-${Date.now()}`, role: "user" as const, content: text, steps: [], costUsd: null, durationMs: null, model: null, error: null, createdAt: new Date().toISOString() }]),
+                          : [{ id: `local-${Date.now()}`, role: "user" as const, content: text, steps: [], costUsd: null, tokens: null, durationMs: null, model: null, error: null, createdAt: new Date().toISOString() }]),
                         event.message,
                       ],
                     }

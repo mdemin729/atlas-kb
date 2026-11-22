@@ -7,7 +7,8 @@ import { getSettings } from "./db.ts";
 
 // The single place the rest of the app talks to an agent through. Jobs and chat call `runAgent`
 // and see a small event stream and a final result; which harness does the work is a setting.
-// A new harness is one module in `agents/` that implements `AgentBackend`, plus a line here.
+// A new harness is one module in `agents/` that implements `AgentBackend`, plus a line here;
+// `agents/README.md` lists what that module has to get right.
 
 export { AgentError } from "./agents/types.ts";
 export type { AgentEvent, AgentResult, AgentRun } from "./agents/types.ts";
@@ -33,6 +34,17 @@ export const activeBackendId = (): AgentBackendId => activeBackend().id;
 export function agentSelection(): { backend: AgentBackendId; model: string | null } {
   const settings = getSettings();
   return { backend: (BACKENDS[settings.backend] ?? claudeBackend).id, model: settings.model || null };
+}
+
+/**
+ * Why no run can start right now, as a sentence for the user; null when one can. It is asked before
+ * a job is queued or a question is taken, so that a missing choice is reported at once and not after
+ * a repository has been cloned. `ownModel` is the model a chat picked for itself.
+ */
+export function notReady(ownModel?: string | null): string | null {
+  const { backend, model } = agentSelection();
+  if (ownModel || model || !BACKENDS[backend].requiresModel?.()) return null;
+  return `${BACKENDS[backend].label} has no default model. Choose one in Settings (Agent → Model) first.`;
 }
 
 export function runAgent(run: AgentRun): Promise<AgentResult> {

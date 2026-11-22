@@ -6,6 +6,7 @@ import { templateName } from "../shared/templates.ts";
 import type { Kb, KbPage, KbPageMeta } from "../shared/types.ts";
 import { KB_DIR } from "./config.ts";
 import { kbs } from "./db.ts";
+import { resolveInside } from "./paths.ts";
 
 // A knowledge base is a folder of Markdown files:
 //
@@ -18,19 +19,6 @@ import { kbs } from "./db.ts";
 // The same files serve the web UI and any agent that can read a directory.
 
 export const kbDir = (id: string) => path.join(KB_DIR, id);
-
-/** Resolves a relative path inside a root and refuses anything that escapes it. */
-export function resolveInside(root: string, rel: string): string | null {
-  const full = path.resolve(root, rel);
-  const relative = path.relative(root, full);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) return null;
-  return full;
-}
-
-export function isInside(root: string, target: string): boolean {
-  const relative = path.relative(path.resolve(root), path.resolve(target));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
 
 async function walkMarkdown(root: string, dir = root): Promise<string[]> {
   const out: string[] = [];

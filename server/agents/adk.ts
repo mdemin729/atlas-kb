@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import type { BaseLlm, Event } from "@google/adk";
 import { z } from "zod";
-import type { AgentCheck, ModelList, ModelOption } from "../../shared/types.ts";
+import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { ADK_MODEL, KB_DIR } from "../config.ts";
 import { createFileTools, LIMITS } from "./file-tools.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
@@ -19,7 +19,12 @@ import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "
 
 // ADK pulls in about two hundred packages and takes a second to load; only a run on this backend pays for it.
 let adk: Promise<typeof import("@google/adk")> | null = null;
-const loadAdk = () => (adk ??= import("@google/adk"));
+const loadAdk = () =>
+  (adk ??= import("@google/adk").then((module) => {
+    // By default ADK prints a line for every request it sends to the model; a job makes hundreds.
+    module.setLogLevel(module.LogLevel.WARN);
+    return module;
+  }));
 
 const APP = "atlas";
 const USER = "atlas";
@@ -107,13 +112,14 @@ async function providerModels(): Promise<ModelOption[]> {
 }
 
 /** What a coding harness would tell its model; ADK has no such prompt, so the wiki-writing runs get this one. */
-const WORKING_RULES = `You are a software engineering agent that works autonomously through tools. Nobody reads your intermediate messages and you cannot ask questions, so decide and continue.
+const WORKING_RULES = `You are a software engineering agent that works autonomously through tools. You cannot ask questions, so decide and continue. Text you write between tool calls is shown to the user as progress: keep it to a short line about what you are doing, and say nothing when there is nothing new.
 
 Your tools: read (a file with line numbers, or the entries of a directory), glob (find files by name pattern), grep (search file contents with a regular expression), write (create or replace a file) and edit (replace an exact piece of text in a file). There is no shell and no network access.
 
 How to work:
 - Explore before you write: list the top directory, read the manifests and entry points, then follow what matters. Never describe a file you have not read.
-- Call several tools in one step whenever the calls do not depend on each other.
+- Ask for several files or searches in one step when none of them depends on another's result: each step is a round trip. Make edits that build on each other in separate steps.
+- A result that ends with a note in parentheses was cut short. When you need the rest, do what the note says: continue from the offset it gives, or narrow the pattern or the path.
 - A tool result that starts with "Error:" says what to change. Adjust the call instead of repeating it.
 - Keep going until the task is complete, then finish with a short plain-text summary of what you did.`;
 
@@ -227,6 +233,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
 
     let text = "";
     let turns = 0;
+    const tokens: TokenUsage = { input: 0, output: 0 };
     let failure: string | null = null;
     let streamed = 0; // characters of the current text block already sent as deltas
     let inBlock = false;
@@ -278,8 +285,11 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
           run.onEvent({ type: "text-delta", text: chunk });
           continue;
         }
-        // A complete model response: one turn of the loop.
+        // A complete model response: one turn of the loop. Its usage covers the whole call, so
+        // counting here and not on the partial events counts every call once.
         turns++;
+        tokens.input += event.usageMetadata?.promptTokenCount ?? 0;
+        tokens.output += (event.usageMetadata?.candidatesTokenCount ?? 0) + (event.usageMetadata?.thoughtsTokenCount ?? 0);
         if (chunk.trim()) {
           if (run.streamText) {
             if (!inBlock) run.onEvent({ type: "text-start" });
@@ -309,16 +319,27 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
     if (failure) throw new AgentError(explain(failure));
     if (turns === 0) throw new AgentError("The agent returned no result.");
     // ADK reports token counts but no price, so no cost is claimed.
-    return { sessionId: run.persistSession ? session : null, text, costUsd: null, numTurns: turns, durationMs: Date.now() - started };
+    return {
+      sessionId: run.persistSession ? session : null,
+      text,
+      costUsd: null,
+      tokens: tokens.input + tokens.output > 0 ? tokens : null,
+      numTurns: turns,
+      durationMs: Date.now() - started,
+    };
   }
 
   /**
    * The list is what the provider reports; a model can still be typed in, because the listing may
    * fail (no credentials yet, no network) or miss a model the project has access to.
    */
+  /** ADK has no model of its own: one comes from Settings or from ATLAS_ADK_MODEL, or nothing can run. */
+  const requiresModel = () => !ADK_MODEL;
+
   const listModels = async (): Promise<ModelList> => ({
     backend: "adk",
     defaultModel: ADK_MODEL ?? null,
+    selectionRequired: requiresModel(),
     customAllowed: true,
     models: await providerModels().catch(() => []),
   });
@@ -372,7 +393,17 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
     await (await sessions).deleteSession({ appName: APP, userId: USER, sessionId });
   }
 
-  return { id: "adk", label: "Google ADK", run, disposeSession, listModels, check, describeProvider: async () => describeProvider(), version };
+  return {
+    id: "adk",
+    label: "Google ADK",
+    run,
+    disposeSession,
+    requiresModel,
+    listModels,
+    check,
+    describeProvider: async () => describeProvider(),
+    version,
+  };
 }
 
 const HINT =

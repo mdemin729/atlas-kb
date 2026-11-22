@@ -1,4 +1,4 @@
-import type { AgentBackendId, AgentCheck, ModelList } from "../../shared/types.ts";
+import type { AgentBackendId, AgentCheck, ModelList, TokenUsage } from "../../shared/types.ts";
 
 // What every agent backend has in common. Jobs and chat see only this: a small event stream
 // and a final result. A backend is one harness (Claude Code, OpenCode, …) driven headlessly.
@@ -51,6 +51,8 @@ export interface AgentResult {
   text: string;
   /** What the harness reports; null when it reports nothing, 0 when it knows no price for the model. */
   costUsd: number | null;
+  /** Null when the harness reports no token counts. */
+  tokens: TokenUsage | null;
   numTurns: number | null;
   durationMs: number | null;
 }
@@ -68,6 +70,12 @@ export interface AgentBackend {
    * deleted, or moved to another backend). Optional: a backend with nothing to free leaves it out.
    */
   disposeSession?(sessionId: string): Promise<void>;
+  /**
+   * True when a run without a model cannot work, because the harness has no default of its own and
+   * none is configured. Must be cheap: it is asked before every job and answer. Left out by a
+   * backend that always has a default.
+   */
+  requiresModel?(): boolean;
   /** The models the harness offers on this machine. Must not cost model usage. */
   listModels(): Promise<ModelList>;
   /** A one-turn round trip that proves the harness can start and reach its model provider. */

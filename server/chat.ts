@@ -126,6 +126,7 @@ export async function answer(
       content: (streamed.trim() || result.text).trim(),
       steps,
       costUsd: result.costUsd,
+      tokens: result.tokens,
       durationMs: Date.now() - started,
       model: usedModel,
     });

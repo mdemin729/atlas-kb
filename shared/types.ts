@@ -94,6 +94,15 @@ export interface KbPage {
   content: string;
 }
 
+/**
+ * Tokens the model calls of a run consumed, added up. `input` counts everything sent to the model,
+ * cached or not; `output` counts everything it produced, reasoning included.
+ */
+export interface TokenUsage {
+  input: number;
+  output: number;
+}
+
 export interface Job {
   id: string;
   kbId: string;
@@ -104,7 +113,10 @@ export interface Job {
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
+  /** What the agent backend says the job cost; null when it reports no price (which is not the same as free). */
   costUsd: number | null;
+  /** Null when the backend reports no token counts, or no model was called. */
+  tokens: TokenUsage | null;
   numTurns: number | null;
   summary: string | null;
 }
@@ -138,7 +150,9 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   steps: ChatStep[];
+  /** Null when the agent backend reports no price (which is not the same as free). */
   costUsd: number | null;
+  tokens: TokenUsage | null;
   durationMs: number | null;
   /** The model that wrote an assistant message, as the agent backend reported it. */
   model: string | null;
@@ -202,6 +216,11 @@ export interface ModelList {
   backend: AgentBackendId;
   /** What the backend uses when no model is chosen, e.g. "Fable 5.2"; null when unknown. */
   defaultModel: string | null;
+  /**
+   * True when the backend has no model to fall back on, so that nothing can run until one is chosen.
+   * False for a harness with a default of its own, even when `defaultModel` cannot name it.
+   */
+  selectionRequired: boolean;
   /** Whether a model id that is not in the list may be typed by hand. */
   customAllowed: boolean;
   models: ModelOption[];

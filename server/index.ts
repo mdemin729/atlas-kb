@@ -9,7 +9,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
 import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
-import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels } from "./agent.ts";
+import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
 import { answer, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
@@ -34,6 +34,12 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/** Refuses work the agent could not do, before anything is created or cloned for it. */
+function requireAgent(ownModel?: string | null) {
+  const reason = notReady(ownModel);
+  if (reason) throw new HttpError(409, reason);
 }
 
 app.onError((err, c) => {
@@ -184,6 +190,7 @@ app.post("/api/kbs/repos", async (c) => {
         .max(200),
     })
     .parse(await c.req.json());
+  requireAgent();
   const created: string[] = [];
   const skipped: { url: string; reason: string }[] = [];
   for (const item of input.repos) {
@@ -253,6 +260,7 @@ app.post("/api/kbs/systems", async (c) => {
       sourceIds: sourceIdsInput,
     })
     .parse(await c.req.json());
+  requireAgent();
   const kb = kbs.create({
     id: uniqueId(input.title, `${input.title}-system`),
     kind: "system",
@@ -291,6 +299,7 @@ app.post("/api/kbs/:id/refresh", async (c) => {
       focus: z.string().trim().max(1000).optional(),
     })
     .parse(await c.req.json().catch(() => ({})));
+  requireAgent();
   if (kb.kind === "system") {
     if (kb.activeJobId) throw new HttpError(409, "A job is already running for this knowledge base.");
     kbs.update(kb.id, {
@@ -424,8 +433,10 @@ app.delete("/api/chats/:id", (c) => {
 app.post("/api/chats/:id/messages", async (c) => {
   const chatId = c.req.param("id");
   const { text } = z.object({ text: z.string().trim().min(1).max(8000) }).parse(await c.req.json());
-  if (!chats.get(chatId)) throw new HttpError(404, "Chat not found");
+  const chat = chats.get(chatId);
+  if (!chat) throw new HttpError(404, "Chat not found");
   if (isChatBusy(chatId)) throw new HttpError(409, "An answer is already being prepared in this chat");
+  requireAgent(chat.model);
   return streamSSE(c, async (stream) => {
     let open = true;
     // Leaving the page only stops the streaming; the answer is still finished and stored.

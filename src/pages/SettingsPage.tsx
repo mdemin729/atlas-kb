@@ -334,7 +334,9 @@ export function SettingsPage() {
                   }
                 }}
               >
-                <option value="">{models.defaultModel ? `Default (${models.defaultModel})` : "Default"}</option>
+                <option value="">
+                  {models.defaultModel ? `Default (${models.defaultModel})` : models.selectionRequired ? "Choose a model…" : "Default"}
+                </option>
                 {unlisted && !isCustom && <option value={stored}>{stored}</option>}
                 {ungrouped.map((m) => (
                   <option key={m.value} value={m.value}>
@@ -354,6 +356,12 @@ export function SettingsPage() {
                 ))}
                 {models.customAllowed && <option value={CUSTOM_MODEL}>Custom model id…</option>}
               </Select>
+              {models.selectionRequired && !stored && !isCustom && (
+                <p className="flex gap-1.5 text-xs leading-relaxed text-destructive">
+                  <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+                  {backendLabel} has no default model. Nothing can be generated or answered until one is chosen here.
+                </p>
+              )}
               {isCustom && (
                 <Input
                   autoFocus={customOpen}

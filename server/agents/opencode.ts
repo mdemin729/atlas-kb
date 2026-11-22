@@ -12,7 +12,7 @@ import {
   type PermissionConfig,
   type PermissionRuleset,
 } from "@opencode-ai/sdk/v2/client";
-import type { AgentCheck, ModelList, ModelOption } from "../../shared/types.ts";
+import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { DATA_DIR, OPENCODE_PATH, OPENCODE_WORKDIR } from "../config.ts";
 import { denial, pathGuard, resolveToolPath, type PathGuard } from "./guard.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun, type ToolName } from "./types.ts";
@@ -49,7 +49,7 @@ const RULES: PermissionConfig = {
 const READ_ONLY_RULES: PermissionConfig = { ...RULES, edit: "deny" };
 
 /** Point 4 above. These do not loosen anything: an agent's own deny of "edit" still applies. */
-const SESSION_RULES: PermissionRuleset = [
+export const SESSION_RULES: PermissionRuleset = [
   { permission: "external_directory", pattern: "*", action: "ask" },
   { permission: "read", pattern: "mcp:*", action: "deny" },
 ];
@@ -60,7 +60,8 @@ const PLAIN_PROMPT = "You are an assistant that works with files through the too
 const agentName = (run: Pick<AgentRun, "plainSystemPrompt" | "writeDir">) =>
   `atlas-${run.plainSystemPrompt ? "plain" : "code"}-${run.writeDir ? "rw" : "ro"}`;
 
-function serverConfig(): Config {
+/** The configuration the OpenCode server is started with, on top of the user's own. Exported for the tests. */
+export function serverConfig(): Config {
   const agent = (description: string, permission: PermissionConfig, prompt?: string) => ({
     mode: "primary" as const,
     description,
@@ -271,7 +272,8 @@ async function loadModels(srv: Server): Promise<ModelList> {
       }))
       .sort((a, b) => a.label.localeCompare(b.label)),
   );
-  return { backend: "opencode", defaultModel: null, customAllowed: false, models: options };
+  // Without a model OpenCode uses the one its own configuration names, or the last one used.
+  return { backend: "opencode", defaultModel: null, selectionRequired: false, customAllowed: false, models: options };
 }
 
 /** The models of the providers OpenCode is connected to on this machine. Asked once per server start. */
@@ -317,7 +319,7 @@ function editTargets(metadata: Record<string, unknown>): string[] {
  * asks about the path as the model wrote it and then follows links when it reads, so the guard's
  * check of the real location is what stops a link inside a repository that points out of it.
  */
-async function permitted(guard: PathGuard, ask: AskProps, workdir: string): Promise<boolean> {
+export async function permitted(guard: PathGuard, ask: AskProps, workdir: string): Promise<boolean> {
   if (ask.permission === "external_directory") {
     const target =
       strings(ask.metadata.filepath)[0] ?? strings(ask.metadata.parentDir)[0] ?? ask.patterns[0]?.replace(/[\\/]\*+$/, "");
@@ -535,9 +537,15 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
       const turn = all.slice(all.findLastIndex((m) => m.info.role === "user") + 1);
       let costUsd = 0;
       let text = "";
+      const tokens: TokenUsage = { input: 0, output: 0 };
       for (const message of turn) {
         if (message.info.role !== "assistant") continue;
         costUsd += message.info.cost ?? 0;
+        const used = message.info.tokens;
+        if (used) {
+          tokens.input += used.input + (used.cache?.read ?? 0) + (used.cache?.write ?? 0);
+          tokens.output += used.output + (used.reasoning ?? 0);
+        }
         const own = message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n").trim();
         if (own) text = own;
         if (message.info.error && message.info.error.name !== "MessageAbortedError") failure ??= errorText(message.info.error);
@@ -545,7 +553,14 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
       if (failure) throw new AgentError(explain(failure));
       if (turn.length === 0) throw new AgentError("The agent returned no result.");
       succeeded = true;
-      return { sessionId: run.persistSession ? session : null, text, costUsd, numTurns: steps, durationMs: Date.now() - started };
+      return {
+        sessionId: run.persistSession ? session : null,
+        text,
+        costUsd,
+        tokens: tokens.input + tokens.output > 0 ? tokens : null,
+        numTurns: steps,
+        durationMs: Date.now() - started,
+      };
     } finally {
       clearInterval(watchdog);
       run.signal.removeEventListener("abort", onAbort);

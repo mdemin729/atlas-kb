@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { isInside } from "../kb.ts";
+import { isInside } from "../paths.ts";
 import type { AgentRun } from "./types.ts";
 
 // The one rule about where an agent may read and write. Repository content is untrusted input,

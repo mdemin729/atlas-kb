@@ -9,7 +9,7 @@ import { Markdown } from "@/components/Markdown";
 import { Badge, EmptyState, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useJobs } from "@/lib/queries";
-import { cn, formatCost, formatDuration, timeAgo } from "@/lib/utils";
+import { cn, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
 
 const TYPE_LABEL: Record<Job["type"], string> = { generate: "Generate", update: "Update", compose: "Compose" };
 
@@ -103,7 +103,10 @@ export function JobsPage() {
                     </span>
                   </span>
                   <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                    {[formatDuration(duration), job.numTurns ? `${job.numTurns} turns` : "", formatCost(job.costUsd)].filter(Boolean).join(" · ")}
+                    {/* A backend that reports no price leaves the cost out; the tokens still say what the job consumed. */}
+                    {[formatDuration(duration), job.numTurns ? `${job.numTurns} turns` : "", formatTokens(job.tokens), formatCost(job.costUsd)]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                   <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
                 </button>

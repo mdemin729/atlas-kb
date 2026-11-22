@@ -50,7 +50,14 @@ export function useModels() {
       models.find((m) => m.value.toLowerCase() === wanted) ?? models.find((m) => m.alias && m.resolved?.toLowerCase() === wanted)
     );
   };
-  return { ...query, models, find, defaultModel: query.data?.defaultModel ?? null, customAllowed: query.data?.customAllowed ?? true };
+  return {
+    ...query,
+    models,
+    find,
+    defaultModel: query.data?.defaultModel ?? null,
+    selectionRequired: query.data?.selectionRequired ?? false,
+    customAllowed: query.data?.customAllowed ?? true,
+  };
 }
 
 /**

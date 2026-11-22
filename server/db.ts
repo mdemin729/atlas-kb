@@ -17,6 +17,7 @@ import type {
   KbSourceRef,
   KbStatus,
   Provider,
+  TokenUsage,
 } from "../shared/types.ts";
 import { DB_PATH } from "./config.ts";
 
@@ -73,6 +74,8 @@ db.exec(`
     finished_at TEXT,
     error TEXT,
     cost_usd REAL,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
     num_turns INTEGER,
     summary TEXT
   );
@@ -107,6 +110,8 @@ db.exec(`
     content TEXT NOT NULL,
     steps TEXT NOT NULL DEFAULT '[]',
     cost_usd REAL,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
     duration_ms INTEGER,
     model TEXT,
     error TEXT,
@@ -130,6 +135,13 @@ ensureColumn("kbs", "template", "TEXT");
 ensureColumn("chats", "model", "TEXT");
 ensureColumn("chats", "backend", "TEXT");
 ensureColumn("chat_messages", "model", "TEXT");
+for (const table of ["jobs", "chat_messages"]) {
+  ensureColumn(table, "input_tokens", "INTEGER");
+  ensureColumn(table, "output_tokens", "INTEGER");
+}
+
+const toTokens = (r: Row): TokenUsage | null =>
+  r.input_tokens == null && r.output_tokens == null ? null : { input: r.input_tokens ?? 0, output: r.output_tokens ?? 0 };
 const now = () => new Date().toISOString();
 export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
@@ -370,6 +382,7 @@ const toJob = (r: Row): Job => ({
   finishedAt: r.finished_at,
   error: r.error,
   costUsd: r.cost_usd,
+  tokens: toTokens(r),
   numTurns: r.num_turns,
   summary: r.summary,
 });
@@ -401,15 +414,25 @@ export const jobs = {
   setStatus(
     id: string,
     status: JobStatus,
-    extra: { error?: string | null; costUsd?: number | null; numTurns?: number | null; summary?: string | null } = {},
+    extra: { error?: string | null; costUsd?: number | null; tokens?: TokenUsage | null; numTurns?: number | null; summary?: string | null } = {},
   ) {
     if (status === "running") {
       db.prepare("UPDATE jobs SET status = ?, started_at = ? WHERE id = ?").run(status, now(), id);
       return;
     }
     db.prepare(
-      "UPDATE jobs SET status = ?, finished_at = ?, error = ?, cost_usd = ?, num_turns = ?, summary = ? WHERE id = ?",
-    ).run(status, now(), extra.error ?? null, extra.costUsd ?? null, extra.numTurns ?? null, extra.summary ?? null, id);
+      "UPDATE jobs SET status = ?, finished_at = ?, error = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?, num_turns = ?, summary = ? WHERE id = ?",
+    ).run(
+      status,
+      now(),
+      extra.error ?? null,
+      extra.costUsd ?? null,
+      extra.tokens?.input ?? null,
+      extra.tokens?.output ?? null,
+      extra.numTurns ?? null,
+      extra.summary ?? null,
+      id,
+    );
   },
   addEvent(jobId: string, ev: Omit<JobEvent, "seq" | "ts">): JobEvent {
     const row = db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM job_events WHERE job_id = ?").get(jobId) as Row;
@@ -465,6 +488,7 @@ const toMessage = (r: Row): ChatMessage => ({
   content: r.content,
   steps: JSON.parse(r.steps),
   costUsd: r.cost_usd,
+  tokens: toTokens(r),
   durationMs: r.duration_ms,
   model: r.model ?? null,
   error: r.error,
@@ -535,6 +559,7 @@ export const chats = {
       content: string;
       steps?: ChatStep[];
       costUsd?: number | null;
+      tokens?: TokenUsage | null;
       durationMs?: number | null;
       model?: string | null;
       error?: string | null;
@@ -542,7 +567,7 @@ export const chats = {
   ): ChatMessage {
     const id = newId();
     db.prepare(
-      "INSERT INTO chat_messages (id, chat_id, role, content, steps, cost_usd, duration_ms, model, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO chat_messages (id, chat_id, role, content, steps, cost_usd, input_tokens, output_tokens, duration_ms, model, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).run(
       id,
       chatId,
@@ -550,6 +575,8 @@ export const chats = {
       msg.content,
       JSON.stringify(msg.steps ?? []),
       msg.costUsd ?? null,
+      msg.tokens?.input ?? null,
+      msg.tokens?.output ?? null,
       msg.durationMs ?? null,
       msg.model ?? null,
       msg.error ?? null,

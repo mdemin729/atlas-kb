@@ -36,7 +36,14 @@ export function formatCost(usd: number | null | undefined): string {
   return usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`;
 }
 
-export const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "");
+const compact = (n: number) => (n < 1000 ? String(n) : n < 999_500 ? `${(n / 1000).toFixed(n < 9950 ? 1 : 0)}k` : `${(n / 1_000_000).toFixed(1)}M`);
+
+/** "125k in / 3.2k out": what was sent to the model and what it wrote, in tokens. */
+export function formatTokens(tokens: { input: number; output: number } | null | undefined): string {
+  return tokens ? `${compact(tokens.input)} in / ${compact(tokens.output)} out` : "";
+}
+
+export const shortSha =(sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "");
 
 /** Heading anchor ids; the table of contents and the renderer must agree on this function. */
 export function slugifyHeading(text: string): string {

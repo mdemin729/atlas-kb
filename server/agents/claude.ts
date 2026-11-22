@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentCheck, ModelList } from "../../shared/types.ts";
+import { query, type ModelUsage, type Options } from "@anthropic-ai/claude-agent-sdk";
+import type { AgentCheck, ModelList, TokenUsage } from "../../shared/types.ts";
 import { CLAUDE_PATH } from "../config.ts";
-import { denial, pathGuard, resolveToolPath } from "./guard.ts";
+import { denial, pathGuard, resolveToolPath, type PathGuard } from "./guard.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
 // Claude Code, driven through the Claude Agent SDK. The SDK ships its own Claude Code binary,
@@ -30,10 +30,43 @@ function agentEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-const READ_TOOLS = ["Read", "Glob", "Grep"];
-const WRITE_TOOLS = ["Write", "Edit"];
+export const READ_TOOLS = ["Read", "Glob", "Grep"];
+export const WRITE_TOOLS = ["Write", "Edit"];
 
 const rawPath = (input: Record<string, unknown>) => input.file_path ?? input.path ?? input.notebook_path;
+
+/**
+ * The permission callback of a run. Every call that Claude Code does not allow by itself lands here,
+ * and the answer depends on the tool and the path only: the path as it is written, and where it
+ * really is once links are followed. A tool that is not one of the five is refused whatever it asks.
+ */
+export function toolPermission(guard: PathGuard, cwd: string): NonNullable<Options["canUseTool"]> {
+  return async (toolName, input) => {
+    const target = resolveToolPath(rawPath(input), cwd);
+    if (READ_TOOLS.includes(toolName) && (await guard.mayRead(target))) return { behavior: "allow", updatedInput: input };
+    if (WRITE_TOOLS.includes(toolName) && (await guard.mayWrite(target))) return { behavior: "allow", updatedInput: input };
+    return { behavior: "deny", message: denial(guard.policy) };
+  };
+}
+
+/** The options that keep a run inside its sandbox, apart from the rest so that the tests can hold them to it. */
+export function sandboxOptions(run: Pick<AgentRun, "cwd" | "readDirs" | "writeDir">) {
+  return {
+    cwd: run.cwd,
+    additionalDirectories: [...(run.readDirs ?? []), ...(run.writeDir ? [run.writeDir] : [])],
+    // The base tool set: no shell, no network, no subagents. Repository content is
+    // untrusted input, so the agent gets nothing it could be talked into misusing.
+    tools: run.writeDir ? [...READ_TOOLS, ...WRITE_TOOLS] : READ_TOOLS,
+    permissionMode: "default",
+    canUseTool: toolPermission(pathGuard(run), run.cwd),
+    // Only the user's own Claude Code settings are loaded: that is where the provider
+    // configuration (Vertex AI project and region, model pins) usually lives. Project and
+    // local settings are never loaded, so a CLAUDE.md, hook or MCP server shipped inside
+    // an analysed repository has no effect on the agent.
+    settingSources: SETTING_SOURCES,
+    strictMcpConfig: true,
+  } satisfies Options;
+}
 
 async function runClaude(run: AgentRun): Promise<AgentResult> {
   const model = run.model;
@@ -42,29 +75,8 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
   if (run.signal.aborted) abortController.abort();
   run.signal.addEventListener("abort", onAbort, { once: true });
 
-  const guard = pathGuard(run);
-
   const options: Options = {
-    cwd: run.cwd,
-    additionalDirectories: [...(run.readDirs ?? []), ...(run.writeDir ? [run.writeDir] : [])],
-    // The base tool set: no shell, no network, no subagents. Repository content is
-    // untrusted input, so the agent gets nothing it could be talked into misusing.
-    tools: run.writeDir ? [...READ_TOOLS, ...WRITE_TOOLS] : READ_TOOLS,
-    permissionMode: "default",
-    // Every call that is not implicitly allowed lands here; the answer depends on the path only:
-    // as it is written, and where it really is once links are followed.
-    canUseTool: async (toolName, input) => {
-      const target = resolveToolPath(rawPath(input), run.cwd);
-      if (READ_TOOLS.includes(toolName) && (await guard.mayRead(target))) return { behavior: "allow", updatedInput: input };
-      if (WRITE_TOOLS.includes(toolName) && (await guard.mayWrite(target))) return { behavior: "allow", updatedInput: input };
-      return { behavior: "deny", message: denial(guard.policy) };
-    },
-    // Only the user's own Claude Code settings are loaded: that is where the provider
-    // configuration (Vertex AI project and region, model pins) usually lives. Project and
-    // local settings are never loaded, so a CLAUDE.md, hook or MCP server shipped inside
-    // an analysed repository has no effect on the agent.
-    settingSources: SETTING_SOURCES,
-    strictMcpConfig: true,
+    ...sandboxOptions(run),
     systemPrompt: run.plainSystemPrompt
       ? run.instructions
       : { type: "preset", preset: "claude_code", append: run.instructions },
@@ -114,9 +126,11 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
         sessionId = message.session_id ?? sessionId;
         if (message.subtype === "success" && !message.is_error) {
           result = {
-            sessionId,
+            // A session that was not persisted cannot be resumed, so its id is of no use to the caller.
+            sessionId: run.persistSession ? sessionId : null,
             text: message.result || lastText,
             costUsd: message.total_cost_usd ?? null,
+            tokens: totalTokens(message.modelUsage),
             numTurns: message.num_turns ?? null,
             durationMs: message.duration_ms ?? null,
           };
@@ -141,6 +155,16 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
   if (run.signal.aborted) throw new AgentError("Cancelled by user");
   if (result) return result;
   throw new AgentError(explainFailure(failure ?? "The agent returned no result."));
+}
+
+/** Every model the run used, added up; cache reads and writes are input like any other. */
+function totalTokens(usage: Record<string, ModelUsage> | undefined): TokenUsage | null {
+  const rows = Object.values(usage ?? {});
+  if (rows.length === 0) return null;
+  return {
+    input: rows.reduce((sum, row) => sum + row.inputTokens + row.cacheReadInputTokens + row.cacheCreationInputTokens, 0),
+    output: rows.reduce((sum, row) => sum + row.outputTokens, 0),
+  };
 }
 
 /** Adds a pointer to the fix when the failure is about reaching the model provider. */
@@ -179,6 +203,7 @@ const ALIAS_ORDER = ["fable", "opus", "sonnet", "haiku"];
 const FALLBACK_MODELS: ModelList = {
   backend: "claude",
   defaultModel: null,
+  selectionRequired: false,
   customAllowed: true,
   models: ALIAS_ORDER.map((value) => ({
     value,
@@ -248,6 +273,7 @@ async function loadModels(): Promise<ModelList> {
     return {
       backend: "claude",
       defaultModel: rows.find((row) => row.value === "default")?.description || null,
+      selectionRequired: false,
       customAllowed: true,
       models,
     };

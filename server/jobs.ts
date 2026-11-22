@@ -2,8 +2,8 @@ import { EventEmitter } from "node:events";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_TEMPLATE, templateName } from "../shared/templates.ts";
-import type { Job, JobEvent, JobType, Kb, KbSourceRef } from "../shared/types.ts";
-import { AgentError, runAgent, type AgentEvent } from "./agent.ts";
+import type { Job, JobEvent, JobType, Kb, KbSourceRef, TokenUsage } from "../shared/types.ts";
+import { AgentError, runAgent, type AgentEvent, type AgentResult } from "./agent.ts";
 import { KB_DIR, REPO_DIR, STAGING_DIR } from "./config.ts";
 import { decrypt } from "./crypto.ts";
 import { connections, getSettings, jobs, kbs } from "./db.ts";
@@ -84,7 +84,7 @@ function pump() {
 function finish(
   jobId: string,
   status: "succeeded" | "failed" | "cancelled",
-  extra: { error?: string; costUsd?: number | null; numTurns?: number | null; summary?: string | null } = {},
+  extra: { error?: string; costUsd?: number | null; tokens?: TokenUsage | null; numTurns?: number | null; summary?: string | null } = {},
 ) {
   const job = jobs.get(jobId);
   if (!job) return;
@@ -125,9 +125,25 @@ async function execute(jobId: string, signal: AbortSignal) {
   }
 }
 
-interface Outcome {
+/** What the agent runs of one job consumed, added up: the main run and every repair pass. */
+interface Spend {
+  /** Null once any run reported no price: an unknown part makes the total unknown, not smaller. */
   costUsd: number | null;
-  numTurns: number | null;
+  tokens: TokenUsage | null;
+  numTurns: number;
+}
+
+const noSpend = (): Spend => ({ costUsd: 0, tokens: null, numTurns: 0 });
+
+function addSpend(total: Spend, run: Pick<AgentResult, "costUsd" | "tokens" | "numTurns">): void {
+  total.costUsd = total.costUsd === null || run.costUsd === null ? null : total.costUsd + run.costUsd;
+  if (run.tokens) {
+    total.tokens = { input: (total.tokens?.input ?? 0) + run.tokens.input, output: (total.tokens?.output ?? 0) + run.tokens.output };
+  }
+  total.numTurns += run.numTurns ?? 0;
+}
+
+interface Outcome extends Spend {
   summary: string | null;
 }
 
@@ -179,8 +195,9 @@ async function repairMermaid(opts: {
   instructions: string;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
-}): Promise<{ costUsd: number; remaining: number }> {
-  let costUsd = 0;
+  /** The job's running total; what the repairs consume is added to it. */
+  spend: Spend;
+}): Promise<void> {
   let problems = await lintMermaid(opts.stagingDir);
   for (let round = 1; round <= 2 && problems.length > 0; round++) {
     emit(opts.jobId, {
@@ -197,7 +214,7 @@ async function repairMermaid(opts: {
       signal: opts.signal,
       onEvent: opts.onEvent,
     });
-    costUsd += fix.costUsd ?? 0;
+    addSpend(opts.spend, fix);
     problems = await lintMermaid(opts.stagingDir);
   }
   emit(opts.jobId, {
@@ -207,7 +224,6 @@ async function repairMermaid(opts: {
         ? "All Mermaid diagrams passed the syntax check"
         : `Diagrams still failing after repair: ${problems.length} (${problems.map((p) => p.page).join(", ")})`,
   });
-  return { costUsd, remaining: problems.length };
 }
 
 /**
@@ -221,11 +237,13 @@ async function repairInterfaces(opts: {
   instructions: string;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
-}): Promise<{ costUsd: number; numTurns: number; text: string }> {
-  const spent = { costUsd: 0, numTurns: 0, text: "" };
+  /** The job's running total; what the repairs consume is added to it. */
+  spend: Spend;
+}): Promise<{ text: string }> {
+  let text = "";
   let report = await readInterfaces(opts.stagingDir);
   // A wiki without interfaces.md has nothing to check; the page set is the agent's call.
-  if (!report.exists) return spent;
+  if (!report.exists) return { text };
   for (let round = 1; round <= 2 && report.problems.length > 0; round++) {
     emit(opts.jobId, {
       kind: "phase",
@@ -242,9 +260,8 @@ async function repairInterfaces(opts: {
       signal: opts.signal,
       onEvent: opts.onEvent,
     });
-    spent.costUsd += fix.costUsd ?? 0;
-    spent.numTurns += fix.numTurns ?? 0;
-    spent.text = fix.text;
+    addSpend(opts.spend, fix);
+    text = fix.text;
     report = await readInterfaces(opts.stagingDir);
   }
   emit(opts.jobId, {
@@ -254,7 +271,7 @@ async function repairInterfaces(opts: {
         ? `Interface lists are valid: ${report.provides.length} provided, ${report.consumes.length} consumed`
         : `Interface lists still have problems after repair: ${report.problems.slice(0, 3).join(" ")}`,
   });
-  return spent;
+  return { text };
 }
 
 /** The sources' interface lists joined by name, as text for the composing agent. Empty when no source has lists. */
@@ -340,7 +357,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
       const lists = await readInterfaces(kbDir(kb.id));
       if (!lists.exists || lists.problems.length === 0) {
         emit(job.id, { kind: "info", message: "No new commits since the knowledge base was generated" });
-        return { costUsd: 0, numTurns: 0, summary: "The knowledge base is already up to date: there are no new commits." };
+        return { ...noSpend(), summary: "The knowledge base is already up to date: there are no new commits." };
       }
       formatOnly = true;
       emit(job.id, { kind: "info", message: "No new commits; the interface lists in interfaces.md are missing or invalid and will be written" });
@@ -358,7 +375,8 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   const instructions = generationInstructions();
   const base = { kb, repoDir, outDir: stagingDir, sha: synced.sha, branch: synced.branch };
 
-  let result = { costUsd: 0 as number | null, numTurns: 0 as number | null, text: "" };
+  const spend = noSpend();
+  let text = "";
   if (!formatOnly) {
     emit(job.id, {
       kind: "phase",
@@ -366,7 +384,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
         ? `Incremental update: ${diff.files.length}${diff.truncated ? "+" : ""} changed files, ${diff.commits.length} commits`
         : "The agent is exploring the repository and writing the knowledge base",
     });
-    result = await runAgent({
+    const result = await runAgent({
       prompt: diff ? updatePrompt({ ...base, fromSha: kb.commitSha!, diff }) : generatePrompt(base),
       cwd: repoDir,
       writeDir: stagingDir,
@@ -375,11 +393,13 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
       signal,
       onEvent: reporter.onEvent,
     });
+    addSpend(spend, result);
+    text = result.text;
   }
 
-  const lists = await repairInterfaces({ jobId: job.id, stagingDir, cwd: repoDir, instructions, signal, onEvent: reporter.onEvent });
+  const lists = await repairInterfaces({ jobId: job.id, stagingDir, cwd: repoDir, instructions, signal, onEvent: reporter.onEvent, spend });
 
-  const repair = await repairMermaid({
+  await repairMermaid({
     jobId: job.id,
     stagingDir,
     cwd: repoDir,
@@ -387,6 +407,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
     instructions,
     signal,
     onEvent: reporter.onEvent,
+    spend,
   });
 
   emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });
@@ -401,11 +422,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
         ? `Pages in the knowledge base: ${pageCount}`
         : "No page needed changes; the knowledge base now tracks the new commit",
   });
-  return {
-    costUsd: (result.costUsd ?? 0) + lists.costUsd + repair.costUsd,
-    numTurns: (result.numTurns ?? 0) + lists.numTurns,
-    summary: (result.text || lists.text).slice(0, 4000),
-  };
+  return { ...spend, summary: (text || lists.text).slice(0, 4000) };
 }
 
 async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal): Promise<Outcome> {
@@ -439,8 +456,10 @@ async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: Abort
     signal,
     onEvent: reporter.onEvent,
   });
+  const spend = noSpend();
+  addSpend(spend, result);
 
-  const repair = await repairMermaid({
+  await repairMermaid({
     jobId: job.id,
     stagingDir,
     cwd: KB_DIR,
@@ -448,6 +467,7 @@ async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: Abort
     instructions,
     signal,
     onEvent: reporter.onEvent,
+    spend,
   });
 
   emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });
@@ -461,5 +481,5 @@ async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: Abort
   }));
   const pageCount = await publish(kb, stagingDir, { sources: snapshot });
   emit(job.id, { kind: "info", message: `Pages in the knowledge base: ${pageCount}` });
-  return { costUsd: (result.costUsd ?? 0) + repair.costUsd, numTurns: result.numTurns, summary: result.text.slice(0, 4000) };
+  return { ...spend, summary: result.text.slice(0, 4000) };
 }

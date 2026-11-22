@@ -30,6 +30,11 @@ npm start
 
 Then open http://127.0.0.1:4317. For development with hot reload use `npm run dev` (web on :5317, API on :4317).
 
+`npm test` runs the server tests in a few seconds without calling a model: the rule that decides where an
+agent may read and write, the file tools, and the sandbox configuration of each backend. `npm run test:live`
+tries the same sandbox with the real harnesses and real models, for the backends a model is named for in
+`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TEST_OPENCODE_MODEL` and `ATLAS_TEST_ADK_MODEL`; that one costs usage.
+
 ### Agent backend and model provider
 
 Atlas does not have its own model credentials and does not run the model loop itself. It drives an agent
@@ -66,8 +71,11 @@ the user's own configuration of that harness, so it uses whatever the harness is
 - Choose the model in Settings. The list holds the Gemini text models the provider reports; on Vertex AI
   each one is also checked with a token count (a call that is not billed), because the listing
   includes models a project cannot call in its location. A model that is missing can be typed in
-  (Model → *Custom model id*), and `ATLAS_ADK_MODEL` sets the one used when nothing is chosen.
-- No cost is shown, because ADK reports token counts without prices. Chat sessions are kept in memory, so
+  (Model → *Custom model id*), and `ATLAS_ADK_MODEL` sets the one used when nothing is chosen. ADK has
+  no default model of its own: until one is chosen, Settings says so and jobs and questions are refused
+  at once.
+- No cost is shown, because ADK reports token counts without prices; jobs and answers show the tokens
+  instead (as they do for every backend). Chat sessions are kept in memory, so
   a chat starts without its earlier questions after a server restart. Nothing shortens a conversation
   that outgrows the model's context window.
 - This backend has been run against Gemini on Vertex AI with a Flash model: the agent check, chat

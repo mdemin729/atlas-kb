@@ -11,23 +11,36 @@ only what you would otherwise get wrong.
 | --- | --- |
 | Install | `npm install` |
 | Develop (web on :5317, API on :4317, both reload) | `npm run dev` |
-| Type-check web and server | `npm run typecheck` |
+| Type-check web, server and tests | `npm run typecheck` |
+| Run the tests (no model calls, a few seconds) | `npm test` |
+| Run the lock-down test with real models (costs usage) | `npm run test:live` |
 | Build the web app into `dist/` | `npm run build` |
 | Serve API plus the built web app on :4317 | `npm start` |
 
-There is no test suite and no linter. Verify a change with `npm run typecheck` and by using the app.
+There is no linter. Verify a change with `npm run typecheck`, `npm test` and by using the app.
 `npm start` serves `dist/`, so rebuild after a UI change; it does not watch server files, so restart it after
 a server change.
+
+The tests in `test/` cover the server side that guards an agent: the path rule, the file tools, each
+backend's sandbox configuration, the Google ADK loop with a scripted model, and what Settings and chats
+keep per backend. They run on `node:test` with no framework, each file in its own process with a
+temporary data directory (`test/setup.ts`), and never call a model. The UI and the job pipeline have no
+tests. `npm run test:live` runs one scenario per backend against the real harness and a real model, and
+only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TEST_OPENCODE_MODEL`,
+`ATLAS_TEST_ADK_MODEL`, in the environment or in `.env`); run it after changing a backend or its guard.
 
 ## Layout
 
 - `server/` — Hono API on Node. `agent.ts` is the only module the rest of the app reaches the agent through;
   behind it `agents/` has one module per agent backend (`claude.ts`, `opencode.ts`, `adk.ts`), the
   interface they implement (`types.ts`), the path rule they share (`guard.ts`) and the file tools Atlas
-  implements itself for a backend without tools (`file-tools.ts`). `prompts.ts` defines
+  implements itself for a backend without tools (`file-tools.ts`); `agents/README.md` is the checklist
+  for adding a backend. `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
   `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
   relationship graph behind it.
+- `test/` — tests of the server (`*.test.ts`), their shared fixture of a hostile repository
+  (`fixture.ts`), and `live/` for the ones that call a model.
 - `shared/types.ts` — types used by both sides. Change the API shape here first. `shared/templates.ts` is
   the one shared file with runtime values (the list of architecture templates).
 - `src/` — React app. Design tokens live in `src/index.css`, primitives in `src/components/ui.tsx`.
@@ -66,7 +79,9 @@ a server change.
     supplies is matched only through `matching` in `file-tools.ts`, which has a deadline; a bare
     `RegExp.test` there lets one tool call stall the whole server.
   A new backend needs the same three properties, proven by a test that tries to read outside the roots,
-  write outside the staging folder and plant instructions in the repository.
+  write outside the staging folder and plant instructions in the repository: add it to
+  `test/live/lockdown.live.ts`, which must pass unchanged, and give it a file in `test/` for whatever
+  of its configuration can be checked without a model.
 - **Backends report tools under common names.** `Read`, `Glob`, `Grep`, `Write`, `Edit`, with an absolute
   `path` and a `pattern`. `jobs.ts`, `chat.ts` and `src/components/JobProgress.tsx` depend on these names;
   map a harness's own tool names in its backend module.
