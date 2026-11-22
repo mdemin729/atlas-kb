@@ -45,7 +45,8 @@ async function http<T>(method: string, url: string, body?: unknown): Promise<T> 
 export const api = {
   system: () => http<SystemInfo>("GET", "/api/system"),
   agentCheck: () => http<AgentCheck>("POST", "/api/system/agent-check"),
-  models: () => http<ModelList>("GET", "/api/models"),
+  /** `refresh` makes the backend ask its provider again instead of answering from what it remembers. */
+  models: (refresh = false) => http<ModelList>("GET", refresh ? "/api/models?refresh=1" : "/api/models"),
   settings: () => http<AppSettings>("GET", "/api/settings"),
   saveSettings: (patch: Partial<AppSettings>) => http<AppSettings>("PUT", "/api/settings", patch),
 

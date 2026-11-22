@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_TEMPLATE, templateName } from "../shared/templates.ts";
 import type { Job, JobEvent, JobType, Kb, KbSourceRef, TokenUsage } from "../shared/types.ts";
-import { AgentError, runAgent, type AgentEvent, type AgentResult } from "./agent.ts";
+import { AgentError, agentSelection, runAgent, type AgentEvent, type AgentResult } from "./agent.ts";
 import { KB_DIR, REPO_DIR, STAGING_DIR } from "./config.ts";
 import { decrypt } from "./crypto.ts";
 import { connections, getSettings, jobs, kbs } from "./db.ts";
@@ -112,7 +112,11 @@ async function execute(jobId: string, signal: AbortSignal) {
   jobs.setStatus(jobId, "running");
   kbs.update(kb.id, { status: "generating" });
   try {
-    const outcome = kb.kind === "repo" ? await runRepoJob(job, kb, stagingDir, signal) : await runComposeJob(job, kb, stagingDir, signal);
+    // The backend and the model are read once. Every agent run of the job uses them, the repair
+    // passes included, whatever happens to Settings while the job is running.
+    const selection = agentSelection();
+    const agent: Agent = (run) => runAgent({ ...run, backend: selection.backend, model: run.model || selection.model });
+    const outcome = kb.kind === "repo" ? await runRepoJob(job, kb, stagingDir, signal, agent) : await runComposeJob(job, kb, stagingDir, signal, agent);
     finish(jobId, "succeeded", outcome);
   } catch (e) {
     const cancelled = signal.aborted;
@@ -124,6 +128,9 @@ async function execute(jobId: string, signal: AbortSignal) {
     await writeCatalog().catch(() => {});
   }
 }
+
+/** `runAgent` bound to the backend and model of one job. */
+type Agent = typeof runAgent;
 
 /** What the agent runs of one job consumed, added up: the main run and every repair pass. */
 interface Spend {
@@ -167,6 +174,11 @@ function progressReporter(jobId: string, roots: { label: string; dir: string }[]
     onEvent(event: AgentEvent) {
       if (event.type === "init") {
         emit(jobId, { kind: "info", message: `Agent started (model ${event.model})` });
+      } else if (event.type === "retry") {
+        emit(jobId, {
+          kind: "info",
+          message: `The model provider answered with an error (${event.reason}). Trying again in ${Math.max(1, Math.round(event.delayMs / 1000))} s, attempt ${event.attempt} of ${event.attempts}`,
+        });
       } else if (event.type === "text") {
         const text = event.text.trim();
         emit(jobId, { kind: "text", message: text.length > 600 ? `${text.slice(0, 600)}…` : text });
@@ -197,6 +209,7 @@ async function repairMermaid(opts: {
   onEvent: (e: AgentEvent) => void;
   /** The job's running total; what the repairs consume is added to it. */
   spend: Spend;
+  agent: Agent;
 }): Promise<void> {
   let problems = await lintMermaid(opts.stagingDir);
   for (let round = 1; round <= 2 && problems.length > 0; round++) {
@@ -204,7 +217,7 @@ async function repairMermaid(opts: {
       kind: "phase",
       message: `Diagram check: ${problems.length} failed to parse, the agent is repairing them (attempt ${round})`,
     });
-    const fix = await runAgent({
+    const fix = await opts.agent({
       prompt: mermaidRepairPrompt(opts.stagingDir, problems),
       cwd: opts.cwd,
       readDirs: opts.readDirs,
@@ -239,6 +252,7 @@ async function repairInterfaces(opts: {
   onEvent: (e: AgentEvent) => void;
   /** The job's running total; what the repairs consume is added to it. */
   spend: Spend;
+  agent: Agent;
 }): Promise<{ text: string }> {
   let text = "";
   let report = await readInterfaces(opts.stagingDir);
@@ -251,7 +265,7 @@ async function repairInterfaces(opts: {
         ? `Interface lists: ${report.problems.length} problems in interfaces.md, the agent is fixing them (attempt ${round})`
         : `Interface lists: the agent is adding the provides and consumes lists to interfaces.md (attempt ${round})`,
     });
-    const fix = await runAgent({
+    const fix = await opts.agent({
       prompt: interfacesRepairPrompt(opts.stagingDir, report.problems.slice(0, 30)),
       cwd: opts.cwd,
       writeDir: opts.stagingDir,
@@ -332,7 +346,7 @@ async function publish(kb: Kb, stagingDir: string, patch: Parameters<typeof kbs.
   return pages.length;
 }
 
-async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal): Promise<Outcome> {
+async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal, agent: Agent): Promise<Outcome> {
   const parsed = parseRepoUrl(kb.repoUrl!);
   const repoDir = path.join(REPO_DIR, kb.id);
 
@@ -384,7 +398,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
         ? `Incremental update: ${diff.files.length}${diff.truncated ? "+" : ""} changed files, ${diff.commits.length} commits`
         : "The agent is exploring the repository and writing the knowledge base",
     });
-    const result = await runAgent({
+    const result = await agent({
       prompt: diff ? updatePrompt({ ...base, fromSha: kb.commitSha!, diff }) : generatePrompt(base),
       cwd: repoDir,
       writeDir: stagingDir,
@@ -397,7 +411,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
     text = result.text;
   }
 
-  const lists = await repairInterfaces({ jobId: job.id, stagingDir, cwd: repoDir, instructions, signal, onEvent: reporter.onEvent, spend });
+  const lists = await repairInterfaces({ jobId: job.id, stagingDir, cwd: repoDir, instructions, signal, onEvent: reporter.onEvent, spend, agent });
 
   await repairMermaid({
     jobId: job.id,
@@ -408,6 +422,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
     signal,
     onEvent: reporter.onEvent,
     spend,
+    agent,
   });
 
   emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });
@@ -425,7 +440,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   return { ...spend, summary: (text || lists.text).slice(0, 4000) };
 }
 
-async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal): Promise<Outcome> {
+async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSignal, agent: Agent): Promise<Outcome> {
   const sources = kb.sources.map((s) => kbs.get(s.id)).filter((s): s is Kb => !!s && s.pageCount > 0);
   const missing = kb.sources.filter((s) => !sources.some((x) => x.id === s.id));
   if (sources.length < 2) {
@@ -447,7 +462,7 @@ async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: Abort
     kind: "phase",
     message: `The agent is reading ${sources.length} source knowledge bases and composing the system view (${templateName(kb.template)})`,
   });
-  const result = await runAgent({
+  const result = await agent({
     prompt: composePrompt({ kb, kbRoot: KB_DIR, outDir: stagingDir, sources, matchedInterfaces: matchedInterfaces(sources) }),
     cwd: KB_DIR,
     writeDir: stagingDir,
@@ -468,6 +483,7 @@ async function runComposeJob(job: Job, kb: Kb, stagingDir: string, signal: Abort
     signal,
     onEvent: reporter.onEvent,
     spend,
+    agent,
   });
 
   emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });

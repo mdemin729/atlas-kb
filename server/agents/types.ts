@@ -13,6 +13,11 @@ export type AgentEvent =
   | { type: "text-delta"; text: string }
   /** A complete text block from the agent. */
   | { type: "text"; text: string }
+  /**
+   * A call to the model failed in a way that may pass (a rate limit, an overloaded provider) and is
+   * tried again after `delayMs`. `attempt` is the one that follows, out of `attempts`.
+   */
+  | { type: "retry"; attempt: number; attempts: number; delayMs: number; reason: string }
   /** The agent called a tool. `path` is absolute; `pattern` is the glob or the search expression. */
   | { type: "tool"; tool: ToolName | (string & {}); path: string | null; pattern: string | null };
 
@@ -76,8 +81,12 @@ export interface AgentBackend {
    * backend that always has a default.
    */
   requiresModel?(): boolean;
-  /** The models the harness offers on this machine. Must not cost model usage. */
-  listModels(): Promise<ModelList>;
+  /**
+   * The models the harness offers on this machine. Must not cost model usage. A backend may remember
+   * its answer; `refresh` asks again. A list that cannot be loaded is reported in `ModelList.error`
+   * or thrown — the caller turns an exception into an empty list with that error.
+   */
+  listModels(refresh?: boolean): Promise<ModelList>;
   /** A one-turn round trip that proves the harness can start and reach its model provider. */
   check(model: string | null): Promise<AgentCheck>;
   /** Which model provider the harness will use, as far as it can be told without calling a model. */

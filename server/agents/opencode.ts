@@ -273,11 +273,22 @@ async function loadModels(srv: Server): Promise<ModelList> {
       .sort((a, b) => a.label.localeCompare(b.label)),
   );
   // Without a model OpenCode uses the one its own configuration names, or the last one used.
-  return { backend: "opencode", defaultModel: null, selectionRequired: false, customAllowed: false, models: options };
+  return {
+    backend: "opencode",
+    defaultModel: null,
+    selectionRequired: false,
+    customAllowed: false,
+    models: options,
+    error: options.length > 0 ? null : "No model provider is connected in OpenCode on this machine. Run the agent check for how to connect one.",
+  };
 }
 
-/** The models of the providers OpenCode is connected to on this machine. Asked once per server start. */
-function listModels(): Promise<ModelList> {
+/**
+ * The models of the providers OpenCode is connected to on this machine. Asked once per start of the
+ * OpenCode server; a refresh asks the running server again.
+ */
+function listModels(refresh = false): Promise<ModelList> {
+  if (refresh) models = null;
   return withServer((srv) => {
     models ??= loadModels(srv).catch((e) => {
       models = null;

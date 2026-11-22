@@ -188,6 +188,52 @@ test("the turn limit, a cancellation and a provider error end the run with a mes
   await assert.rejects(backend.run({ ...oneOff, prompt: "x", signal: signal() }), /PERMISSION_DENIED.*run the agent check/);
 });
 
+test("a call that fails in a way that may pass is tried again, a bounded number of times", async () => {
+  const busy = () => Object.assign(new Error('{"error":{"code":429,"message":"Resource exhausted, try again later."}}'), { status: 429 });
+  const patient = createAdkBackend({ llm: () => model, retryDelaysMs: [1, 1] });
+  const seen: AgentEvent[] = [];
+  const oneOff = { ...chat, persistSession: false, onEvent: (event: AgentEvent) => void seen.push(event) };
+
+  model = new Scripted([() => { throw busy(); }, () => { throw busy(); }, [{ text: "third time lucky" }]]);
+  const result = await patient.run({ ...oneOff, prompt: "x", signal: signal() });
+  assert.equal(result.text, "third time lucky");
+  assert.equal(result.numTurns, 1, "the attempts are one turn of the loop");
+  assert.deepEqual(
+    seen.flatMap((event) => (event.type === "retry" ? [[event.attempt, event.attempts, event.reason]] : [])),
+    [[2, 3, "Resource exhausted, try again later."], [3, 3, "Resource exhausted, try again later."]],
+    "each wait is announced, with the provider's own words",
+  );
+
+  model = new Scripted(Array.from({ length: 5 }, () => () => { throw busy(); }));
+  await assert.rejects(patient.run({ ...oneOff, prompt: "x", signal: signal() }), /Resource exhausted/);
+  assert.equal(model.requests.length, 3, "after the last attempt the run fails with the provider's error");
+
+  model = new Scripted([() => { throw Object.assign(new Error("PERMISSION_DENIED"), { status: 403 }); }, [{ text: "never" }]]);
+  await assert.rejects(patient.run({ ...oneOff, prompt: "x", signal: signal() }), /PERMISSION_DENIED/);
+  assert.equal(model.requests.length, 1, "an error about the request itself is not retried");
+
+  // A call that has delivered part of its response is not repeated: the loop has already seen that part.
+  class Broken extends Scripted {
+    override async *generateContentAsync(request: LlmRequest): AsyncGenerator<LlmResponse, void> {
+      this.requests.push(request);
+      yield { content: { role: "model", parts: [{ text: "half an ans" }] }, partial: true };
+      throw Object.assign(new Error("the stream broke"), { status: 503 });
+    }
+  }
+  model = new Broken([]);
+  await assert.rejects(patient.run({ ...oneOff, prompt: "x", signal: signal() }), /the stream broke/);
+  assert.equal(model.requests.length, 1);
+
+  // Cancelling during a wait ends the run at once.
+  const slow = createAdkBackend({ llm: () => model, retryDelaysMs: [60_000] });
+  const controller = new AbortController();
+  model = new Scripted([() => { throw busy(); }, [{ text: "never" }]]);
+  const started = Date.now();
+  const waiting = slow.run({ ...oneOff, prompt: "x", signal: controller.signal, onEvent: (event) => void (event.type === "retry" && controller.abort()) });
+  await assert.rejects(waiting, /Cancelled by user/);
+  assert.ok(Date.now() - started < 5000 && model.requests.length === 1, "the wait does not outlive the cancellation");
+});
+
 test("without a model nothing runs, and the backend says that one must be chosen", async () => {
   const plain = createAdkBackend();
   assert.equal(plain.requiresModel?.(), true, "ADK has no default model of its own");
@@ -195,7 +241,9 @@ test("without a model nothing runs, and the backend says that one must be chosen
 
   const list = await plain.listModels();
   assert.deepEqual([list.backend, list.selectionRequired, list.customAllowed, list.defaultModel], ["adk", true, true, null]);
-  assert.deepEqual(list.models, [], "without a provider there is nothing to list, and that is not an error");
+  assert.deepEqual(list.models, [], "without a provider there is nothing to list");
+  assert.match(list.error ?? "", /No model provider is configured/, "and the list says why it is empty");
+  assert.deepEqual(await plain.listModels(true), list, "asking again changes nothing");
   assert.equal(await plain.describeProvider(), "Not configured");
 });
 

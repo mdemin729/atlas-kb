@@ -91,7 +91,8 @@ app.get("/api/system", async (c) => {
 
 app.post("/api/system/agent-check", async (c) => c.json(await checkAgent()));
 
-app.get("/api/models", async (c) => c.json(await listModels()));
+/** `?refresh=1` asks the backend again instead of answering from what it remembers. */
+app.get("/api/models", async (c) => c.json(await listModels(c.req.query("refresh") === "1")));
 
 app.get("/api/settings", (c) => c.json(getSettings()));
 

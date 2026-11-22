@@ -76,8 +76,10 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
     its MCP resource tools; the `mcp:*` deny keeps them shut.
   - `adk.ts`: ADK has no tools of its own, so the agent has only the five in `file-tools.ts`. Never give
     it an ADK built-in (code execution, web page loading, MCP, `LocalEnvironment`). A pattern the model
-    supplies is matched only through `matching` in `file-tools.ts`, which has a deadline; a bare
-    `RegExp.test` there lets one tool call stall the whole server.
+    supplies is matched only through `matching` in `file-tools.ts`, which runs it in a worker thread
+    with a deadline; a bare `RegExp.test` there lets one tool call stall the whole server. Whatever a
+    tool returns goes through `fit`, because a result stays in the conversation and is sent again
+    with every later step.
   A new backend needs the same three properties, proven by a test that tries to read outside the roots,
   write outside the staging folder and plant instructions in the repository: add it to
   `test/live/lockdown.live.ts`, which must pass unchanged, and give it a file in `test/` for whatever
@@ -87,7 +89,8 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   map a harness's own tool names in its backend module.
 - **A model id and an agent session belong to one backend.** Settings keep one model per backend, and a
   chat stores the backend its model and session came from (`chats.backend`). Never pass either to another
-  backend.
+  backend. Settings can change while work is under way, so a job and an answer read the backend and
+  model once (`agentSelection`) and pass them to every `runAgent` call they make.
 - **OpenCode is pinned to the 1.x line.** `@opencode-ai/sdk` is an exact version and its `/v2` entry point
   is still the client for the 1.x server. OpenCode 2.x has a different HTTP API and configuration format;
   moving to it is a rewrite of `opencode.ts`, not a version bump.

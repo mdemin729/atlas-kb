@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, CheckCircle2, CircleAlert, FolderOpen, KeyRound, Plug, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Bot, CheckCircle2, CircleAlert, FolderOpen, KeyRound, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -164,6 +164,11 @@ export function SettingsPage() {
     },
     onError: (e) => toast.error("Could not save", { description: (e as Error).message }),
   });
+  const refreshModels = useMutation({
+    mutationFn: () => api.models(true),
+    onSuccess: (list) => queryClient.setQueryData(models.queryKey, list),
+    onError: (e) => toast.error("Could not refresh the models", { description: (e as Error).message }),
+  });
   const backend = system?.backends.find((b) => b.id === (settings?.backend ?? system.backend));
   const backendLabel = backend?.label ?? "the agent";
 
@@ -318,11 +323,16 @@ export function SettingsPage() {
               label="Model"
               hint={`Writes the knowledge bases and answers in Ask, unless a chat picks its own model. ${
                 models.isSuccess && models.models.length === 0
-                  ? `${backendLabel} returned no list of models: choose Custom model id and type the one your provider offers.`
+                  ? models.customAllowed
+                    ? `${backendLabel} returned no list of models: choose Custom model id and type the one your provider offers.`
+                    : `${backendLabel} returned no list of models.`
                   : `The list comes from ${backendLabel} on this machine.`
               }`}
             >
+              {/* min-w-0 twice: a select is as wide as its longest option unless it is told it may shrink. */}
+              <div className="flex min-w-0 gap-2">
               <Select
+                className="min-w-0 flex-1"
                 value={selected}
                 onChange={(e) => {
                   if (e.target.value === CUSTOM_MODEL) {
@@ -356,6 +366,23 @@ export function SettingsPage() {
                 ))}
                 {models.customAllowed && <option value={CUSTOM_MODEL}>Custom model id…</option>}
               </Select>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-label="Refresh the list of models"
+                  title="Ask the backend for its models again"
+                  disabled={!models.isSuccess || refreshModels.isPending}
+                  onClick={() => refreshModels.mutate()}
+                >
+                  <RefreshCw className={refreshModels.isPending ? "animate-spin" : undefined} />
+                </Button>
+              </div>
+              {models.listError && (
+                <p className="flex gap-1.5 text-xs leading-relaxed text-muted-foreground">
+                  <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  {models.listError}
+                </p>
+              )}
               {models.selectionRequired && !stored && !isCustom && (
                 <p className="flex gap-1.5 text-xs leading-relaxed text-destructive">
                   <CircleAlert className="mt-0.5 size-3.5 shrink-0" />

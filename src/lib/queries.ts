@@ -40,7 +40,8 @@ export const useChats = () => useQuery({ queryKey: ["chats"], queryFn: api.chats
 /** The models the active agent backend offers on this machine. The list changes only with the backend. */
 export function useModels() {
   const { data: settings } = useSettings();
-  const query = useQuery({ queryKey: ["models", settings?.backend ?? null], queryFn: api.models, staleTime: Infinity, enabled: !!settings });
+  const queryKey = ["models", settings?.backend ?? null];
+  const query = useQuery({ queryKey, queryFn: () => api.models(), staleTime: Infinity, enabled: !!settings });
   const models = query.data?.models ?? [];
   /** Matches an alias, a full id, or the id an alias stands for; aliases are not case-sensitive. */
   const find = (value: string | null | undefined) => {
@@ -57,6 +58,9 @@ export function useModels() {
     defaultModel: query.data?.defaultModel ?? null,
     selectionRequired: query.data?.selectionRequired ?? false,
     customAllowed: query.data?.customAllowed ?? true,
+    /** Why the list is empty, stale or possibly incomplete, in the backend's words. */
+    listError: query.data?.error ?? null,
+    queryKey,
   };
 }
 

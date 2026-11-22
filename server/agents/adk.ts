@@ -48,9 +48,32 @@ function describeProvider(): string {
 /** Name parts of Gemini models that do something other than answer in text with tools. */
 const NOT_A_CHAT_MODEL = /(^|-)(tts|audio|image|imagen|embedding|live|transcribe|banana)(-|$)/;
 const MODELS_TTL_MS = 10 * 60_000;
+/** One request to the provider, and the whole discovery with all its probes. */
 const LIST_TIMEOUT_MS = 15_000;
+const DISCOVERY_TIMEOUT_MS = 30_000;
+/** How many models are probed at a time; a listing has a few dozen, and the quota is shared with the runs. */
+const PROBES_AT_ONCE = 8;
 
-let listed: { provider: string; at: number; models: ModelOption[] } | null = null;
+interface Listing {
+  models: ModelOption[];
+  /** Why the list is empty, stale or possibly incomplete; null when it is complete and current. */
+  error: string | null;
+}
+
+let listed: { provider: string; at: number; listing: Listing } | null = null;
+let discovering: Promise<Listing> | null = null;
+
+/** The message of a provider error: the API answers with JSON, of which only the sentence is of use. */
+function reasonOf(error: unknown): string {
+  const message = (error as Error)?.message ?? String(error);
+  try {
+    const parsed = JSON.parse(message) as { error?: { message?: string } };
+    if (parsed.error?.message) return parsed.error.message.split("\n")[0].slice(0, 300);
+  } catch {
+    // Not JSON: the message is the sentence.
+  }
+  return message.split("\n")[0].slice(0, 300);
+}
 
 /** Newest generation first, then by name: "gemini-4-x" before "gemini-3.8-flash" before "gemini-3.8-flash-lite". */
 function byVersion(a: string, b: string): number {
@@ -67,15 +90,33 @@ function byVersion(a: string, b: string): number {
  * The Gemini API lists what the key may call and which actions each model supports, so no probe is
  * needed there.
  */
-async function providerModels(): Promise<ModelOption[]> {
-  if (!usesVertex() && !hasApiKey()) return [];
+async function providerModels(refresh = false): Promise<Listing> {
+  if (!usesVertex() && !hasApiKey()) {
+    return { models: [], error: "No model provider is configured for Google ADK, so there is nothing to list. Run the agent check for how to set one up." };
+  }
   const provider = describeProvider();
-  if (listed && listed.provider === provider && Date.now() - listed.at < MODELS_TTL_MS) return listed.models;
+  if (!refresh && listed && listed.provider === provider && Date.now() - listed.at < MODELS_TTL_MS) return listed.listing;
 
+  // Requests that arrive while the provider is being asked share the one answer.
+  discovering ??= discover().finally(() => (discovering = null));
+  try {
+    const listing = await discovering;
+    listed = { provider, at: Date.now(), listing };
+    return listing;
+  } catch (e) {
+    // While the provider cannot be asked, the last list that worked is better than none.
+    if (listed?.provider === provider) {
+      return { models: listed.listing.models, error: `The list could not be refreshed (${reasonOf(e)}). This is the last one that was loaded.` };
+    }
+    return { models: [], error: `The provider could not be asked for its models (${reasonOf(e)}).` };
+  }
+}
+
+async function discover(): Promise<Listing> {
   const { Gemini } = await loadAdk();
   // The same client a run gets: ADK reads the provider from the environment.
   const client = new Gemini({}).apiClient;
-  const config = { httpOptions: { timeout: LIST_TIMEOUT_MS } };
+  const config = { httpOptions: { timeout: LIST_TIMEOUT_MS }, abortSignal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS) };
 
   const found = new Map<string, string>(); // id → display name
   const pager = await client.models.list({ config: { ...config, pageSize: 200, queryBase: true } });
@@ -87,28 +128,97 @@ async function providerModels(): Promise<ModelOption[]> {
   }
 
   let ids = [...found.keys()];
+  let unchecked: { count: number; reason: string } | null = null;
   if (usesVertex()) {
-    const usable = await Promise.all(
-      ids.map(async (id) => {
+    const usable = new Array<boolean>(ids.length).fill(true);
+    let next = 0;
+    const probe = async () => {
+      for (let i = next++; i < ids.length; i = next++) {
         try {
-          await client.models.countTokens({ model: id, contents: "ping", config });
-          return true;
+          await client.models.countTokens({ model: ids[i], contents: "ping", config });
         } catch (e) {
-          // Not found or not a text model: leave it out. Anything else (a rate limit, a timeout) says
-          // nothing about the model, so it stays in the list.
           const status = (e as { status?: number }).status;
-          return status !== 404 && status !== 400;
+          // Not found, or not a text model: leave it out. Anything else (a rate limit, a timeout)
+          // says nothing about the model, so it stays in the list and the list says so.
+          if (status === 404 || status === 400) usable[i] = false;
+          else unchecked = { count: (unchecked?.count ?? 0) + 1, reason: reasonOf(e) };
         }
-      }),
-    );
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PROBES_AT_ONCE, ids.length) }, probe));
     ids = ids.filter((_, i) => usable[i]);
   }
 
   const models = ids
     .sort(byVersion)
     .map((id): ModelOption => ({ value: id, label: found.get(id) ?? id, description: "", resolved: null, alias: false, group: null }));
-  listed = { provider, at: Date.now(), models };
-  return models;
+  const skipped = unchecked as { count: number; reason: string } | null;
+  return {
+    models,
+    error: skipped
+      ? `${skipped.count} of the listed models could not be checked (${skipped.reason}), so the list may include models this project cannot call.`
+      : null,
+  };
+}
+
+// ------------------------------------------------------------------ retries
+
+/**
+ * How long to wait before the second, third and fourth attempt of one call to the model. ADK does
+ * not retry, and the client under it retries only when asked to, so this is the one place that does:
+ * a rate limit or a short outage should cost half a minute, not the minutes of work before it.
+ */
+const RETRY_DELAYS_MS = [2_000, 8_000, 20_000];
+
+/** A failure that says nothing about the request: the same call may work a moment later. */
+function mayPass(error: unknown): boolean {
+  const status = (error as { status?: unknown })?.status;
+  if (typeof status === "number") return [408, 429, 500, 502, 503, 504].includes(status);
+  return /RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|overloaded|rate limit|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|socket hang up/i.test(
+    (error as Error)?.message ?? "",
+  );
+}
+
+/** Resolves after `ms`, or at once when the run is cancelled. */
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+    if (signal.aborted) done();
+  });
+
+/**
+ * The same model, with calls that fail before they produce anything tried again. A call that has
+ * already delivered part of a response is never repeated: the loop has seen that part.
+ * The result inherits from the model, so that ADK still recognises what kind of model it is.
+ */
+function withRetries(llm: BaseLlm, run: AgentRun, delays: number[]): BaseLlm {
+  const retrying = Object.create(llm) as BaseLlm;
+  retrying.generateContentAsync = async function* (request, stream, abortSignal) {
+    for (let attempt = 1; ; attempt++) {
+      let delivered = false;
+      try {
+        for await (const response of llm.generateContentAsync(request, stream, abortSignal)) {
+          delivered = true;
+          yield response;
+        }
+        return;
+      } catch (e) {
+        const delay = delays[attempt - 1];
+        if (delivered || delay === undefined || run.signal.aborted || !mayPass(e)) throw e;
+        const delayMs = Math.round(delay * (0.75 + Math.random() * 0.5));
+        run.onEvent({ type: "retry", attempt: attempt + 1, attempts: delays.length + 1, delayMs, reason: reasonOf(e) });
+        await pause(delayMs, run.signal);
+        if (run.signal.aborted) throw e;
+      }
+    }
+  };
+  return retrying;
 }
 
 /** What a coding harness would tell its model; ADK has no such prompt, so the wiki-writing runs get this one. */
@@ -214,15 +324,18 @@ const OUT_OF_TURNS = "The agent ran out of turns before finishing.";
 const NO_MODEL =
   "No model is chosen for the Google ADK backend. Choose one in Settings (or Model → Custom model id for one that is not listed), or set ATLAS_ADK_MODEL.";
 
-/** `llm` replaces the real model with another implementation; it exists so that the loop can be tested without a provider. */
-export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } = {}): AgentBackend {
+/**
+ * `llm` replaces the real model with another implementation and `retryDelaysMs` the waits between
+ * attempts; both exist so that the loop can be tested without a provider and without waiting.
+ */
+export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; retryDelaysMs?: number[] } = {}): AgentBackend {
   async function run(run: AgentRun): Promise<AgentResult> {
     const started = Date.now();
     if (run.signal.aborted) throw new AgentError("Cancelled by user");
     const modelName = run.model || ADK_MODEL;
     if (!modelName) throw new AgentError(NO_MODEL);
 
-    const { LlmAgent, Runner, StreamingMode, isLlmCallsLimitExceededError } = await loadAdk();
+    const { LlmAgent, LLMRegistry, Runner, StreamingMode, isLlmCallsLimitExceededError } = await loadAdk();
     const service = await sessionService();
 
     let sessionId: string | null = null;
@@ -245,7 +358,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
       const agent = new LlmAgent({
         name: AGENT,
         description: "Writes and reads architecture knowledge bases.",
-        model: options.llm ? options.llm(modelName) : modelName,
+        model: withRetries(options.llm ? options.llm(modelName) : LLMRegistry.newLlm(modelName), run, options.retryDelaysMs ?? RETRY_DELAYS_MS),
         instruction: systemInstruction(run),
         tools: await buildTools(run),
       });
@@ -336,12 +449,12 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
   /** ADK has no model of its own: one comes from Settings or from ATLAS_ADK_MODEL, or nothing can run. */
   const requiresModel = () => !ADK_MODEL;
 
-  const listModels = async (): Promise<ModelList> => ({
+  const listModels = async (refresh = false): Promise<ModelList> => ({
     backend: "adk",
     defaultModel: ADK_MODEL ?? null,
     selectionRequired: requiresModel(),
     customAllowed: true,
-    models: await providerModels().catch(() => []),
+    ...(await providerModels(refresh)),
   });
 
   const version = async (): Promise<string | null> => {

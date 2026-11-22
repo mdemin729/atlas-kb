@@ -17,6 +17,7 @@ This page is the checklist for adding another backend and the table of how the e
 | Token counts | reported | reported | reported |
 | Sessions | files of the harness | storage of the harness, disposed | memory of this process, disposed |
 | Turn limit | the SDK's own | counted steps, then an abort | the framework's call limit |
+| Retries on a rate limit or outage | the harness's own | the harness's own | Atlas's (`withRetries`) |
 
 ## Adding a backend
 
@@ -27,7 +28,8 @@ This page is the checklist for adding another backend and the table of how the e
    - Events: `init` once, with the session id and the model actually used; `tool` for every tool call,
      under the common names (`Read`, `Glob`, `Grep`, `Write`, `Edit`) with an absolute `path` and the
      `pattern`, including calls that are refused; `text` for every complete block of text; `text-start`
-     and `text-delta` as well when `streamText` is set.
+     and `text-delta` as well when `streamText` is set; `retry` when the backend itself waits and
+     repeats a call to the model (a harness that retries on its own has nothing to report).
    - Result: the final text, `costUsd` (`null` when the harness reports no price, never a guess),
      `tokens`, `numTurns`, and `sessionId` only when `persistSession` is set.
    - `model` is already resolved: a model in this backend's notation, or nothing for the harness
@@ -59,6 +61,8 @@ This page is the checklist for adding another backend and the table of how the e
    rules are repeated on every session.
 4. **List models** without calling a model. Set `selectionRequired` and implement `requiresModel` when
    the harness has no default of its own; set `customAllowed` when an id that is not listed can work.
+   The list may be remembered, but `listModels(true)` must ask again. When it is empty, stale or could
+   not be checked in full, say why in `error`: that sentence is shown under the model in Settings.
 5. **Implement `check`, `describeProvider` and `version`.** `check` is a one-turn round trip with a
    deadline that returns the error and a hint instead of throwing; the other two are cheap and are
    called for every backend when Settings opens.

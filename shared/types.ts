@@ -223,6 +223,11 @@ export interface ModelList {
   selectionRequired: boolean;
   /** Whether a model id that is not in the list may be typed by hand. */
   customAllowed: boolean;
+  /**
+   * Why the list is empty, stale or possibly incomplete, as a sentence for the user; null when it is
+   * what the backend offers right now.
+   */
+  error: string | null;
   models: ModelOption[];
 }
 

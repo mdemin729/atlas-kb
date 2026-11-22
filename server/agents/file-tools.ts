@@ -1,7 +1,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
+import { Worker } from "node:worker_threads";
 import { denial, pathGuard, resolveToolPath } from "./guard.ts";
+import type { MatchReply, MatchRequest } from "./match-worker.ts";
 import type { AgentEvent, AgentRun } from "./types.ts";
 
 // The five file tools, implemented by Atlas, for backends that bring a model loop but no tools of
@@ -35,6 +36,8 @@ export const LIMITS = {
   walkEntries: 50_000,
   /** Time one tool call may spend matching patterns, all files together. */
   matchMs: 2000,
+  /** Size of one result. Everything a tool returns stays in the conversation, and is sent again with every later step. */
+  resultChars: 60_000,
 };
 
 type Run = Pick<AgentRun, "cwd" | "readDirs" | "writeDir">;
@@ -74,31 +77,79 @@ export function globToRegExp(pattern: string): RegExp {
 }
 
 // A pattern comes from the model and the text it is matched against comes from a repository; either
-// can be hostile, and a JavaScript regular expression can take exponential time on the thread that
-// serves the whole API. So all matching runs inside a vm call with a deadline, which V8 can
-// interrupt in the middle of a match, and one tool call has one budget for all of its matching.
-const sandbox = vm.createContext({});
-const filter = new vm.Script(
-  "(() => { const out = []; for (let i = 0; i < texts.length && out.length < max; i++) if (re.test(texts[i])) out.push(i); return out; })()",
-);
+// can be hostile, and a JavaScript regular expression can take exponential time. So all matching
+// happens in a worker thread (match-worker.ts): the thread that serves the API is never held up,
+// and a match that runs past its deadline is stopped by ending the worker. One tool call has one
+// budget for all of its matching.
 
 class TooSlow extends Error {}
 
-/** Indexes of the texts that match, at most `max` of them. Spends from `budget` and throws TooSlow when it is used up. */
-function matching(expression: RegExp, texts: string[], budget: { ms: number }, max = Number.MAX_SAFE_INTEGER): number[] {
-  if (texts.length === 0 || max <= 0) return [];
-  if (budget.ms <= 0) throw new TooSlow();
-  const started = performance.now();
-  Object.assign(sandbox, { re: expression, texts, max });
-  try {
-    return Array.from(filter.runInContext(sandbox, { timeout: Math.max(1, Math.ceil(budget.ms)) }) as number[]);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ERR_SCRIPT_EXECUTION_TIMEOUT") throw new TooSlow();
-    throw e;
-  } finally {
-    budget.ms -= performance.now() - started;
-    Object.assign(sandbox, { re: null, texts: null });
+let worker: { thread: Worker; online: Promise<void> } | null = null;
+/** The worker takes one request at a time, so that a deadline measures matching and not waiting. */
+let queue: Promise<unknown> = Promise.resolve();
+
+function matchWorker() {
+  if (!worker) {
+    const thread = new Worker(new URL("./match-worker.ts", import.meta.url));
+    thread.unref(); // an idle worker must not keep the process alive
+    const started = { thread, online: new Promise<void>((resolve) => thread.once("online", resolve)) };
+    thread.once("exit", () => {
+      if (worker === started) worker = null;
+    });
+    worker = started;
   }
+  return worker;
+}
+
+async function match(request: MatchRequest, budget: { ms: number }): Promise<MatchReply> {
+  if (budget.ms <= 0) throw new TooSlow();
+  const { thread, online } = matchWorker();
+  // While it has work the worker counts as activity of the process; idle, it does not (see matchWorker).
+  thread.ref();
+  let began = performance.now();
+  try {
+    await online; // starting a thread is not the pattern's fault
+    began = performance.now();
+    return await new Promise<MatchReply>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        // The only way to stop a regular expression in the middle. The next request starts a new worker.
+        if (worker?.thread === thread) worker = null;
+        void thread.terminate();
+        settle(() => reject(new TooSlow()));
+      }, Math.max(1, Math.ceil(budget.ms)));
+      const onMessage = (reply: MatchReply) => settle(() => resolve(reply));
+      const onError = (error: Error) => settle(() => reject(error));
+      const onExit = () => settle(() => reject(new Error("the search worker stopped unexpectedly")));
+      const settle = (finish: () => void) => {
+        clearTimeout(timer);
+        thread.off("message", onMessage).off("error", onError).off("exit", onExit);
+        finish();
+      };
+      thread.on("message", onMessage).on("error", onError).on("exit", onExit);
+      thread.postMessage(request);
+    });
+  } finally {
+    budget.ms -= performance.now() - began;
+    thread.unref();
+  }
+}
+
+/** Indexes of the texts that match, at most `max` of them. Spends from `budget` and throws TooSlow when it is used up. */
+function matching(expression: RegExp, texts: string[], budget: { ms: number }, max = Number.MAX_SAFE_INTEGER): Promise<number[]> {
+  if (texts.length === 0 || max <= 0) return Promise.resolve([]);
+  const turn = queue.then(() => match({ source: expression.source, flags: expression.flags, texts, max }, budget));
+  queue = turn.catch(() => {});
+  return turn;
+}
+
+/** The leading lines that fit the size one result may have; always at least one. */
+function fit(lines: string[]): string[] {
+  let size = 0;
+  for (let i = 0; i < lines.length; i++) {
+    size += lines[i].length + 1;
+    if (size > LIMITS.resultChars && i > 0) return lines.slice(0, i);
+  }
+  return lines;
 }
 
 const looksBinary = (buffer: Buffer) => buffer.subarray(0, 8000).includes(0);
@@ -183,7 +234,9 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
           const entries = (await fs.readdir(target, { withFileTypes: true }))
             .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
             .sort();
-          return entries.length === 0 ? "(empty directory)" : entries.slice(0, 500).join("\n") + (entries.length > 500 ? `\n(${entries.length - 500} more entries)` : "");
+          if (entries.length === 0) return "(empty directory)";
+          const shown = fit(entries.slice(0, 500));
+          return shown.join("\n") + (entries.length > shown.length ? `\n(${entries.length - shown.length} more entries; use glob to find one by name)` : "");
         }
         if (stat.size > LIMITS.fileBytes) {
           return `Error: the file is ${Math.round(stat.size / 1000)} kB, larger than the ${LIMITS.fileBytes / 1_000_000} MB that can be read. Use grep to find the part you need.`;
@@ -194,11 +247,11 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
         if (lines.at(-1) === "") lines.pop();
         const start = Math.max(1, Math.floor(input.offset ?? 1));
         const count = Math.min(LIMITS.readLines, Math.max(1, Math.floor(input.limit ?? LIMITS.readLines)));
-        const shown = lines.slice(start - 1, start - 1 + count);
-        if (shown.length === 0) return lines.length === 0 ? "(empty file)" : `Error: the file has ${lines.length} lines.`;
-        const body = shown
-          .map((line, i) => `${start + i}\t${line.length > LIMITS.lineChars ? `${line.slice(0, LIMITS.lineChars)}…` : line}`)
-          .join("\n");
+        const wanted = lines.slice(start - 1, start - 1 + count);
+        if (wanted.length === 0) return lines.length === 0 ? "(empty file)" : `Error: the file has ${lines.length} lines.`;
+        // Fewer lines than asked for when they are long: the note below says where to continue.
+        const shown = fit(wanted.map((line, i) => `${start + i}\t${line.length > LIMITS.lineChars ? `${line.slice(0, LIMITS.lineChars)}…` : line}`));
+        const body = shown.join("\n");
         const end = start + shown.length - 1;
         return end < lines.length ? `${body}\n(lines ${start}-${end} of ${lines.length}; pass offset=${end + 1} to continue)` : body;
       }),
@@ -209,13 +262,17 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
         onUse({ type: "tool", tool: "Glob", path: input.path ? root : null, pattern: input.pattern });
         await checkRead(root);
         const files = await list(root);
-        const hits = matching(globToRegExp(input.pattern), files.map((file) => posix(path.relative(root, file))), { ms: LIMITS.matchMs }, LIMITS.globResults + 1);
+        const hits = await matching(globToRegExp(input.pattern), files.map((file) => posix(path.relative(root, file))), { ms: LIMITS.matchMs }, LIMITS.globResults + 1);
         if (hits.length === 0) return "No files match.";
-        const found = hits.slice(0, LIMITS.globResults).map((i) => show(files[i]));
-        return (
-          found.sort().join("\n") +
-          (hits.length > LIMITS.globResults ? `\n(more than ${LIMITS.globResults} files match; narrow the pattern or the path)` : "")
-        );
+        const found = hits.slice(0, LIMITS.globResults).map((i) => show(files[i])).sort();
+        const shown = fit(found);
+        const note =
+          shown.length < found.length
+            ? `\n(the first ${shown.length} of the files that match; narrow the pattern or the path to see the others)`
+            : hits.length > LIMITS.globResults
+              ? `\n(more than ${LIMITS.globResults} files match; narrow the pattern or the path)`
+              : "";
+        return shown.join("\n") + note;
       }),
 
     grep: (input) =>
@@ -234,7 +291,7 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
         if (!(await fs.stat(root)).isFile()) {
           files = await list(root);
           if (input.include) {
-            const included = matching(globToRegExp(input.include), files.map((file) => posix(path.relative(root, file))), budget);
+            const included = await matching(globToRegExp(input.include), files.map((file) => posix(path.relative(root, file))), budget);
             files = included.map((i) => files[i]);
           }
         }
@@ -247,16 +304,21 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
           if (!buffer || looksBinary(buffer)) continue;
           const lines = buffer.toString("utf8").split(/\r?\n/);
           // One match more than is shown, to know whether there are more.
-          for (const i of matching(expression, lines, budget, LIMITS.grepMatches + 1 - matches.length)) {
+          for (const i of await matching(expression, lines, budget, LIMITS.grepMatches + 1 - matches.length)) {
             const text = lines[i].trim();
             matches.push(`${show(file)}:${i + 1}: ${text.length > 300 ? `${text.slice(0, 300)}…` : text}`);
           }
         }
         if (matches.length === 0) return "No matches.";
-        return (
-          matches.slice(0, LIMITS.grepMatches).join("\n") +
-          (matches.length > LIMITS.grepMatches ? `\n(more than ${LIMITS.grepMatches} matches; narrow the pattern, the path or include)` : "")
-        );
+        const found = matches.slice(0, LIMITS.grepMatches);
+        const shown = fit(found);
+        const note =
+          shown.length < found.length
+            ? `\n(the first ${shown.length} matches; narrow the pattern, the path or include to see the others)`
+            : matches.length > LIMITS.grepMatches
+              ? `\n(more than ${LIMITS.grepMatches} matches; narrow the pattern, the path or include)`
+              : "";
+        return shown.join("\n") + note;
       }),
 
     write: (input) =>

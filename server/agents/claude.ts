@@ -205,6 +205,7 @@ const FALLBACK_MODELS: ModelList = {
   defaultModel: null,
   selectionRequired: false,
   customAllowed: true,
+  error: null,
   models: ALIAS_ORDER.map((value) => ({
     value,
     label: value[0].toUpperCase() + value.slice(1),
@@ -218,10 +219,12 @@ const FALLBACK_MODELS: ModelList = {
 let modelList: Promise<ModelList> | null = null;
 
 /** The models Claude Code offers on this machine. Asked once per server run; costs no model usage. */
-function listModels(): Promise<ModelList> {
-  modelList ??= loadModels().catch(() => {
+function listModels(refresh = false): Promise<ModelList> {
+  if (refresh) modelList = null;
+  modelList ??= loadModels().catch((e) => {
     modelList = null; // try again on the next request
-    return FALLBACK_MODELS;
+    const reason = ((e as Error).message ?? String(e)).split("\n")[0].slice(0, 200);
+    return { ...FALLBACK_MODELS, error: `Claude Code could not be asked for its models (${reason}). These are its version-less aliases.` };
   });
   return modelList;
 }
@@ -275,6 +278,7 @@ async function loadModels(): Promise<ModelList> {
       defaultModel: rows.find((row) => row.value === "default")?.description || null,
       selectionRequired: false,
       customAllowed: true,
+      error: null,
       models,
     };
   } finally {

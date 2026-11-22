@@ -97,6 +97,40 @@ test("on Windows a write to an alternate data stream is refused", { skip: proces
   assert.ok(!existsSync(path.join(fx.out, "payload.js")), "no file was created for the stream");
 });
 
+test("a result has a size limit, and says how to get the rest", async () => {
+  // 300 lines of 1000 characters: far more than one result may hold.
+  writeFileSync(path.join(fx.repo, "wide.txt"), Array.from({ length: 300 }, (_, i) => `${i + 1}:${"x".repeat(1000)}`).join("\n"));
+  const first = await tools.read({ path: "wide.txt" });
+  const note = /\n\(lines 1-(\d+) of 300; pass offset=(\d+) to continue\)$/.exec(first);
+  assert.ok(note, "the note says where the result stopped");
+  assert.ok(first.length <= LIMITS.resultChars + 100 && Number(note[1]) < 100, `the result has ${first.length} characters`);
+  const rest = await tools.read({ path: "wide.txt", offset: Number(note[2]) });
+  assert.ok(rest.startsWith(`${note[2]}\t${note[2]}:xxx`), "the next call continues where the first one stopped");
+  assert.match(await tools.read({ path: "wide.txt", offset: 300 }), /^300\t300:x+$/, "a line that is long by itself is still returned");
+
+  const found = await tools.grep({ pattern: "xxx", path: "wide.txt" });
+  assert.ok(found.length <= LIMITS.resultChars + 150, `the search result has ${found.length} characters`);
+  assert.match(found, /\n\(the first \d+ matches; narrow the pattern, the path or include to see the others\)$/);
+});
+
+test("searches of several runs at once do not get in each other's way", async () => {
+  const other = createFileTools({ cwd: path.join(fx.repo, "src") }, () => {});
+  const results = await Promise.all([
+    tools.grep({ pattern: "TODO", include: "src/*.js" }),
+    other.grep({ pattern: "export" }),
+    tools.glob({ pattern: "src/**/*.ts" }),
+    other.glob({ pattern: "*.js" }),
+    tools.grep({ pattern: "const routes" }),
+  ]);
+  assert.deepEqual(results, [
+    "src/app.js:1: // TODO: add auth",
+    "app.js:2: export const routes = ['/health', '/orders'];\ndeep/util.ts:1: export const x = 1;",
+    "src/deep/util.ts",
+    "app.js",
+    "src/app.js:2: export const routes = ['/health', '/orders'];",
+  ]);
+});
+
 test("a pattern that backtracks without end is stopped, and the server keeps answering", async () => {
   // A timer that should fire every 50 ms shows how long the thread was held.
   let longestPause = 0;
@@ -122,6 +156,7 @@ test("a pattern that backtracks without end is stopped, and the server keeps ans
   } finally {
     clearInterval(ticker);
   }
-  assert.ok(longestPause < LIMITS.matchMs + 1000, `the longest pause was ${longestPause.toFixed(0)} ms`);
+  // The matching runs in a worker thread, so this thread is free the whole time.
+  assert.ok(longestPause < 500, `the longest pause of the main thread was ${longestPause.toFixed(0)} ms`);
   assert.equal(await tools.grep({ pattern: "plain" }), "evil.log:2: plain line", "the tools work after a pattern was stopped");
 });

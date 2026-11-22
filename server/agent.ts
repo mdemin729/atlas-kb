@@ -60,7 +60,23 @@ export function disposeSession(backend: AgentBackendId, sessionId: string): void
     .catch(() => {});
 }
 
-export const listModels = (): Promise<ModelList> => activeBackend().listModels();
+/** The models of the active backend. Never fails: a list that cannot be loaded comes back empty, with the reason. */
+export async function listModels(refresh = false): Promise<ModelList> {
+  const backend = activeBackend();
+  try {
+    return await backend.listModels(refresh);
+  } catch (e) {
+    return {
+      backend: backend.id,
+      defaultModel: null,
+      selectionRequired: backend.requiresModel?.() ?? false,
+      // Typing an id is the way out while the list is unavailable.
+      customAllowed: true,
+      models: [],
+      error: ((e as Error).message ?? String(e)).split("\n")[0].slice(0, 400),
+    };
+  }
+}
 
 export const checkAgent = (): Promise<AgentCheck> => activeBackend().check(getSettings().model || null);
 

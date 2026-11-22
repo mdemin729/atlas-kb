@@ -74,6 +74,8 @@ the user's own configuration of that harness, so it uses whatever the harness is
   (Model → *Custom model id*), and `ATLAS_ADK_MODEL` sets the one used when nothing is chosen. ADK has
   no default model of its own: until one is chosen, Settings says so and jobs and questions are refused
   at once.
+- A call to the model that fails with a rate limit or a short outage is tried again, up to three times
+  over about half a minute; the job log says so.
 - No cost is shown, because ADK reports token counts without prices; jobs and answers show the tokens
   instead (as they do for every backend). Chat sessions are kept in memory, so
   a chat starts without its earlier questions after a server restart. Nothing shortens a conversation
@@ -88,7 +90,10 @@ The model is chosen in Settings and can be overridden per chat in Ask. Both list
 itself, so they show what this machine's providers offer. A model belongs to its backend: Atlas remembers
 one choice per backend, and a chat that was answered by one backend starts a new agent session, without
 the earlier questions, when it is continued with another. With Claude Code and Google ADK a model id
-that is not listed can be typed in as a custom one.
+that is not listed can be typed in as a custom one. A backend remembers its list; the button next to
+the model in Settings asks it again, and when a list is empty, out of date or could not be checked in
+full, the reason is shown under it. A job uses the backend and model that were chosen when it started,
+whatever is changed in Settings while it runs.
 
 | Variable | Meaning |
 | --- | --- |
