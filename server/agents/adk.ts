@@ -1,0 +1,372 @@
+import { createRequire } from "node:module";
+import type { BaseLlm, Event } from "@google/adk";
+import { z } from "zod";
+import type { AgentCheck, ModelList, ModelOption } from "../../shared/types.ts";
+import { ADK_MODEL, KB_DIR } from "../config.ts";
+import { createFileTools, LIMITS } from "./file-tools.ts";
+import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
+
+// Gemini through Google's Agent Development Kit. ADK is a framework, not a coding agent: it runs the
+// model loop and calls tools, and brings no tools, no prompt and no configuration files of its own.
+// So the agent here is assembled by Atlas — its instructions, and the five file tools in file-tools.ts
+// — and the lock-down holds by construction: there is no shell or network tool to switch off, every
+// path is checked by guard.ts inside the tool, and nothing is read from an analysed repository
+// except through those tools.
+//
+// The model provider is whatever the environment says, read by ADK itself: Google Vertex AI
+// (GOOGLE_GENAI_USE_ENTERPRISE with a project and a location, authenticated by Application Default
+// Credentials) or the Gemini API (an API key).
+
+// ADK pulls in about two hundred packages and takes a second to load; only a run on this backend pays for it.
+let adk: Promise<typeof import("@google/adk")> | null = null;
+const loadAdk = () => (adk ??= import("@google/adk"));
+
+const APP = "atlas";
+const USER = "atlas";
+const AGENT = "atlas_agent";
+
+const env = (name: string) => process.env[name]?.trim() || undefined;
+const flag = (name: string) => ["true", "1"].includes((env(name) ?? "").toLowerCase());
+const usesVertex = () => (env("GOOGLE_GENAI_USE_ENTERPRISE") !== undefined ? flag("GOOGLE_GENAI_USE_ENTERPRISE") : flag("GOOGLE_GENAI_USE_VERTEXAI"));
+const hasApiKey = () => !!(env("GOOGLE_GENAI_API_KEY") ?? env("GOOGLE_API_KEY") ?? env("GEMINI_API_KEY"));
+
+function describeProvider(): string {
+  if (usesVertex()) {
+    const where = [env("GOOGLE_CLOUD_PROJECT"), env("GOOGLE_CLOUD_LOCATION")].filter(Boolean).join(", ");
+    return `Google Vertex AI${where ? ` (${where})` : " (project and location are not set)"}`;
+  }
+  return hasApiKey() ? "Gemini API key" : "Not configured";
+}
+
+// ---------------------------------------------------------------- model list
+
+/** Name parts of Gemini models that do something other than answer in text with tools. */
+const NOT_A_CHAT_MODEL = /(^|-)(tts|audio|image|imagen|embedding|live|transcribe|banana)(-|$)/;
+const MODELS_TTL_MS = 10 * 60_000;
+const LIST_TIMEOUT_MS = 15_000;
+
+let listed: { provider: string; at: number; models: ModelOption[] } | null = null;
+
+/** Newest generation first, then by name: "gemini-4-x" before "gemini-3.8-flash" before "gemini-3.8-flash-lite". */
+function byVersion(a: string, b: string): number {
+  const version = (id: string) => Number(/\d+(\.\d+)?/.exec(id)?.[0] ?? 0);
+  return version(b) - version(a) || a.localeCompare(b, "en", { numeric: true });
+}
+
+/**
+ * The Gemini models the configured provider can run, or nothing when it cannot be asked.
+ *
+ * Vertex AI lists every publisher model, including ones the project cannot call in its location
+ * (retired, or not served there), and says nothing else about them. So each candidate is probed with
+ * a token count — a call that is not billed and answers 404 for a model the project cannot use.
+ * The Gemini API lists what the key may call and which actions each model supports, so no probe is
+ * needed there.
+ */
+async function providerModels(): Promise<ModelOption[]> {
+  if (!usesVertex() && !hasApiKey()) return [];
+  const provider = describeProvider();
+  if (listed && listed.provider === provider && Date.now() - listed.at < MODELS_TTL_MS) return listed.models;
+
+  const { Gemini } = await loadAdk();
+  // The same client a run gets: ADK reads the provider from the environment.
+  const client = new Gemini({}).apiClient;
+  const config = { httpOptions: { timeout: LIST_TIMEOUT_MS } };
+
+  const found = new Map<string, string>(); // id → display name
+  const pager = await client.models.list({ config: { ...config, pageSize: 200, queryBase: true } });
+  for await (const model of pager) {
+    const id = model.name?.split("/").pop();
+    if (!id || !/^gemini-/.test(id) || NOT_A_CHAT_MODEL.test(id)) continue;
+    if (model.supportedActions?.length && !model.supportedActions.includes("generateContent")) continue;
+    found.set(id, model.displayName?.trim() || id);
+  }
+
+  let ids = [...found.keys()];
+  if (usesVertex()) {
+    const usable = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          await client.models.countTokens({ model: id, contents: "ping", config });
+          return true;
+        } catch (e) {
+          // Not found or not a text model: leave it out. Anything else (a rate limit, a timeout) says
+          // nothing about the model, so it stays in the list.
+          const status = (e as { status?: number }).status;
+          return status !== 404 && status !== 400;
+        }
+      }),
+    );
+    ids = ids.filter((_, i) => usable[i]);
+  }
+
+  const models = ids
+    .sort(byVersion)
+    .map((id): ModelOption => ({ value: id, label: found.get(id) ?? id, description: "", resolved: null, alias: false, group: null }));
+  listed = { provider, at: Date.now(), models };
+  return models;
+}
+
+/** What a coding harness would tell its model; ADK has no such prompt, so the wiki-writing runs get this one. */
+const WORKING_RULES = `You are a software engineering agent that works autonomously through tools. Nobody reads your intermediate messages and you cannot ask questions, so decide and continue.
+
+Your tools: read (a file with line numbers, or the entries of a directory), glob (find files by name pattern), grep (search file contents with a regular expression), write (create or replace a file) and edit (replace an exact piece of text in a file). There is no shell and no network access.
+
+How to work:
+- Explore before you write: list the top directory, read the manifests and entry points, then follow what matters. Never describe a file you have not read.
+- Call several tools in one step whenever the calls do not depend on each other.
+- A tool result that starts with "Error:" says what to change. Adjust the call instead of repeating it.
+- Keep going until the task is complete, then finish with a short plain-text summary of what you did.`;
+
+function systemInstruction(run: AgentRun): string {
+  return [
+    ...(run.plainSystemPrompt ? [] : [WORKING_RULES, ""]),
+    run.instructions,
+    "",
+    "## Paths in this session",
+    `The current working directory is ${run.cwd}. Relative paths given to tools are resolved against it.`,
+    ...(run.readDirs?.length ? [`You may also read inside: ${run.readDirs.join(", ")}.`] : []),
+    run.writeDir
+      ? `You may write only .md files inside ${run.writeDir}. Every other location is read-only or off limits.`
+      : "This session is read-only.",
+  ].join("\n");
+}
+
+/** A run that writes gets all five tools; a read-only run is not even offered the two that write. */
+async function buildTools(run: AgentRun) {
+  const { FunctionTool } = await loadAdk();
+  const files = createFileTools(run, run.onEvent);
+  const path = z.string().describe("File path, absolute or relative to the current working directory.");
+  const read = [
+    new FunctionTool({
+      name: "read",
+      description: `Reads a text file and returns its lines prefixed with line numbers, at most ${LIMITS.readLines} lines per call. Given a directory, returns its entries (directories end with "/").`,
+      parameters: z.object({
+        path,
+        offset: z.number().int().optional().describe("First line to return, starting at 1."),
+        limit: z.number().int().optional().describe("How many lines to return."),
+      }),
+      execute: (input) => files.read(input),
+    }),
+    new FunctionTool({
+      name: "glob",
+      description: `Finds files by glob pattern, for example "**/*.ts" or "src/**/package.json". A pattern without a slash matches file names at any depth. Returns at most ${LIMITS.globResults} paths.`,
+      parameters: z.object({
+        pattern: z.string().describe("Glob pattern, relative to the searched directory."),
+        path: z.string().optional().describe("Directory to search; the current working directory when omitted."),
+      }),
+      execute: (input) => files.glob(input),
+    }),
+    new FunctionTool({
+      name: "grep",
+      description: `Searches file contents with a JavaScript regular expression and returns matching lines as "path:line: text", at most ${LIMITS.grepMatches} matches.`,
+      parameters: z.object({
+        pattern: z.string().describe("Regular expression to search for."),
+        path: z.string().optional().describe("File or directory to search; the current working directory when omitted."),
+        include: z.string().optional().describe('Glob that limits which files are searched, for example "*.ts".'),
+        ignore_case: z.boolean().optional().describe("Match without regard to letter case."),
+      }),
+      execute: (input) => files.grep(input),
+    }),
+  ];
+  if (!run.writeDir) return read;
+  return [
+    ...read,
+    new FunctionTool({
+      name: "write",
+      description: "Creates a file, or replaces its whole content if it exists. Missing directories are created.",
+      parameters: z.object({ path, content: z.string().describe("The complete new content of the file.") }),
+      execute: (input) => files.write(input),
+    }),
+    new FunctionTool({
+      name: "edit",
+      description: "Replaces one exact piece of text in an existing file. The text must occur exactly once unless replace_all is set.",
+      parameters: z.object({
+        path,
+        old_string: z.string().describe("The exact text to replace, including whitespace and line breaks."),
+        new_string: z.string().describe("The text to put in its place."),
+        replace_all: z.boolean().optional().describe("Replace every occurrence."),
+      }),
+      execute: (input) => files.edit(input),
+    }),
+  ];
+}
+
+/** Sessions live in this process: a chat continues until the server restarts, then starts over without history. */
+let sessions: Promise<InstanceType<(typeof import("@google/adk"))["InMemorySessionService"]>> | null = null;
+const sessionService = () => (sessions ??= loadAdk().then(({ InMemorySessionService }) => new InMemorySessionService()));
+
+function explain(message: string): string {
+  const first = message.split("\n")[0].slice(0, 500).replace(/\.+$/, "");
+  if (/credential|unauthenticated|permission|api key|401|403|project must be provided|location must be provided|quota/i.test(message)) {
+    return `${first}. Google ADK cannot reach its model provider on this machine: open Settings, run the agent check and follow the hint there.`;
+  }
+  return first;
+}
+
+const OUT_OF_TURNS = "The agent ran out of turns before finishing.";
+
+const NO_MODEL =
+  "No model is chosen for the Google ADK backend. Choose one in Settings (or Model → Custom model id for one that is not listed), or set ATLAS_ADK_MODEL.";
+
+/** `llm` replaces the real model with another implementation; it exists so that the loop can be tested without a provider. */
+export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } = {}): AgentBackend {
+  async function run(run: AgentRun): Promise<AgentResult> {
+    const started = Date.now();
+    if (run.signal.aborted) throw new AgentError("Cancelled by user");
+    const modelName = run.model || ADK_MODEL;
+    if (!modelName) throw new AgentError(NO_MODEL);
+
+    const { LlmAgent, Runner, StreamingMode, isLlmCallsLimitExceededError } = await loadAdk();
+    const service = await sessionService();
+
+    let sessionId: string | null = null;
+    if (run.resume) sessionId = (await service.getSession({ appName: APP, userId: USER, sessionId: run.resume }))?.id ?? null;
+    sessionId ??= (await service.createSession({ appName: APP, userId: USER })).id;
+    const session = sessionId;
+
+    let text = "";
+    let turns = 0;
+    let failure: string | null = null;
+    let streamed = 0; // characters of the current text block already sent as deltas
+    let inBlock = false;
+
+    const textOf = (event: Event) =>
+      (event.content?.parts ?? []).flatMap((part) => (part.text && !part.thought ? [part.text] : [])).join("");
+
+    try {
+      const agent = new LlmAgent({
+        name: AGENT,
+        description: "Writes and reads architecture knowledge bases.",
+        model: options.llm ? options.llm(modelName) : modelName,
+        instruction: systemInstruction(run),
+        tools: await buildTools(run),
+      });
+      const runner = new Runner({ appName: APP, agent, sessionService: service });
+      run.onEvent({ type: "init", sessionId: session, model: modelName });
+
+      const events = runner.runAsync({
+        userId: USER,
+        sessionId: session,
+        newMessage: { role: "user", parts: [{ text: run.prompt }] },
+        runConfig: {
+          streamingMode: run.streamText ? StreamingMode.SSE : StreamingMode.NONE,
+          ...(run.maxTurns ? { maxLlmCalls: run.maxTurns } : {}),
+        },
+        abortSignal: run.signal,
+      });
+
+      for await (const event of events) {
+        if (run.signal.aborted) break;
+        if (event.errorCode || event.errorMessage) {
+          // ADK reports its own turn limit as an error event, not as an exception.
+          failure ??= /max number of llm calls/i.test(event.errorMessage ?? "")
+            ? OUT_OF_TURNS
+            : event.errorMessage || `The model returned an error (${event.errorCode}).`;
+          continue;
+        }
+        if (event.author !== AGENT || event.content?.role !== "model") continue; // tool results travel as "user" content
+        const chunk = textOf(event);
+        if (event.partial) {
+          if (!chunk || !run.streamText) continue;
+          if (!inBlock) {
+            inBlock = true;
+            streamed = 0;
+            run.onEvent({ type: "text-start" });
+          }
+          streamed += chunk.length;
+          run.onEvent({ type: "text-delta", text: chunk });
+          continue;
+        }
+        // A complete model response: one turn of the loop.
+        turns++;
+        if (chunk.trim()) {
+          if (run.streamText) {
+            if (!inBlock) run.onEvent({ type: "text-start" });
+            // A response that was not streamed in pieces, or only in part, is completed here.
+            if (chunk.length > streamed) run.onEvent({ type: "text-delta", text: chunk.slice(streamed) });
+          }
+          run.onEvent({ type: "text", text: chunk });
+          text = chunk;
+        }
+        inBlock = false;
+        streamed = 0;
+      }
+    } catch (e) {
+      if (!run.signal.aborted) {
+        failure ??= isLlmCallsLimitExceededError(e) ? OUT_OF_TURNS : ((e as Error).message ?? String(e));
+      }
+    } finally {
+      if (!run.persistSession) await service.deleteSession({ appName: APP, userId: USER, sessionId: session }).catch(() => {});
+    }
+
+    if (run.signal.aborted) throw new AgentError("Cancelled by user");
+    if (failure) throw new AgentError(explain(failure));
+    if (turns === 0) throw new AgentError("The agent returned no result.");
+    // ADK reports token counts but no price, so no cost is claimed.
+    return { sessionId: run.persistSession ? session : null, text, costUsd: null, numTurns: turns, durationMs: Date.now() - started };
+  }
+
+  /**
+   * The list is what the provider reports; a model can still be typed in, because the listing may
+   * fail (no credentials yet, no network) or miss a model the project has access to.
+   */
+  const listModels = async (): Promise<ModelList> => ({
+    backend: "adk",
+    defaultModel: ADK_MODEL ?? null,
+    customAllowed: true,
+    models: await providerModels().catch(() => []),
+  });
+
+  const version = async (): Promise<string | null> => {
+    try {
+      return (createRequire(import.meta.url)("@google/adk/package.json") as { version: string }).version;
+    } catch {
+      return null;
+    }
+  };
+
+  async function check(model: string | null): Promise<AgentCheck> {
+    const result: AgentCheck = {
+      ok: false,
+      backend: "adk",
+      model: model || ADK_MODEL || null,
+      provider: describeProvider(),
+      version: await version(),
+      reply: null,
+      error: null,
+      hint: null,
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90_000);
+    try {
+      const answer = await run({
+        prompt: "Reply with the single word: ready",
+        cwd: KB_DIR, // the least a run can be given: the folder every chat answer may read anyway
+        instructions: "You are a connectivity check. Follow the instruction exactly and do not call any tool.",
+        plainSystemPrompt: true,
+        model,
+        maxTurns: 2,
+        signal: controller.signal,
+        onEvent() {},
+      });
+      result.ok = true;
+      result.reply = answer.text;
+    } catch (e) {
+      result.error = controller.signal.aborted ? "Timed out after 90 seconds." : ((e as Error).message ?? String(e)).slice(0, 800);
+      result.hint = HINT;
+    } finally {
+      clearTimeout(timer);
+    }
+    return result;
+  }
+
+  return { id: "adk", label: "Google ADK", run, listModels, check, describeProvider: async () => describeProvider(), version };
+}
+
+const HINT =
+  "For Google Vertex AI set `GOOGLE_GENAI_USE_ENTERPRISE=true`, `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION` (in the environment " +
+  "or in `.env` next to the app) and sign in with `gcloud auth application-default login`, or point `GOOGLE_APPLICATION_CREDENTIALS` " +
+  "at a service-account key. For the Gemini API set `GEMINI_API_KEY` instead. Restart the Atlas server after changing the environment, " +
+  "then choose a model in Settings.";
+
+export const adkBackend = createAdkBackend();

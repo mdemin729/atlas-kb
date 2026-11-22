@@ -1,4 +1,5 @@
 import type { AgentBackendId, AgentCheck, BackendInfo, ModelList } from "../shared/types.ts";
+import { adkBackend } from "./agents/adk.ts";
 import { claudeBackend } from "./agents/claude.ts";
 import { opencodeBackend } from "./agents/opencode.ts";
 import type { AgentBackend, AgentResult, AgentRun } from "./agents/types.ts";
@@ -14,6 +15,7 @@ export type { AgentEvent, AgentResult, AgentRun } from "./agents/types.ts";
 const BACKENDS: Record<AgentBackendId, AgentBackend> = {
   claude: claudeBackend,
   opencode: opencodeBackend,
+  adk: adkBackend,
 };
 
 export const BACKEND_IDS = Object.keys(BACKENDS) as [AgentBackendId, ...AgentBackendId[]];

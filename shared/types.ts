@@ -175,7 +175,7 @@ export type ChatStreamEvent =
   | { type: "error"; message: string };
 
 /** A harness that runs the agent: the program that holds the model loop and the file tools. */
-export type AgentBackendId = "claude" | "opencode";
+export type AgentBackendId = "claude" | "opencode" | "adk";
 
 export interface AppSettings {
   /** Which agent backend writes the knowledge bases and answers questions. */

@@ -316,7 +316,11 @@ export function SettingsPage() {
           <div className="mt-6 grid gap-4 border-t pt-5 sm:grid-cols-2">
             <Field
               label="Model"
-              hint={`Writes the knowledge bases and answers in Ask, unless a chat picks its own model. The list comes from ${backendLabel} on this machine.`}
+              hint={`Writes the knowledge bases and answers in Ask, unless a chat picks its own model. ${
+                models.isSuccess && models.models.length === 0
+                  ? `${backendLabel} returned no list of models: choose Custom model id and type the one your provider offers.`
+                  : `The list comes from ${backendLabel} on this machine.`
+              }`}
             >
               <Select
                 value={selected}

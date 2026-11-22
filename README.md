@@ -3,7 +3,8 @@
 A proof of concept: a web app that turns git repositories (GitHub, GitLab) into architecture wikis written
 for LLM agents, composes several of them into system-level wikis, and answers questions over all of them.
 The writing is done by a coding agent running on the same machine. Which agent harness drives it is a
-setting: Claude Code (through the Claude Agent SDK) or OpenCode.
+setting: Claude Code (through the Claude Agent SDK), OpenCode, or Gemini through Google's Agent
+Development Kit.
 
 | Stage | What it does |
 | --- | --- |
@@ -18,8 +19,8 @@ the source notes it was written from are in [research_notes/](research_notes/kno
 ## Run it
 
 Requirements: Node.js 22.18+ (uses native TypeScript execution and `node:sqlite`), git, and an agent
-backend able to reach a model provider on this machine. Claude Code comes with the app; OpenCode has to be
-installed separately.
+backend able to reach a model provider on this machine. Claude Code and Google ADK come with the app;
+OpenCode has to be installed separately.
 
 ```bash
 npm install
@@ -54,13 +55,32 @@ the user's own configuration of that harness, so it uses whatever the harness is
 - A Claude subscription cannot be used through OpenCode; that is Anthropic's policy, not a limit of Atlas.
 - The cost shown is OpenCode's own figure, which is zero for a model it has no price for.
 
+**Google ADK** (Gemini; the Agent Development Kit comes with the app, nothing to install):
+
+- ADK is a framework, not a coding agent: it runs the model loop, and Atlas supplies the instructions and
+  the file tools. There is no harness configuration to inherit, only the environment.
+- **Google Vertex AI** — set `GOOGLE_GENAI_USE_ENTERPRISE=true`, `GOOGLE_CLOUD_PROJECT` and
+  `GOOGLE_CLOUD_LOCATION`, and authenticate with `gcloud auth application-default login` or a
+  service-account key in `GOOGLE_APPLICATION_CREDENTIALS`.
+- **Gemini API** — set `GEMINI_API_KEY` instead.
+- Choose the model in Settings. The list holds the Gemini text models the provider reports; on Vertex AI
+  each one is also checked with a token count (a call that is not billed), because the listing
+  includes models a project cannot call in its location. A model that is missing can be typed in
+  (Model → *Custom model id*), and `ATLAS_ADK_MODEL` sets the one used when nothing is chosen.
+- No cost is shown, because ADK reports token counts without prices. Chat sessions are kept in memory, so
+  a chat starts without its earlier questions after a server restart. Nothing shortens a conversation
+  that outgrows the model's context window.
+- This backend has been run against Gemini on Vertex AI with a Flash model: the agent check, chat
+  answers and the generation of one small repository. Updates, compositions, large repositories and
+  the Gemini API key route have not been tried with it yet.
+
 Settings → *Run agent check* does a one-turn round trip and shows the provider, model and any error.
 
 The model is chosen in Settings and can be overridden per chat in Ask. Both lists come from the backend
 itself, so they show what this machine's providers offer. A model belongs to its backend: Atlas remembers
 one choice per backend, and a chat that was answered by one backend starts a new agent session, without
-the earlier questions, when it is continued with another. With Claude Code a model id that is not listed
-can be typed in as a custom one.
+the earlier questions, when it is continued with another. With Claude Code and Google ADK a model id
+that is not listed can be typed in as a custom one.
 
 | Variable | Meaning |
 | --- | --- |
@@ -69,6 +89,7 @@ can be typed in as a custom one.
 | `ATLAS_OPENCODE_PATH` | The OpenCode executable, when it is not `opencode` on `PATH`. |
 | `ATLAS_OPENCODE_WORKDIR` | The empty directory OpenCode sessions start in. It must be outside any git repository; the default is a folder under the OS temp directory. |
 | `ATLAS_OPENCODE_CONFIG=none` | Run OpenCode without the user's own configuration (providers from the environment and from `opencode providers login` only). |
+| `ATLAS_ADK_MODEL` | The model the Google ADK backend uses when none is chosen in Settings. |
 
 ### Repository access
 
@@ -86,7 +107,7 @@ flowchart LR
   api --> db[("SQLite<br/>jobs, chats, connections")]
   api --> queue["Job queue<br/>in-process"]
   queue --> git["git<br/>blobless clone, diff"]
-  queue --> agent["Agent runner<br/>Claude Code or OpenCode"]
+  queue --> agent["Agent runner<br/>Claude Code, OpenCode or Google ADK"]
   agent -->|"reads"| clone["Repository clone"]
   agent -->|"writes .md"| kbs["Knowledge bases<br/>Markdown on disk"]
   queue --> lint["Mermaid lint<br/>parse and repair loop"]
@@ -98,8 +119,9 @@ flowchart LR
 
 - `server/agent.ts` is the only place the rest of the app talks to the agent through: a prompt and
   directories go in, a stream of events and a final result come out. Behind it, `server/agents/` holds one
-  module per backend (`claude.ts`, `opencode.ts`) and the path rule they all share (`guard.ts`). Adding a
-  harness, or a cloud runner, means adding a module that implements the `AgentBackend` interface.
+  module per backend (`claude.ts`, `opencode.ts`, `adk.ts`), the path rule they all share (`guard.ts`)
+  and Atlas's own file tools for a backend that has none (`file-tools.ts`). Adding a harness, or a cloud
+  runner, means adding a module that implements the `AgentBackend` interface.
 - `server/prompts.ts` defines what a knowledge base is: the page set, the page format, citation and diagram
   rules, and the instructions for composing and for answering.
 - `server/jobs.ts` runs generate / update / compose jobs: sync the clone, run the agent into a staging
@@ -234,6 +256,10 @@ instructions. How that is enforced depends on the harness:
   denied tools are not offered to the model. Access outside the working directory and every edit are set
   to ask, and Atlas answers each question with the path rule. The server listens on loopback with a
   random password.
+- **Google ADK**: the framework brings no tools and reads no configuration files, so the agent has
+  exactly the five file tools Atlas implements. Each one checks its path with the same rule before it
+  touches the disk, a second time against the real location so that a symbolic link inside a repository
+  cannot lead outside, and a read-only run is not offered the two tools that write.
 
 Rendered Markdown is sanitised, and images may only be inline data, so a page cannot call out to a
 third-party host.

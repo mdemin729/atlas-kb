@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Atlas is a proof-of-concept web app that has a local coding agent (Claude Code through the Claude Agent SDK,
-or OpenCode) write architecture wikis for git repositories, composes them into system-level wikis, and
+OpenCode, or Gemini through Google ADK) write architecture wikis for git repositories, composes them into system-level wikis, and
 answers questions over them. [README.md](README.md) has the overview, the knowledge-base format and how to run it. This file holds
 only what you would otherwise get wrong.
 
@@ -22,8 +22,9 @@ a server change.
 ## Layout
 
 - `server/` — Hono API on Node. `agent.ts` is the only module the rest of the app reaches the agent through;
-  behind it `agents/` has one module per agent backend (`claude.ts`, `opencode.ts`), the interface they
-  implement (`types.ts`) and the path rule they share (`guard.ts`). `prompts.ts` defines
+  behind it `agents/` has one module per agent backend (`claude.ts`, `opencode.ts`, `adk.ts`), the
+  interface they implement (`types.ts`), the path rule they share (`guard.ts`) and the file tools Atlas
+  implements itself for a backend without tools (`file-tools.ts`). `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
   `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
   relationship graph behind it.
@@ -40,7 +41,7 @@ a server change.
   no parameter properties, no namespaces), write `import type` for types, and keep the `.ts` extension in
   relative imports.
 - **Do not assume a model provider or an agent harness.** The app must work whether the backend is Claude
-  Code or OpenCode, and whether that backend uses an Anthropic login, Google Vertex AI, Bedrock or an API
+  Code, OpenCode or Google ADK, and whether that backend uses an Anthropic login, Google Vertex AI, Bedrock or an API
   key. A backend inherits the server environment and the user-level settings of its harness; never
   hard-code credentials, a login flow or a model id. Outside `server/agents/` nothing may depend on one
   harness: jobs and chat see only `AgentRun`, `AgentEvent` and `AgentResult`.
@@ -55,6 +56,9 @@ a server change.
     readable), the Atlas agents deny `*` before allowing `read`, `glob` and `grep`, and `edit` and
     `external_directory` stay on `ask` so that the guard answers. Rule order matters there: the last
     matching rule wins, and the agent's own rules must stay the last ones.
+  - `adk.ts`: ADK has no tools of its own, so the agent has only the five in `file-tools.ts`. Never give
+    it an ADK built-in (code execution, web page loading, MCP, `LocalEnvironment`), and keep both checks
+    in every file tool: the path as written and its real location.
   A new backend needs the same three properties, proven by a test that tries to read outside the roots,
   write outside the staging folder and plant instructions in the repository.
 - **Backends report tools under common names.** `Read`, `Glob`, `Grep`, `Write`, `Edit`, with an absolute
@@ -66,6 +70,9 @@ a server change.
 - **OpenCode is pinned to the 1.x line.** `@opencode-ai/sdk` is an exact version and its `/v2` entry point
   is still the client for the 1.x server. OpenCode 2.x has a different HTTP API and configuration format;
   moving to it is a rewrite of `opencode.ts`, not a version bump.
+- **ADK is loaded on first use.** `adk.ts` imports `@google/adk` dynamically (it takes about a second and
+  brings some two hundred packages) and only its types statically. Keep it that way, so that the other
+  backends do not pay for it at server start.
 - **OpenCode runs under `opencode-supervisor.ts`, started detached.** That is what stops `opencode serve`
   when the Atlas process is killed (a `node --watch` restart, a closed terminal). Spawning OpenCode
   directly, or the supervisor without `detached`, leaves an orphan server on Windows after every restart.

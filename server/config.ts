@@ -27,5 +27,7 @@ export const OPENCODE_PATH = process.env.ATLAS_OPENCODE_PATH || "opencode";
  * because OpenCode treats the whole enclosing repository as its own. Defaults to a folder under the OS temp directory.
  */
 export const OPENCODE_WORKDIR = process.env.ATLAS_OPENCODE_WORKDIR ? path.resolve(process.env.ATLAS_OPENCODE_WORKDIR) : undefined;
+/** The model the Google ADK backend uses when none is chosen in Settings. ADK cannot be asked for a list or a default. */
+export const ADK_MODEL = process.env.ATLAS_ADK_MODEL?.trim() || undefined;
 
 for (const dir of [DATA_DIR, KB_DIR, REPO_DIR, STAGING_DIR]) mkdirSync(dir, { recursive: true });
