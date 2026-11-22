@@ -77,8 +77,8 @@ the user's own configuration of that harness, so it uses whatever the harness is
 - A call to the model that fails with a rate limit or a short outage is tried again, up to three times
   over about half a minute; the job log says so.
 - No cost is shown, because ADK reports token counts without prices; jobs and answers show the tokens
-  instead (as they do for every backend). Chat sessions are kept in memory, so
-  a chat starts without its earlier questions after a server restart.
+  instead (as they do for every backend). Chat sessions are kept in the Atlas database,
+  so a chat goes on after a server restart.
 - A conversation has a size limit, 150,000 tokens unless `ATLAS_ADK_CONTEXT_TOKENS` says otherwise
   (0 switches it off). ADK sends the whole conversation with every step, so past the limit the oldest
   file content is taken out of it, down to half the limit: what `read`, `glob` and `grep` returned,

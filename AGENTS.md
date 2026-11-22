@@ -99,8 +99,10 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   replacing old tool results and the content of old `write` calls with notes. It changes the parts of
   existing events and never adds or replaces an event: ADK appends an event it has not seen before to
   the session again. The model's last response and what follows it are never touched, because the model
-  has not seen those results yet. Check a change there against a real model (a provider may refuse a
-  history it does not recognise), not only with the scripted one.
+  has not seen those results yet. The stored session (`adk-sessions.ts`) keeps every event whole: a trim
+  changes the copy a run works on and is decided again when the session is read. Check a change there
+  against a real model (a provider may refuse a history it does not recognise), not only with the
+  scripted one.
 - **ADK is loaded on first use.** `adk.ts` imports `@google/adk` dynamically (it takes about a second and
   brings some two hundred packages) and only its types statically. Keep it that way, so that the other
   backends do not pay for it at server start.

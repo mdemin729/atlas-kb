@@ -15,7 +15,7 @@ This page is the checklist for adding another backend and the table of how the e
 | Model when none is chosen | harness default | harness default | none: `requiresModel` |
 | Cost | reported | reported, 0 when the price is unknown | not reported (`null`) |
 | Token counts | reported | reported | reported |
-| Sessions | files of the harness | storage of the harness, disposed | memory of this process, disposed |
+| Sessions | files of the harness | storage of the harness, disposed | the Atlas database (`adk-sessions.ts`), disposed |
 | Turn limit | the SDK's own | counted steps, then an abort | the framework's call limit |
 | Retries on a rate limit or outage | the harness's own | the harness's own | Atlas's (`withRetries`) |
 | A conversation that grows too long | compacted by the harness | compacted by the harness | trimmed by Atlas (`adk-context.ts`) |

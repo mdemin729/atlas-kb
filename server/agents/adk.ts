@@ -1,9 +1,10 @@
 import { createRequire } from "node:module";
-import type { BaseLlm, Event } from "@google/adk";
+import type { BaseLlm, BaseSessionService, Event } from "@google/adk";
 import { z } from "zod";
 import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { ADK_CONTEXT_TOKENS, ADK_MODEL, KB_DIR } from "../config.ts";
 import { contextBudget, WRITTEN } from "./adk-context.ts";
+import { createSessionStore, deleteStoredSession } from "./adk-sessions.ts";
 import { createFileTools, LIMITS } from "./file-tools.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
@@ -313,10 +314,6 @@ async function buildTools(run: AgentRun) {
   ];
 }
 
-/** Sessions live in this process: a chat continues until the server restarts, then starts over without history. */
-let sessions: Promise<InstanceType<(typeof import("@google/adk"))["InMemorySessionService"]>> | null = null;
-const sessionService = () => (sessions ??= loadAdk().then(({ InMemorySessionService }) => new InMemorySessionService()));
-
 function explain(message: string): string {
   const first = message.split("\n")[0].slice(0, 500).replace(/\.+$/, "");
   if (/credential|unauthenticated|permission|api key|401|403|project must be provided|location must be provided|quota/i.test(message)) {
@@ -336,6 +333,13 @@ const NO_MODEL =
  * be tested without a provider, without waiting and without a conversation of real length.
  */
 export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; retryDelaysMs?: number[]; contextTokens?: number } = {}): AgentBackend {
+  // A session that is to be continued (a chat) is kept in the database and outlives the server; a
+  // run that nobody continues (a job, a check) has its session in memory and leaves nothing behind.
+  let stored: Promise<BaseSessionService> | null = null;
+  let passing: Promise<BaseSessionService> | null = null;
+  const storedSessions = () => (stored ??= loadAdk().then(({ BaseSessionService }) => createSessionStore(BaseSessionService)));
+  const passingSessions = () => (passing ??= loadAdk().then(({ InMemorySessionService }) => new InMemorySessionService()));
+
   async function run(run: AgentRun): Promise<AgentResult> {
     const started = Date.now();
     if (run.signal.aborted) throw new AgentError("Cancelled by user");
@@ -343,11 +347,13 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
     if (!modelName) throw new AgentError(NO_MODEL);
 
     const { LlmAgent, LLMRegistry, Runner, StreamingMode, isLlmCallsLimitExceededError } = await loadAdk();
-    const service = await sessionService();
 
+    // A session to resume is looked for where sessions are kept; one that is gone starts a new one.
+    let service = await storedSessions();
     let sessionId: string | null = null;
     if (run.resume) sessionId = (await service.getSession({ appName: APP, userId: USER, sessionId: run.resume }))?.id ?? null;
     const isNew = !sessionId;
+    if (isNew && !run.persistSession) service = await passingSessions();
     sessionId ??= (await service.createSession({ appName: APP, userId: USER })).id;
     const session = sessionId;
 
@@ -442,8 +448,8 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
       }
     }
 
-    // Sessions live in memory, so one that nobody can resume is dropped at once: a run that is not
-    // persisted, and a new session whose first run failed (the caller never learns its id).
+    // A session that nobody can resume is dropped at once: a run that is not persisted, and a new
+    // session whose first run failed (the caller never learns its id).
     const failed = run.signal.aborted || !!failure || turns === 0;
     if (!run.persistSession || (isNew && failed)) {
       await service.deleteSession({ appName: APP, userId: USER, sessionId: session }).catch(() => {});
@@ -521,10 +527,9 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
     return result;
   }
 
-  /** The history of a chat that was deleted, or that moved to another backend, would otherwise stay in memory. */
+  /** The history of a chat that was deleted, or that moved to another backend, would otherwise stay in the database. */
   async function disposeSession(sessionId: string): Promise<void> {
-    if (!sessions) return; // no session was ever made in this process
-    await (await sessions).deleteSession({ appName: APP, userId: USER, sessionId });
+    deleteStoredSession(sessionId);
   }
 
   return {

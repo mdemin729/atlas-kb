@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
-import { BaseLlm, InMemorySessionService, type BaseLlmConnection, type LlmRequest, type LlmResponse } from "@google/adk";
+import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from "@google/adk";
 import { REMOVED, WRITTEN } from "../server/agents/adk-context.ts";
 import { createAdkBackend } from "../server/agents/adk.ts";
 import type { AgentEvent, AgentRun } from "../server/agents/types.ts";
+import { db } from "../server/db.ts";
 import { CANARY, makeFixture, SECRET } from "./fixture.ts";
 
 // The Google ADK backend without a model provider: the model is a script that plays back tool
@@ -139,32 +140,54 @@ test("a session is resumed with its history, and gone once it is disposed", asyn
   await backend.disposeSession?.(afterDispose.sessionId!);
 });
 
-test("a new persisted session whose first run fails is not kept", async () => {
-  const created: string[] = [];
-  const deleted: string[] = [];
-  const proto = InMemorySessionService.prototype;
-  const { createSession, deleteSession } = proto;
-  proto.createSession = async function (...args) {
-    const session = await createSession.apply(this, args);
-    created.push(session.id);
-    return session;
-  };
-  proto.deleteSession = async function (request) {
-    deleted.push(request.sessionId);
-    return deleteSession.call(this, request);
-  };
-  try {
-    model = new Scripted([() => { throw new Error("boom"); }]);
-    await assert.rejects(backend.run({ ...chat, prompt: "fails", signal: signal() }), /boom/);
-    assert.ok(created.length === 1 && deleted.includes(created[0]), "the caller never learns its id, so it is deleted");
+const storedSessions = () => (db.prepare("SELECT id FROM adk_sessions ORDER BY id").all() as { id: string }[]).map((row) => row.id);
+const storedEvents = (sessionId: string) => (db.prepare("SELECT count(*) AS n FROM adk_events WHERE session_id = ?").get(sessionId) as { n: number }).n;
 
-    model = new Scripted([[{ text: "kept" }]]);
-    const kept = await backend.run({ ...chat, prompt: "works", signal: signal() });
-    assert.ok(kept.sessionId && !deleted.includes(kept.sessionId), "a successful persisted session stays");
-    await backend.disposeSession?.(kept.sessionId);
-  } finally {
-    Object.assign(proto, { createSession, deleteSession });
-  }
+test("a new persisted session whose first run fails is not kept", async () => {
+  const before = storedSessions();
+  model = new Scripted([() => { throw new Error("boom"); }]);
+  await assert.rejects(backend.run({ ...chat, prompt: "fails", signal: signal() }), /boom/);
+  assert.deepEqual(storedSessions(), before, "the caller never learns its id, so it is deleted");
+
+  model = new Scripted([[{ text: "kept" }]]);
+  const kept = await backend.run({ ...chat, prompt: "works", signal: signal() });
+  assert.ok(kept.sessionId && storedSessions().includes(kept.sessionId), "a successful persisted session stays");
+  await backend.disposeSession?.(kept.sessionId);
+  assert.deepEqual(storedSessions(), before);
+});
+
+test("a chat outlives the server, and a run that nobody continues leaves nothing behind", async () => {
+  const before = storedSessions();
+  model = new Scripted([[{ text: "let me look", thought: true }, call("read", { path: "README.md" })], [{ text: "It is a tiny HTTP service." }]]);
+  const first = await backend.run({ ...chat, prompt: "FIRST-QUESTION", signal: signal() });
+  assert.equal(storedEvents(first.sessionId!), 4, "the question, the call, its result and the answer; no pieces of the streamed text");
+
+  // Another backend object shares nothing with the first but the database, as a server after a restart.
+  const restarted = createAdkBackend({ llm: () => model });
+  model = new Scripted([[{ text: "As I said." }]]);
+  const second = await restarted.run({ ...chat, resume: first.sessionId, prompt: "SECOND-QUESTION", signal: signal() });
+  assert.equal(second.sessionId, first.sessionId);
+  const request = model.requests[0];
+  assert.deepEqual(request.contents.map((content) => content.role), ["user", "model", "user", "model", "user"], "the whole conversation, in order");
+  const parts = request.contents.flatMap((content) => content.parts ?? []);
+  assert.deepEqual(parts.find((part) => part.functionCall)?.functionCall?.args, { path: "README.md" }, "with the call the model made");
+  assert.match(toolResults(request)[0], /read: .*1\\t# Demo service/, "what the tool answered");
+  for (const kept of ["FIRST-QUESTION", "It is a tiny HTTP service.", "SECOND-QUESTION"]) assert.ok(said(request).includes(kept), kept);
+  assert.equal(storedEvents(first.sessionId!), 6);
+
+  // A job, and anything else that is not continued, has its session in memory only.
+  model = new Scripted([[call("read", { path: "README.md" })], [{ text: "done" }]]);
+  const job = await restarted.run({ ...base, instructions: "Read.", prompt: "a job", maxTurns: 5, signal: signal() });
+  assert.equal(job.sessionId, null);
+  assert.deepEqual(storedSessions(), [...before, first.sessionId].sort(), "nothing was stored for it");
+
+  // A chat can be deleted by a server that has not run the backend yet.
+  await createAdkBackend().disposeSession?.(first.sessionId!);
+  assert.deepEqual([storedSessions(), storedEvents(first.sessionId!)], [before, 0]);
+  model = new Scripted([[{ text: "fresh" }]]);
+  const again = await backend.run({ ...chat, resume: first.sessionId, prompt: "THIRD-QUESTION", signal: signal() });
+  assert.ok(again.sessionId !== first.sessionId && !said(model.requests[0]).includes("FIRST-QUESTION"), "and then it is gone for every server");
+  await backend.disposeSession?.(again.sessionId!);
 });
 
 test("the turn limit, a cancellation and a provider error end the run with a message a user can act on", async () => {

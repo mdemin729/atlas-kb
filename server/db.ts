@@ -118,6 +118,15 @@ db.exec(`
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(chat_id, created_at);
+
+  -- Conversations of the Google ADK backend (server/agents/adk-sessions.ts): one row per event, in the order of rowid.
+  CREATE TABLE IF NOT EXISTS adk_sessions (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS adk_events (
+    session_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    PRIMARY KEY (session_id, event_id)
+  );
 `);
 
 type Row = Record<string, any>;
