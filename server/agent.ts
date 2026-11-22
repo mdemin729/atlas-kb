@@ -25,8 +25,27 @@ const activeBackend = (): AgentBackend => BACKENDS[getSettings().backend] ?? cla
 /** The backend chosen in Settings at this moment; a session id is only meaningful to the backend that made it. */
 export const activeBackendId = (): AgentBackendId => activeBackend().id;
 
+/**
+ * The backend and model chosen in Settings, read together. A caller that holds a session or a model
+ * of its own takes this once and passes `backend` on to `runAgent`, so that a change in Settings
+ * halfway cannot hand one backend's session to another.
+ */
+export function agentSelection(): { backend: AgentBackendId; model: string | null } {
+  const settings = getSettings();
+  return { backend: (BACKENDS[settings.backend] ?? claudeBackend).id, model: settings.model || null };
+}
+
 export function runAgent(run: AgentRun): Promise<AgentResult> {
-  return activeBackend().run({ ...run, model: run.model || getSettings().model || null });
+  if (run.backend) return BACKENDS[run.backend].run(run);
+  const { backend, model } = agentSelection();
+  return BACKENDS[backend].run({ ...run, backend, model: run.model || model });
+}
+
+/** Lets a backend free a session nobody will resume. Never fails: at worst the session stays where it is. */
+export function disposeSession(backend: AgentBackendId, sessionId: string): void {
+  void Promise.resolve()
+    .then(() => BACKENDS[backend]?.disposeSession?.(sessionId))
+    .catch(() => {});
 }
 
 export const listModels = (): Promise<ModelList> => activeBackend().listModels();

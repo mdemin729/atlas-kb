@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { ChatStep, ChatStreamEvent, Kb } from "../shared/types.ts";
-import { activeBackendId, runAgent } from "./agent.ts";
+import { agentSelection, disposeSession, runAgent } from "./agent.ts";
 import { KB_DIR } from "./config.ts";
 import { chats, kbs } from "./db.ts";
 import { writeCatalog } from "./kb.ts";
@@ -19,6 +19,24 @@ export function stopAnswer(chatId: string): boolean {
   const controller = activeChats.get(chatId);
   controller?.abort();
   return !!controller;
+}
+
+type ChatPatch = Parameters<typeof chats.update>[1];
+
+/** Updates a chat and frees the agent session it stops pointing to (another backend took over, or a new session began). */
+export function updateChat(chatId: string, patch: ChatPatch): void {
+  const before = chats.sessionRef(chatId);
+  chats.update(chatId, patch);
+  const after = chats.sessionRef(chatId);
+  if (before && (before.backend !== after?.backend || before.sessionId !== after?.sessionId)) disposeSession(before.backend, before.sessionId);
+}
+
+/** Deletes a chat together with its agent session; an answer still being written is stopped. */
+export function removeChat(chatId: string): void {
+  stopAnswer(chatId);
+  const session = chats.sessionRef(chatId);
+  chats.remove(chatId);
+  if (session) disposeSession(session.backend, session.sessionId);
 }
 
 export async function answer(
@@ -44,7 +62,9 @@ export async function answer(
   let streamed = "";
   let usedModel: string | null = null;
   const started = Date.now();
-  const backend = activeBackendId();
+  // Read once, together with the chat above: the session, the model and the run all belong to this
+  // backend, whatever happens to Settings while the answer is being prepared.
+  const { backend, model: defaultModel } = agentSelection();
 
   const rel = (p: unknown) => {
     if (typeof p !== "string" || !p) return "";
@@ -62,7 +82,8 @@ export async function answer(
       // A chat can pick its own model; the session is resumed with it, so it may change between questions.
       // Both belong to the backend that made them: after a switch in Settings the chat starts a new
       // session with the default model, and the new agent does not see the earlier questions.
-      model: chat.model,
+      backend,
+      model: chat.model || defaultModel,
       resume: chats.session(chatId, backend),
       persistSession: true,
       maxTurns: 60,
@@ -95,6 +116,11 @@ export async function answer(
         }
       },
     });
+    if (!chats.get(chatId)) {
+      // The chat was deleted while the answer was being written; nobody will resume its session.
+      if (result.sessionId) disposeSession(backend, result.sessionId);
+      return;
+    }
     const message = chats.addMessage(chatId, {
       role: "assistant",
       content: (streamed.trim() || result.text).trim(),
@@ -103,9 +129,10 @@ export async function answer(
       durationMs: Date.now() - started,
       model: usedModel,
     });
-    chats.update(chatId, { sessionId: result.sessionId, backend });
+    updateChat(chatId, { sessionId: result.sessionId, backend });
     send({ type: "done", message, chat: chats.get(chatId)! });
   } catch (e) {
+    if (!chats.get(chatId)) return; // deleted in the meantime, which also stopped the answer
     const text = e instanceof Error ? e.message : String(e);
     // Keep whatever was already written: a partial answer is more useful than none.
     const message = chats.addMessage(chatId, {

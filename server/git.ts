@@ -12,7 +12,10 @@ function git(args: string[], opts: { cwd?: string; env?: Record<string, string>;
   return new Promise<string>((resolve, reject) => {
     execFile(
       "git",
-      ["-c", "core.longpaths=true", ...args],
+      // A repository is untrusted input and may contain symbolic links that point outside it.
+      // With core.symlinks=false git checks a link out as a small text file holding its target,
+      // on every platform, so nothing in a clone leads anywhere else.
+      ["-c", "core.longpaths=true", "-c", "core.symlinks=false", ...args],
       {
         cwd: opts.cwd,
         timeout: opts.timeoutMs ?? 15 * 60_000,

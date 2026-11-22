@@ -48,17 +48,23 @@ a server change.
 - **Repository content is untrusted input.** Every backend must give the agent no shell and no network
   tools, let `server/agents/guard.ts` decide every path it reads or writes, and load nothing from an
   analysed repository as configuration or instructions. Loosening any of these lets a file in a
-  repository steer the agent. How each backend does it:
+  repository steer the agent. Decide a tool call with `pathGuard`, not with `mayRead` / `mayWrite`
+  alone: the guard also checks where a path really is, and a link inside a repository can point out of
+  it. `git.ts` clones with `core.symlinks=false` for the same reason; keep both. How each backend does it:
   - `claude.ts`: the explicit tool list, the path check in `canUseTool`, and never loading `project` or
     `local` setting sources.
   - `opencode.ts`: sessions start in an empty directory outside any git repository (OpenCode loads
     config, plugins and `AGENTS.md` from its working directory and treats the enclosing repository as
     readable), the Atlas agents deny `*` before allowing `read`, `glob` and `grep`, and `edit` and
     `external_directory` stay on `ask` so that the guard answers. Rule order matters there: the last
-    matching rule wins, and the agent's own rules must stay the last ones.
+    matching rule wins, and OpenCode appends rules of its own to every agent (it allows its directory
+    of truncated tool output), so the rules that must be last are also set on every session
+    (`SESSION_RULES`), which OpenCode evaluates after the agent's. `read` is also the permission of
+    its MCP resource tools; the `mcp:*` deny keeps them shut.
   - `adk.ts`: ADK has no tools of its own, so the agent has only the five in `file-tools.ts`. Never give
-    it an ADK built-in (code execution, web page loading, MCP, `LocalEnvironment`), and keep both checks
-    in every file tool: the path as written and its real location.
+    it an ADK built-in (code execution, web page loading, MCP, `LocalEnvironment`). A pattern the model
+    supplies is matched only through `matching` in `file-tools.ts`, which has a deadline; a bare
+    `RegExp.test` there lets one tool call stall the whole server.
   A new backend needs the same three properties, proven by a test that tries to read outside the roots,
   write outside the staging folder and plant instructions in the repository.
 - **Backends report tools under common names.** `Read`, `Glob`, `Grep`, `Write`, `Edit`, with an absolute

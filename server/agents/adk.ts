@@ -221,6 +221,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
 
     let sessionId: string | null = null;
     if (run.resume) sessionId = (await service.getSession({ appName: APP, userId: USER, sessionId: run.resume }))?.id ?? null;
+    const isNew = !sessionId;
     sessionId ??= (await service.createSession({ appName: APP, userId: USER })).id;
     const session = sessionId;
 
@@ -295,8 +296,13 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
       if (!run.signal.aborted) {
         failure ??= isLlmCallsLimitExceededError(e) ? OUT_OF_TURNS : ((e as Error).message ?? String(e));
       }
-    } finally {
-      if (!run.persistSession) await service.deleteSession({ appName: APP, userId: USER, sessionId: session }).catch(() => {});
+    }
+
+    // Sessions live in memory, so one that nobody can resume is dropped at once: a run that is not
+    // persisted, and a new session whose first run failed (the caller never learns its id).
+    const failed = run.signal.aborted || !!failure || turns === 0;
+    if (!run.persistSession || (isNew && failed)) {
+      await service.deleteSession({ appName: APP, userId: USER, sessionId: session }).catch(() => {});
     }
 
     if (run.signal.aborted) throw new AgentError("Cancelled by user");
@@ -360,7 +366,13 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm } =
     return result;
   }
 
-  return { id: "adk", label: "Google ADK", run, listModels, check, describeProvider: async () => describeProvider(), version };
+  /** The history of a chat that was deleted, or that moved to another backend, would otherwise stay in memory. */
+  async function disposeSession(sessionId: string): Promise<void> {
+    if (!sessions) return; // no session was ever made in this process
+    await (await sessions).deleteSession({ appName: APP, userId: USER, sessionId });
+  }
+
+  return { id: "adk", label: "Google ADK", run, disposeSession, listModels, check, describeProvider: async () => describeProvider(), version };
 }
 
 const HINT =

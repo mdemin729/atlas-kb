@@ -10,7 +10,7 @@ import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
 import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels } from "./agent.ts";
-import { answer, isChatBusy, stopAnswer } from "./chat.ts";
+import { answer, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
 import { chats, connections, getSettings, jobs, kbs, saveSettings } from "./db.ts";
@@ -409,12 +409,14 @@ app.patch("/api/chats/:id", async (c) => {
     })
     .parse(await c.req.json());
   if (!chats.get(c.req.param("id"))) throw new HttpError(404, "Chat not found");
-  chats.update(c.req.param("id"), patch.model === undefined ? patch : { ...patch, backend: activeBackendId() });
+  // While an answer is being written its session is in use; the answer settles the session when it ends.
+  const update = isChatBusy(c.req.param("id")) ? chats.update : updateChat;
+  update(c.req.param("id"), patch.model === undefined ? patch : { ...patch, backend: activeBackendId() });
   return c.json(chats.get(c.req.param("id")));
 });
 
 app.delete("/api/chats/:id", (c) => {
-  chats.remove(c.req.param("id"));
+  removeChat(c.req.param("id"));
   return c.json({ ok: true });
 });
 

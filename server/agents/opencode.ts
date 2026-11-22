@@ -4,10 +4,17 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createOpencodeClient, type Config, type Event, type OpencodeClient, type PermissionConfig } from "@opencode-ai/sdk/v2/client";
+import {
+  createOpencodeClient,
+  type Config,
+  type Event,
+  type OpencodeClient,
+  type PermissionConfig,
+  type PermissionRuleset,
+} from "@opencode-ai/sdk/v2/client";
 import type { AgentCheck, ModelList, ModelOption } from "../../shared/types.ts";
 import { DATA_DIR, OPENCODE_PATH, OPENCODE_WORKDIR } from "../config.ts";
-import { denial, mayRead, mayWrite, pathPolicy, resolveToolPath, type PathPolicy } from "./guard.ts";
+import { denial, pathGuard, resolveToolPath, type PathGuard } from "./guard.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun, type ToolName } from "./types.ts";
 
 // OpenCode (opencode.ai), driven through `opencode serve` and its HTTP API. OpenCode is not bundled:
@@ -22,18 +29,30 @@ import { AgentError, type AgentBackend, type AgentResult, type AgentRun, type To
 //     offered to the model at all, which is what removes the shell, the network and MCP tools.
 //  3. Everything outside the working directory is an "external directory", and every edit is an
 //     "edit": both are set to ask, and Atlas answers each question with the path rule in guard.ts.
-//  4. The server listens on loopback with a random password, so only this process can drive it.
+//  4. Every session carries the rules of point 3 once more as its own. OpenCode evaluates session
+//     rules after agent rules, and it appends rules of its own to every agent — an allowance for the
+//     directory where it keeps truncated tool output of all sessions — so only the session's rules
+//     are certain to be the last ones.
+//  5. The server listens on loopback with a random password, so only this process can drive it.
 
 /** Tool rules of an agent that may write. The order matters: the last matching rule wins. */
 const RULES: PermissionConfig = {
   "*": "deny",
-  read: "allow",
+  // "read" is also the permission of OpenCode's MCP resource tools, which appear when the user's
+  // OpenCode has a server with resources. Their patterns are "mcp:<server>:…"; a file never is.
+  read: { "*": "allow", "mcp:*": "deny" },
   glob: "allow",
   grep: "allow",
   edit: "ask",
   external_directory: "ask",
 };
 const READ_ONLY_RULES: PermissionConfig = { ...RULES, edit: "deny" };
+
+/** Point 4 above. These do not loosen anything: an agent's own deny of "edit" still applies. */
+const SESSION_RULES: PermissionRuleset = [
+  { permission: "external_directory", pattern: "*", action: "ask" },
+  { permission: "read", pattern: "mcp:*", action: "deny" },
+];
 
 const PLAIN_PROMPT = "You are an assistant that works with files through the tools you are given. Follow the instructions of this session exactly.";
 
@@ -52,6 +71,10 @@ function serverConfig(): Config {
     autoupdate: false,
     snapshot: false,
     share: "disabled",
+    // A refused question also fails every other question the session has open (calls the model made
+    // in the same step), and by default OpenCode then ends the turn without a word. With this the
+    // model is told about the refusals and goes on, as it does with the other backends.
+    experimental: { continue_loop_on_deny: true },
     // The same rules once more for every other agent, so that nothing built in has more than these.
     permission: RULES,
     agent: {
@@ -147,6 +170,7 @@ async function startServer(): Promise<Server> {
   );
 
   let output = "";
+  let listening = false;
   const url = await new Promise<string>((resolve, reject) => {
     const fail = (reason: string) => {
       clearTimeout(timer);
@@ -154,10 +178,14 @@ async function startServer(): Promise<Server> {
       reject(new AgentError(`Could not start OpenCode (${reason}). Check that it is installed and on PATH, or set ATLAS_OPENCODE_PATH.`));
     };
     const timer = setTimeout(() => fail("no answer in 30 seconds"), 30_000);
+    // The pipes are read for as long as the server lives, so that it never blocks on a full one,
+    // but only the start-up output is kept, and only its tail.
     const onData = (chunk: Buffer) => {
-      output += chunk.toString();
+      if (listening) return;
+      output = (output + chunk.toString()).slice(-16_000);
       const match = /opencode server listening on\s+(https?:\/\/\S+)/.exec(output);
       if (match) {
+        listening = true;
         clearTimeout(timer);
         resolve(match[1]);
       }
@@ -284,16 +312,22 @@ function editTargets(metadata: Record<string, unknown>): string[] {
   );
 }
 
-/** Answers one permission question from OpenCode with the path rule every backend shares. */
-function permitted(policy: PathPolicy, ask: AskProps, workdir: string): boolean {
+/**
+ * Answers one permission question from OpenCode with the path rule every backend shares. OpenCode
+ * asks about the path as the model wrote it and then follows links when it reads, so the guard's
+ * check of the real location is what stops a link inside a repository that points out of it.
+ */
+async function permitted(guard: PathGuard, ask: AskProps, workdir: string): Promise<boolean> {
   if (ask.permission === "external_directory") {
     const target =
       strings(ask.metadata.filepath)[0] ?? strings(ask.metadata.parentDir)[0] ?? ask.patterns[0]?.replace(/[\\/]\*+$/, "");
-    return !!target && mayRead(policy, path.resolve(workdir, target));
+    return !!target && (await guard.mayRead(path.resolve(workdir, target)));
   }
   if (ask.permission === "edit") {
     const targets = editTargets(ask.metadata);
-    return targets.length > 0 && targets.every((target) => mayWrite(policy, path.resolve(workdir, target)));
+    if (targets.length === 0) return false;
+    for (const target of targets) if (!(await guard.mayWrite(path.resolve(workdir, target)))) return false;
+    return true;
   }
   return false;
 }
@@ -339,7 +373,13 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
   if (run.signal.aborted) throw new AgentError("Cancelled by user");
   return withServer(async (srv) => {
     const { client, workdir } = srv;
-    const policy = pathPolicy(run);
+    const guard = pathGuard(run);
+    const policy = guard.policy;
+    // Starting the server can take a while, and a cancellation in that time has no listener yet.
+    const stopIfCancelled = () => {
+      if (run.signal.aborted) throw new AgentError("Cancelled by user");
+    };
+    stopIfCancelled();
 
     let model: { providerID: string; modelID: string } | undefined;
     if (run.model) {
@@ -350,16 +390,19 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
 
     let sessionID: string | null = null;
     if (run.resume) {
-      const existing = await client.session.get({ sessionID: run.resume });
+      // The rules are set again on a session that is resumed: it may have been made before they existed.
+      const existing = await client.session.update({ sessionID: run.resume, permission: SESSION_RULES });
       // A session that is gone (OpenCode's storage was cleared, another machine) starts over without history.
       if (!existing.error && existing.data) sessionID = existing.data.id;
     }
+    const isNew = !sessionID;
     if (!sessionID) {
-      const created = await client.session.create({ title: "Atlas" });
+      const created = await client.session.create({ title: "Atlas", permission: SESSION_RULES });
       if (created.error || !created.data) throw new AgentError(explain(`OpenCode could not create a session: ${errorText(created.error)}`));
       sessionID = created.data.id;
     }
     const session = sessionID;
+    let succeeded = false;
 
     const stream = new AbortController();
     let cancelled = false;
@@ -380,6 +423,8 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
     }, 15_000);
 
     try {
+      // A signal that was aborted before the listener existed never calls it.
+      stopIfCancelled();
       const events = await client.event.subscribe(undefined, { signal: stream.signal });
 
       // The stream delivers only what happens after it is open, so the prompt waits for its first event.
@@ -401,7 +446,7 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
           lastEvent = Date.now();
 
           if (event.type === "permission.asked") {
-            const ok = !cancelled && permitted(policy, event.properties, workdir);
+            const ok = !cancelled && (await permitted(guard, event.properties, workdir).catch(() => false));
             await client.permission
               .reply({ requestID: event.properties.id, reply: ok ? "once" : "reject", ...(ok ? {} : { message: denial(policy) }) })
               .catch(() => {});
@@ -469,6 +514,7 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
       await Promise.race([ready, pump.catch(() => {})]);
       clearTimeout(readyTimer);
 
+      stopIfCancelled();
       const sent = await client.session.promptAsync({
         sessionID: session,
         agent: agentName(run),
@@ -498,13 +544,15 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
       }
       if (failure) throw new AgentError(explain(failure));
       if (turn.length === 0) throw new AgentError("The agent returned no result.");
+      succeeded = true;
       return { sessionId: run.persistSession ? session : null, text, costUsd, numTurns: steps, durationMs: Date.now() - started };
     } finally {
       clearInterval(watchdog);
       run.signal.removeEventListener("abort", onAbort);
       stream.abort();
       // OpenCode keeps every session; one that will not be resumed is removed so they do not pile up.
-      if (!run.persistSession) void client.session.delete({ sessionID: session }).catch(() => {});
+      // That includes a new session whose first run failed: the caller never learns its id.
+      if (!run.persistSession || (isNew && !succeeded)) void client.session.delete({ sessionID: session }).catch(() => {});
     }
   });
 }
@@ -559,10 +607,17 @@ const version = () =>
     }
   });
 
+/** OpenCode stores sessions on disk for good; a chat that is deleted takes its session along. */
+const disposeSession = (sessionId: string) =>
+  withServer(async ({ client }) => {
+    await client.session.delete({ sessionID: sessionId });
+  });
+
 export const opencodeBackend: AgentBackend = {
   id: "opencode",
   label: "OpenCode",
   run: runOpencode,
+  disposeSession,
   listModels,
   check: checkOpencode,
   describeProvider,

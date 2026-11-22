@@ -482,6 +482,11 @@ export const chats = {
     const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;
     return r && chatBackend(r) === backend ? (r.agent_session_id ?? null) : null;
   },
+  /** The agent session a chat holds and the backend that owns it, whichever backend is active now. */
+  sessionRef(id: string): { backend: AgentBackendId; sessionId: string } | null {
+    const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;
+    return r?.agent_session_id ? { backend: chatBackend(r), sessionId: r.agent_session_id } : null;
+  },
   create(scope: string[], model: string | null, backend: AgentBackendId): Chat {
     const id = newId();
     const ts = now();

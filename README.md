@@ -244,8 +244,10 @@ sections (stakeholders, deployment, quality goals) cannot be derived from a sing
 Repository content is treated as untrusted input. Whatever the backend, the agent gets only tools to read,
 find and search files and to write and edit them — no shell, no network tools, no subagents — and one rule
 (`server/agents/guard.ts`) decides every path: reads only inside the clone, writes only for `.md` files
-inside the job's staging folder. Nothing an analysed repository ships is loaded as configuration or as
-instructions. How that is enforced depends on the harness:
+inside the job's staging folder. The rule looks at a path twice, as it is written and where it really is
+once links are followed, and repositories are cloned with `core.symlinks=false`, so a symbolic link in a
+repository arrives as a small text file and cannot lead outside the clone. Nothing an analysed repository
+ships is loaded as configuration or as instructions. How that is enforced depends on the harness:
 
 - **Claude Code**: an explicit tool list, a permission callback that sees every call, and no project or
   local settings, so a `CLAUDE.md`, hook or MCP server inside a repository has no effect.
@@ -254,12 +256,15 @@ instructions. How that is enforced depends on the harness:
   empty directory outside any repository, where there is nothing to load, and reaches the clone as an
   external directory. The agents Atlas defines deny every tool and then allow reading and searching;
   denied tools are not offered to the model. Access outside the working directory and every edit are set
-  to ask, and Atlas answers each question with the path rule. The server listens on loopback with a
-  random password.
+  to ask, and Atlas answers each question with the path rule. Every session carries those rules once
+  more as its own, because OpenCode adds rules of its own after an agent's (an allowance for the
+  directory where it keeps truncated tool output of all sessions), and resources of MCP servers the
+  user has configured are denied. The server listens on loopback with a random password.
 - **Google ADK**: the framework brings no tools and reads no configuration files, so the agent has
   exactly the five file tools Atlas implements. Each one checks its path with the same rule before it
-  touches the disk, a second time against the real location so that a symbolic link inside a repository
-  cannot lead outside, and a read-only run is not offered the two tools that write.
+  touches the disk, and a read-only run is not offered the two tools that write. Search patterns come
+  from the model, so they are matched under a deadline: one that backtracks without end is stopped
+  instead of stalling the server.
 
 Rendered Markdown is sanitised, and images may only be inline data, so a page cannot call out to a
 third-party host.

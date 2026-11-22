@@ -28,7 +28,13 @@ export interface AgentRun {
   instructions: string;
   /** Use only `instructions` as the system prompt (for the Q&A agent, which is not a coding task). */
   plainSystemPrompt?: boolean;
-  /** Model for this run, in the active backend's notation; when omitted, the model from Settings is used. */
+  /**
+   * The backend to run on; the one chosen in Settings when omitted. A caller that passes a session
+   * or a model reads the backend once and passes it here, so that all three belong together even
+   * if Settings change in between.
+   */
+  backend?: AgentBackendId;
+  /** Model for this run, in the backend's notation; when omitted, the model from Settings is used. */
   model?: string | null;
   /** Session id returned by an earlier run of the same backend. */
   resume?: string | null;
@@ -57,6 +63,11 @@ export interface AgentBackend {
   label: string;
   /** Runs one prompt to completion. `run.model` is already resolved: a model, or null for the harness default. */
   run(run: AgentRun): Promise<AgentResult>;
+  /**
+   * Forgets a session that was returned by a persisted run and will not be resumed (its chat was
+   * deleted, or moved to another backend). Optional: a backend with nothing to free leaves it out.
+   */
+  disposeSession?(sessionId: string): Promise<void>;
   /** The models the harness offers on this machine. Must not cost model usage. */
   listModels(): Promise<ModelList>;
   /** A one-turn round trip that proves the harness can start and reach its model provider. */

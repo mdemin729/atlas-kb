@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentCheck, ModelList } from "../../shared/types.ts";
 import { CLAUDE_PATH } from "../config.ts";
-import { denial, mayRead, mayWrite, pathPolicy, resolveToolPath } from "./guard.ts";
+import { denial, pathGuard, resolveToolPath } from "./guard.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
 // Claude Code, driven through the Claude Agent SDK. The SDK ships its own Claude Code binary,
@@ -42,7 +42,7 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
   if (run.signal.aborted) abortController.abort();
   run.signal.addEventListener("abort", onAbort, { once: true });
 
-  const policy = pathPolicy(run);
+  const guard = pathGuard(run);
 
   const options: Options = {
     cwd: run.cwd,
@@ -51,12 +51,13 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
     // untrusted input, so the agent gets nothing it could be talked into misusing.
     tools: run.writeDir ? [...READ_TOOLS, ...WRITE_TOOLS] : READ_TOOLS,
     permissionMode: "default",
-    // Every call that is not implicitly allowed lands here; the answer depends on the path only.
+    // Every call that is not implicitly allowed lands here; the answer depends on the path only:
+    // as it is written, and where it really is once links are followed.
     canUseTool: async (toolName, input) => {
       const target = resolveToolPath(rawPath(input), run.cwd);
-      if (READ_TOOLS.includes(toolName) && mayRead(policy, target)) return { behavior: "allow", updatedInput: input };
-      if (WRITE_TOOLS.includes(toolName) && mayWrite(policy, target)) return { behavior: "allow", updatedInput: input };
-      return { behavior: "deny", message: denial(policy) };
+      if (READ_TOOLS.includes(toolName) && (await guard.mayRead(target))) return { behavior: "allow", updatedInput: input };
+      if (WRITE_TOOLS.includes(toolName) && (await guard.mayWrite(target))) return { behavior: "allow", updatedInput: input };
+      return { behavior: "deny", message: denial(guard.policy) };
     },
     // Only the user's own Claude Code settings are loaded: that is where the provider
     // configuration (Vertex AI project and region, model pins) usually lives. Project and
