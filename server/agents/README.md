@@ -38,9 +38,10 @@ This page is the checklist for adding another backend and the table of how the e
    - Result: the final text, `costUsd` (`null` when the harness reports no price, never a guess),
      `tokens`, `numTurns`, and `sessionId` only when `persistSession` is set.
    - `model` is already resolved: a model in this backend's notation, or nothing for the harness
-     default. `effort` is one of the levels this backend listed, but possibly for another model:
-     apply it only when the model in use takes it (`applicableEffort`), and never let a level that
-     does not fit fail the run. `resume` is a session id this backend returned earlier; one that no longer exists starts a
+     default. `effort` is a level this backend listed, or several in order of preference, but
+     possibly for another model: apply the first one the model in use takes (`applicableEffort`),
+     never let a level that does not fit fail the run, and report in `init` the level the harness
+     says it runs at when it says so. `resume` is a session id this backend returned earlier; one that no longer exists starts a
      new session instead of failing.
    - `cwd` is the directory the instructions call the current working directory. If the harness cannot
      start there, say so in the system prompt, as `opencode.ts` does.

@@ -63,7 +63,10 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   analysed repository as configuration or instructions. Loosening any of these lets a file in a
   repository steer the agent. Decide a tool call with `pathGuard`, not with `mayRead` / `mayWrite`
   alone: the guard also checks where a path really is, and a link inside a repository can point out of
-  it. `git.ts` clones with `core.symlinks=false` for the same reason; keep both. How each backend does it:
+  it. `git.ts` clones with `core.symlinks=false` for the same reason; keep both. Where a link without a
+  target leads is worked out a component at a time (`linkTarget`): never join a link's text to its
+  folder and tidy the result, because `..` after a link goes up from the link's target. How each
+  backend does it:
   - `claude.ts`: the explicit tool list, the path check in `canUseTool`, and never loading `project` or
     `local` setting sources.
   - `opencode.ts`: sessions start in an empty directory outside any git repository (OpenCode loads
@@ -92,11 +95,16 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   and one effort per backend, and a chat stores the backend its model, effort and session came from
   (`chats.backend`). Never pass any of them to another backend. Settings can change while work is under
   way, so a job and an answer read the backend, model and effort once (`agentSelection`) and pass them
-  to every `runAgent` call they make.
+  to every `runAgent` call they make. While a chat is being answered, the backend it belongs to is the
+  one that answers (`answeringBackend` in `chat.ts`), not the one in its row: the row is settled when
+  the answer ends.
 - **An effort level is a word of the backend, valid for one model.** Each backend lists the levels of
   each model (`ModelOption.efforts`) and applies `run.effort` only when the model in use takes it
   (`applicableEffort` in `server/agents/effort.ts`); otherwise the model runs at its own default, and
-  the `init` event says which level a run really has. Do not treat the levels as a closed set: OpenCode
+  the `init` event says which level a run really has. `run.effort` may be several levels in order of
+  preference: a chat passes its own and then the one from Settings, because only the backend knows
+  which of them fits the model, and the pickers in the UI show the same order. Do not treat the
+  levels as a closed set: OpenCode
   passes on whatever its providers name. Claude Code and OpenCode report the levels themselves. Gemini
   does not, so `thinkingLevels` in `adk.ts` follows Google's table by generation and family; it is
   the one place that has to be kept up with new models.

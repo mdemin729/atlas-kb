@@ -110,9 +110,10 @@ the backend's own words, and no level means the model decides:
 | Google ADK | the thinking level of Gemini | `low`, `medium`, `high`; also `minimal` for Flash models from 3 to 3.6 and `xhigh` for the largest Gemini 4 models; Gemini 2.5 gets the three levels as token budgets |
 
 A level belongs to its backend like the model does, and a level the model in use does not take is not
-applied: the model then runs at its own default. A higher level is slower and uses more tokens. The
-level an answer was written at is shown under it next to the model, and a job names it in its log. A
-model id typed in by hand has no levels to choose from.
+applied: a chat's own level then gives way to the one from Settings, and when that does not fit either,
+the model runs at its own default. A higher level is slower and uses more tokens. The level an answer
+was written at is shown under it next to the model, and a job names it in its log. A model id typed in
+by hand has no levels to choose from.
 
 | Variable | Meaning |
 | --- | --- |

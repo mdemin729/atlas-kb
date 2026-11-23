@@ -60,6 +60,28 @@ export function resolveToolPath(raw: unknown, cwd: string): string {
 const MAX_LINKS = 40;
 
 /**
+ * Where the text of a link leads from the folder the link is in. `locate` gives the real location
+ * of a path.
+ *
+ * A system that follows links reads the text one component at a time and follows a link before it
+ * applies the next component, so `jump/../file` means the folder above the target of `jump`,
+ * which need not be the folder `jump` is in. Joining the text to the folder and tidying the result
+ * gets that wrong. Windows tidies first, so there the other reading is the right one. A text
+ * that the two readings take to different places has no location that holds everywhere: this
+ * throws, and the guard refuses the call.
+ */
+export async function linkTarget(folder: string, text: string, locate: (target: string) => Promise<string>): Promise<string> {
+  const root = path.isAbsolute(text) ? path.parse(text).root : "";
+  let stepwise = root || folder;
+  for (const part of text.slice(root.length).split(path.sep === "\\" ? /[\\/]+/ : "/")) {
+    if (!part || part === ".") continue;
+    stepwise = part === ".." ? path.dirname(stepwise) : await locate(path.join(stepwise, part));
+  }
+  if (stepwise !== (await locate(path.resolve(folder, text)))) throw new Error(`The link text "${text}" can be read in two ways.`);
+  return stepwise;
+}
+
+/**
  * The real location of a path that may not exist yet: its deepest existing ancestor resolved, plus
  * the rest. A link whose target does not exist is followed by hand, because a write through it
  * would create the target. A path that cannot be resolved for any other reason (a loop of links, a
@@ -81,8 +103,10 @@ export async function realLocation(target: string, links = 0): Promise<string> {
       }
       if (entry?.isSymbolicLink()) {
         if (links >= MAX_LINKS) throw unresolved;
-        const pointsTo = path.resolve(path.dirname(current), await fs.readlink(current));
-        return realLocation(path.join(pointsTo, ...rest.reverse()), links + 1);
+        // The folder of a link that exists can be resolved; what is below a link without a target cannot exist.
+        const folder = await fs.realpath(path.dirname(current));
+        const pointsTo = await linkTarget(folder, await fs.readlink(current), (step) => realLocation(step, links + 1));
+        return path.join(pointsTo, ...rest.reverse());
       }
       if (entry) throw unresolved; // it exists, and still cannot be resolved
       const parent = path.dirname(current);

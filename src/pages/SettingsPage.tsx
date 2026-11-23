@@ -195,6 +195,7 @@ export function SettingsPage() {
     save.mutate(!storedEffort || next.includes(storedEffort) ? { model } : { model, effort: "" });
   };
   const saveCustom = () => {
+    if (save.isPending) return;
     const next = customDraft.trim();
     if (next) {
       if (next !== stored) saveModel(next);
@@ -341,9 +342,12 @@ export function SettingsPage() {
             >
               {/* min-w-0 twice: a select is as wide as its longest option unless it is told it may shrink. */}
               <div className="flex min-w-0 gap-2">
+              {/* Not while a save is under way: after a change of backend the list is still the old backend's. */}
               <Select
                 className="min-w-0 flex-1"
+                aria-label="Model"
                 value={selected}
+                disabled={!settings || save.isPending}
                 onChange={(e) => {
                   if (e.target.value === CUSTOM_MODEL) {
                     setCustomDraft(known ? "" : stored);
@@ -404,6 +408,7 @@ export function SettingsPage() {
                   autoFocus={customOpen}
                   placeholder="Model id or alias"
                   aria-label="Custom model id"
+                  readOnly={save.isPending}
                   value={customDraft}
                   onChange={(e) => setCustomDraft(e.target.value)}
                   onBlur={saveCustom}

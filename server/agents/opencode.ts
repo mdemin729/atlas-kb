@@ -13,7 +13,7 @@ import {
 } from "@opencode-ai/sdk/v2/client";
 import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { DATA_DIR, OPENCODE_PATH, OPENCODE_WORKDIR } from "../config.ts";
-import { applicableEffort, sortEfforts } from "./effort.ts";
+import { applicableEffort, sortEfforts, type EffortChoice } from "./effort.ts";
 import { denial, pathGuard, type PathGuard } from "./guard.ts";
 import { createTurnReducer, errorText, type PermissionQuestion } from "./opencode-events.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
@@ -536,7 +536,7 @@ const HINT =
   "`GOOGLE_CLOUD_PROJECT` (and `GOOGLE_CLOUD_LOCATION`) and sign in with `gcloud auth application-default login`. " +
   "Run `opencode models` to see what OpenCode can use; if the list is empty, no provider is connected.";
 
-async function checkOpencode(model: string | null, effort?: string | null): Promise<AgentCheck> {
+async function checkOpencode(model: string | null, effort?: EffortChoice): Promise<AgentCheck> {
   const check: AgentCheck = { ok: false, backend: "opencode", model: null, provider: "OpenCode", version: null, reply: null, error: null, hint: null };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);

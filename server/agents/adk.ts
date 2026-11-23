@@ -5,7 +5,7 @@ import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../share
 import { ADK_CONTEXT_TOKENS, ADK_MODEL, KB_DIR } from "../config.ts";
 import { contextBudget, WRITTEN } from "./adk-context.ts";
 import { createSessionStore, deleteStoredSession } from "./adk-sessions.ts";
-import { applicableEffort } from "./effort.ts";
+import { applicableEffort, type EffortChoice } from "./effort.ts";
 import { createFileTools, LIMITS } from "./file-tools.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
@@ -55,22 +55,32 @@ function describeProvider(): string {
  *
  * - before 2.5 a model does not think;
  * - 2.5 takes a token budget instead of a level, and three levels are offered as budgets;
- * - 3 to 3.6 take low, medium and high, and the Flash models also minimal;
+ * - 3 to 3.6 take low, medium and high, and the Flash models also minimal; the first Pro of
+ *   generation 3 has no medium;
  * - 3.7 and later take low, medium and high, and the two largest Gemini 4 models also xhigh.
  *
  * A model the table does not cover gets the levels of its generation, and the provider refuses a
  * level it does not take with a message that says so. Extend this when Google extends its table.
  */
 export function thinkingLevels(model: string): string[] {
-  const match = /^gemini-(\d+(?:\.\d+)?)-(.+)$/.exec(model.toLowerCase());
-  if (!match) return [];
-  const generation = Number(match[1]);
-  const family = match[2];
+  const { generation, family } = geminiName(model);
   if (generation < 2.5) return [];
+  if (generation === 3 && /^pro\b/.test(family)) return ["low", "high"];
   const levels = ["low", "medium", "high"];
   if (generation >= 3 && generation < 3.7 && family.includes("flash")) levels.unshift("minimal");
   if (generation >= 4 && /^(hydrogen|neon)\b/.test(family)) levels.push("xhigh");
   return levels;
+}
+
+/**
+ * The generation and family in a Gemini model name: 3.8 and "flash" in "gemini-3.8-flash". On
+ * Vertex AI a model may also be named by its resource
+ * ("projects/…/locations/…/publishers/google/models/gemini-3.8-flash"), of which the last part is
+ * the name. A name that is not of this form (a tuned endpoint, another family) has generation 0.
+ */
+function geminiName(model: string): { generation: number; family: string } {
+  const match = /^gemini-(\d+(?:\.\d+)?)-(.+)$/.exec(model.toLowerCase().split("/").pop() ?? "");
+  return match ? { generation: Number(match[1]), family: match[2] } : { generation: 0, family: "" };
 }
 
 /** Token budgets that every Gemini 2.5 model accepts (their ranges differ at both ends). */
@@ -80,8 +90,7 @@ type ThinkingConfig = NonNullable<NonNullable<LlmAgentConfig["generateContentCon
 
 /** What the provider is sent for a level: the level itself, or its budget for a model that takes budgets. */
 export function thinkingConfig(model: string, effort: string): ThinkingConfig {
-  const generation = Number(/^gemini-(\d+(?:\.\d+)?)/.exec(model.toLowerCase())?.[1] ?? 0);
-  if (generation < 3) return { thinkingBudget: THINKING_BUDGETS[effort] };
+  if (geminiName(model).generation < 3) return { thinkingBudget: THINKING_BUDGETS[effort] };
   // The client's own type lists the levels it knew when it was released; the provider takes the name.
   return { thinkingLevel: effort.toUpperCase() as ThinkingConfig["thinkingLevel"] };
 }
@@ -545,7 +554,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
     }
   };
 
-  async function check(model: string | null, effort?: string | null): Promise<AgentCheck> {
+  async function check(model: string | null, effort?: EffortChoice): Promise<AgentCheck> {
     const result: AgentCheck = {
       ok: false,
       backend: "adk",

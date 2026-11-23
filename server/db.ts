@@ -525,11 +525,6 @@ export const chats = {
     const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;
     return r && chatBackend(r) === backend ? (r.agent_session_id ?? null) : null;
   },
-  /** The backend a chat's model and session belong to; null for a chat that does not exist. */
-  backendOf(id: string): AgentBackendId | null {
-    const r = db.prepare("SELECT backend FROM chats WHERE id = ?").get(id) as Row | undefined;
-    return r ? chatBackend(r) : null;
-  },
   /** The agent session a chat holds and the backend that owns it, whichever backend is active now. */
   sessionRef(id: string): { backend: AgentBackendId; sessionId: string } | null {
     const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;

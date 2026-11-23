@@ -14,10 +14,16 @@ export function sortEfforts(levels: Iterable<string>): string[] {
   return [...new Set(levels)].sort((a, b) => rank(a) - rank(b));
 }
 
+/** What a run asks for: one level, or several in order of preference (a chat's own, then the one from Settings). */
+export type EffortChoice = string | readonly string[] | null | undefined;
+
 /**
- * The level a run applies: the one asked for when the model takes it, and none otherwise. Settings
- * hold one default for every model, and a chat may keep a level from the model it had before, so a
- * level that does not fit is an ordinary case: the model then runs at its own default.
+ * The level a run applies: the first one asked for that the model takes, and none when there is no
+ * such level. Settings hold one default for every model, and a chat may keep a level from the model
+ * it had before, so a level that does not fit is an ordinary case: the next one is tried, and
+ * without one the model runs at its own default.
  */
-export const applicableEffort = (effort: string | null | undefined, levels: readonly string[]): string | null =>
-  effort && levels.includes(effort) ? effort : null;
+export function applicableEffort(effort: EffortChoice, levels: readonly string[]): string | null {
+  const wanted = typeof effort === "string" ? [effort] : (effort ?? []);
+  return wanted.find((level) => !!level && levels.includes(level)) ?? null;
+}

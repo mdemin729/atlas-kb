@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { query, type EffortLevel, type ModelUsage, type Options } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentCheck, ModelList, TokenUsage } from "../../shared/types.ts";
 import { CLAUDE_PATH } from "../config.ts";
-import { applicableEffort, sortEfforts } from "./effort.ts";
+import { applicableEffort, sortEfforts, type EffortChoice } from "./effort.ts";
 import { denial, pathGuard, resolveToolPath, type PathGuard } from "./guard.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
@@ -102,7 +102,9 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
     for await (const message of query({ prompt: run.prompt, options })) {
       if (message.type === "system" && message.subtype === "init") {
         sessionId = message.session_id;
-        run.onEvent({ type: "init", sessionId, model: message.model, effort });
+        // Claude Code may lower a level (a model that is not listed, a limit of the organisation). When
+        // it says which level the session has, that is the one to report; not every host is told.
+        run.onEvent({ type: "init", sessionId, model: message.model, effort: effort && message.effort !== undefined ? message.effort : effort });
       } else if (message.type === "stream_event" && message.parent_tool_use_id === null) {
         const ev = message.event;
         if (ev.type === "content_block_start" && ev.content_block.type === "text") run.onEvent({ type: "text-start" });
@@ -303,8 +305,8 @@ async function loadModels(): Promise<ModelList> {
  * for it. A model that is not listed (an id typed by hand) is left to Claude Code, which lowers a
  * level the model does not take.
  */
-export async function effortFor(model: string | null | undefined, effort: string | null | undefined, models = listModels()): Promise<EffortLevel | null> {
-  if (!effort) return null;
+export async function effortFor(model: string | null | undefined, effort: EffortChoice, models = listModels()): Promise<EffortLevel | null> {
+  if (!effort || effort.length === 0) return null;
   const list = await models;
   const wanted = model?.toLowerCase();
   const listed = wanted
@@ -314,7 +316,7 @@ export async function effortFor(model: string | null | undefined, effort: string
 }
 
 /** A one-turn round trip that proves the agent can start and reach its model provider. */
-async function checkClaude(model: string | null, requestedEffort?: string | null): Promise<AgentCheck> {
+async function checkClaude(model: string | null, requestedEffort?: EffortChoice): Promise<AgentCheck> {
   const effort = await effortFor(model, requestedEffort);
   const check: AgentCheck = {
     ok: false,

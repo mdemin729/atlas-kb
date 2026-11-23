@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { ChatStep, ChatStreamEvent, Kb } from "../shared/types.ts";
+import type { AgentBackendId, ChatStep, ChatStreamEvent, Kb } from "../shared/types.ts";
 import { agentSelection, disposeSession, runAgent } from "./agent.ts";
 import { KB_DIR } from "./config.ts";
 import { chats, kbs } from "./db.ts";
@@ -11,14 +11,21 @@ import { chatInstructions } from "./prompts.ts";
 // CATALOG.md -> <kb>/index.md -> page, exactly as an external agent would.
 
 // An answer keeps being written even if the browser tab goes away; only an explicit stop cancels it.
-const activeChats = new Map<string, AbortController>();
+const activeChats = new Map<string, { controller: AbortController; backend: AgentBackendId }>();
 
 export const isChatBusy = (chatId: string) => activeChats.has(chatId);
 
+/**
+ * The backend that is writing an answer in this chat; null when none is being written. It is the
+ * one the chat will belong to when the answer ends, which the chat's row says only then: the first
+ * answer after a change of backend runs on the new one while the row still names the old.
+ */
+export const answeringBackend = (chatId: string): AgentBackendId | null => activeChats.get(chatId)?.backend ?? null;
+
 export function stopAnswer(chatId: string): boolean {
-  const controller = activeChats.get(chatId);
-  controller?.abort();
-  return !!controller;
+  const active = activeChats.get(chatId);
+  active?.controller.abort();
+  return !!active;
 }
 
 type ChatPatch = Parameters<typeof chats.update>[1];
@@ -49,7 +56,10 @@ export async function answer(
   if (activeChats.has(chatId)) throw new Error("An answer is already being prepared in this chat");
   const controller = new AbortController();
   const signal = controller.signal;
-  activeChats.set(chatId, controller);
+  // Read once, together with the chat above: the session, the model and the run all belong to this
+  // backend, whatever happens to Settings while the answer is being prepared.
+  const { backend, model: defaultModel, effort: defaultEffort } = agentSelection();
+  activeChats.set(chatId, { controller, backend });
 
   const isFirst = chats.messages(chatId).length === 0;
   const userMessage = chats.addMessage(chatId, { role: "user", content: question });
@@ -63,9 +73,6 @@ export async function answer(
   let usedModel: string | null = null;
   let usedEffort: string | null = null;
   const started = Date.now();
-  // Read once, together with the chat above: the session, the model and the run all belong to this
-  // backend, whatever happens to Settings while the answer is being prepared.
-  const { backend, model: defaultModel, effort: defaultEffort } = agentSelection();
 
   const rel = (p: unknown) => {
     if (typeof p !== "string" || !p) return "";
@@ -85,8 +92,9 @@ export async function answer(
       // session with the default model, and the new agent does not see the earlier questions.
       backend,
       model: chat.model || defaultModel,
-      // The same goes for the effort; a level the model in use does not take is left out by the backend.
-      effort: chat.effort || defaultEffort,
+      // The same goes for the effort: the chat's own level first, then the one from Settings. The
+      // backend takes the first that the model in use accepts, which is what the picker in Ask shows.
+      effort: [chat.effort, defaultEffort].filter((level): level is string => !!level),
       resume: chats.session(chatId, backend),
       persistSession: true,
       maxTurns: 60,

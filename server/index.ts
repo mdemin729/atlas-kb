@@ -10,7 +10,7 @@ import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
 import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
-import { answer, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
+import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
 import { chats, connections, getSettings, jobs, kbs, saveSettings } from "./db.ts";
@@ -432,20 +432,16 @@ app.patch("/api/chats/:id", async (c) => {
     .parse(await c.req.json());
   const id = c.req.param("id");
   if (!chats.get(id)) throw new HttpError(404, "Chat not found");
-  // A model and an effort are in the words of the backend that is active when they are chosen.
+  // A model and an effort are in the words of the backend that is active when they are chosen, and
+  // choosing one makes the chat that backend's. While an answer is being written, the chat belongs
+  // to the backend that writes it (the row may still name the one before): a choice for that backend
+  // is for the next question, and one for another backend would be dropped when the answer ends.
   const ofBackend = patch.model !== undefined || patch.effort !== undefined;
-  if (!isChatBusy(id)) {
-    updateChat(id, ofBackend ? { ...patch, backend: activeBackendId() } : patch);
-  } else {
-    // While an answer is being written, the chat's backend and session are in use and stay as they
-    // are; the answer settles them when it ends. A model or an effort of the same backend can be
-    // chosen for the next question, but one of another backend would take the session away from
-    // under the answer.
-    if (ofBackend && chats.backendOf(id) !== activeBackendId()) {
-      throw new HttpError(409, "This chat is being answered by another agent backend than the one chosen in Settings. Choose its model and effort when the answer is finished.");
-    }
-    chats.update(id, patch);
+  const answering = answeringBackend(id);
+  if (ofBackend && answering && answering !== activeBackendId()) {
+    throw new HttpError(409, "This chat is being answered by another agent backend than the one chosen in Settings. Choose its model and effort when the answer is finished.");
   }
+  updateChat(id, ofBackend ? { ...patch, backend: activeBackendId() } : patch);
   return c.json(chats.get(id));
 });
 

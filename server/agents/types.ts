@@ -1,4 +1,5 @@
 import type { AgentBackendId, AgentCheck, ModelList, TokenUsage } from "../../shared/types.ts";
+import type { EffortChoice } from "./effort.ts";
 
 // What every agent backend has in common. Jobs and chat see only this: a small event stream
 // and a final result. A backend is one harness (Claude Code, OpenCode, …) driven headlessly.
@@ -49,11 +50,11 @@ export interface AgentRun {
   /** Model for this run, in the backend's notation; when omitted, the model from Settings is used. */
   model?: string | null;
   /**
-   * How hard the model should think: one of the levels the backend lists for the model
-   * (`ModelOption.efforts`). A backend applies it only when the model takes it, and otherwise
-   * leaves the model at its own default, as it does when this is omitted.
+   * How hard the model should think: a level the backend lists for a model (`ModelOption.efforts`),
+   * or several in order of preference. A backend applies the first one the model in use takes, and
+   * without one leaves the model at its own default, as it does when this is omitted.
    */
-  effort?: string | null;
+  effort?: EffortChoice;
   /** Session id returned by an earlier run of the same backend. */
   resume?: string | null;
   persistSession?: boolean;
@@ -101,7 +102,7 @@ export interface AgentBackend {
    */
   listModels(refresh?: boolean): Promise<ModelList>;
   /** A one-turn round trip that proves the harness can start and reach its model provider, at the effort a run would use. */
-  check(model: string | null, effort?: string | null): Promise<AgentCheck>;
+  check(model: string | null, effort?: EffortChoice): Promise<AgentCheck>;
   /** Which model provider the harness will use, as far as it can be told without calling a model. */
   describeProvider(): Promise<string>;
   /** Version of the harness installed on this machine; null when it cannot be found. */

@@ -50,7 +50,7 @@ export function notReady(ownModel?: string | null): string | null {
 export function runAgent(run: AgentRun): Promise<AgentResult> {
   if (run.backend) return BACKENDS[run.backend].run(run);
   const { backend, model, effort } = agentSelection();
-  return BACKENDS[backend].run({ ...run, backend, model: run.model || model, effort: run.effort || effort });
+  return BACKENDS[backend].run({ ...run, backend, model: run.model || model, effort: run.effort?.length ? run.effort : effort });
 }
 
 /** Lets a backend free a session nobody will resume. Never fails: at worst the session stays where it is. */

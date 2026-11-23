@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
-import { denial, mayRead, mayWrite, pathGuard, pathPolicy, resolveToolPath } from "../server/agents/guard.ts";
+import { denial, linkTarget, mayRead, mayWrite, pathGuard, pathPolicy, resolveToolPath } from "../server/agents/guard.ts";
 import { isInside, resolveInside } from "../server/paths.ts";
 import { makeFixture } from "./fixture.ts";
 
@@ -66,9 +66,38 @@ test("a link whose target does not exist yet is followed too, because a write wo
     symlinkSync(path.join(fx.out, "loop-b.md"), path.join(fx.out, "loop-a.md"));
     symlinkSync(path.join(fx.out, "loop-a.md"), path.join(fx.out, "loop-b.md"));
     assert.equal(await guard.mayWrite(path.join(fx.out, "loop-a.md")), false, "a loop of links has no location");
+    // Two links: the first leads out, and the second goes through it and up again. Tidied as text,
+    // "jump/../escaped.md" is a file in the write directory; followed, it is one next to the secret.
+    symlinkSync(fx.secretDir, path.join(fx.out, "jump"));
+    symlinkSync("jump/../escaped.md", path.join(fx.out, "two-step.md"));
+    assert.equal(await guard.mayWrite(path.join(fx.out, "two-step.md")), false, "a link through another link is followed step by step");
   }
   assert.equal(existsSync(outside), false);
   assert.equal(await guard.mayWrite(path.join(fx.out, "not", "there", "yet.md")), true, "a path that simply does not exist yet is still fine");
+});
+
+test("the text of a link is followed a component at a time, and refused when that changes where it leads", async () => {
+  // A made-up tree, so that this runs where links cannot be created: "jump" is a link to a folder
+  // elsewhere, and "deep" a link to a folder further down in the same tree.
+  const folder = path.resolve("/staging");
+  const elsewhere = path.resolve("/outside/child");
+  const links = [
+    [path.join(folder, "jump"), elsewhere],
+    [path.join(folder, "deep"), path.join(folder, "a", "b")],
+  ];
+  const locate = async (target: string) => {
+    const link = links.find(([from]) => isInside(from, target));
+    return link ? path.join(link[1], path.relative(link[0], target)) : target;
+  };
+
+  assert.equal(await linkTarget(folder, "page.md", locate), path.join(folder, "page.md"));
+  assert.equal(await linkTarget(folder, "./sub/../page.md", locate), path.join(folder, "page.md"), "going up from a real folder is the same either way");
+  assert.equal(await linkTarget(folder, "../other/page.md", locate), path.resolve("/other/page.md"));
+  assert.equal(await linkTarget(folder, path.resolve("/far/away.md"), locate), path.resolve("/far/away.md"), "an absolute text does not start at the folder");
+  assert.equal(await linkTarget(folder, "jump/page.md", locate), path.join(elsewhere, "page.md"), "through a link, to where the link leads");
+  await assert.rejects(linkTarget(folder, "jump/../escaped.md", locate), /two ways/, "up from a link is up from its target, not back to the folder");
+  assert.equal(await linkTarget(folder, "jump/sub/../../../staging/in.md", locate), path.join(folder, "in.md"), "a detour that both readings bring to the same place is a place");
+  await assert.rejects(linkTarget(folder, "deep/../../x.md", locate), /two ways/, "and the other way round: followed it stays inside, tidied as text it leaves");
 });
 
 test("writes are allowed only for Markdown files inside the write directory", async () => {

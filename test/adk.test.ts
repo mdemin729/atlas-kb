@@ -413,6 +413,10 @@ test("the thinking levels of a Gemini model follow its generation and family", (
   assert.equal(levels("gemini-2.5-pro"), "low medium high");
   assert.equal(levels("gemini-3-flash-preview"), "minimal low medium high");
   assert.equal(levels("gemini-3.1-pro-preview"), "low medium high", "minimal is for the Flash models");
+  assert.equal(levels("gemini-3-pro-preview"), "low high", "the first Pro of generation 3 has no medium");
+  assert.equal(levels("projects/p/locations/global/publishers/google/models/gemini-3.8-flash"), "low medium high", "a model named by its resource is the same model");
+  assert.equal(levels("models/gemini-3.6-flash"), "minimal low medium high");
+  assert.equal(levels("projects/p/locations/us-central1/endpoints/1234567890"), "", "a tuned endpoint does not say which model it is");
   assert.equal(levels("gemini-3.5-flash-lite"), "minimal low medium high");
   assert.equal(levels("gemini-3.6-flash"), "minimal low medium high");
   assert.equal(levels("gemini-3.7-flash"), "low medium high", "later Flash models no longer take minimal");
@@ -426,10 +430,12 @@ test("the thinking levels of a Gemini model follow its generation and family", (
   assert.deepEqual(thinkingConfig("gemini-3.8-flash", "high"), { thinkingLevel: "HIGH" });
   assert.deepEqual(thinkingConfig("gemini-4-hydrogen", "xhigh"), { thinkingLevel: "XHIGH" });
   assert.deepEqual(thinkingConfig("gemini-2.5-flash", "low"), { thinkingBudget: 1024 }, "a 2.5 model takes a budget, not a level");
+  assert.deepEqual(thinkingConfig("projects/p/locations/global/publishers/google/models/gemini-2.5-pro", "high"), { thinkingBudget: 24576 });
+  assert.deepEqual(thinkingConfig("projects/p/locations/global/publishers/google/models/gemini-4-neon", "xhigh"), { thinkingLevel: "XHIGH" });
 });
 
 test("a run thinks at the level it is given when the model takes it, and at the model's own otherwise", async () => {
-  const thinking = async (modelName: string, effort: string | null | undefined) => {
+  const thinking = async (modelName: string, effort: string | string[] | null | undefined) => {
     events.length = 0;
     model = new Scripted([[{ text: "ok" }]]);
     await backend.run({ ...chat, persistSession: false, model: modelName, effort, prompt: "x", signal: signal() });
@@ -439,6 +445,9 @@ test("a run thinks at the level it is given when the model takes it, and at the 
   assert.deepEqual(await thinking("gemini-3.8-flash", "high"), [{ thinkingLevel: "HIGH" }, "high"]);
   assert.deepEqual(await thinking("gemini-3.8-flash", null), [null, null], "without a level nothing is sent, and the model decides");
   assert.deepEqual(await thinking("gemini-3.8-flash", "minimal"), [null, null], "a level this model does not take is left out, not sent to be refused");
+  assert.deepEqual(await thinking("gemini-3-pro-preview", "medium"), [null, null]);
+  assert.deepEqual(await thinking("gemini-3.8-flash", ["minimal", "low"]), [{ thinkingLevel: "LOW" }, "low"], "of several levels, the first one the model takes");
+  assert.deepEqual(await thinking("gemini-3.8-flash", ["minimal", "xhigh"]), [null, null]);
   assert.deepEqual(await thinking("gemini-3.6-flash", "minimal"), [{ thinkingLevel: "MINIMAL" }, "minimal"]);
   assert.deepEqual(await thinking("gemini-2.5-pro", "medium"), [{ thinkingBudget: 8192 }, "medium"]);
   assert.deepEqual(await thinking("scripted", "high"), [null, null], "a model whose levels are not known gets none");

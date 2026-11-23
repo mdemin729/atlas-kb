@@ -67,7 +67,7 @@ test("a run is given an effort only when its model takes that level", async () =
     error: null,
     models: [option("opus", "claude-opus-9", ["low", "medium", "high", "xhigh", "max"]), option("claude-haiku-1", null, [])],
   };
-  const effort = (model: string | null, level: string | null | undefined) => effortFor(model, level, Promise.resolve(list));
+  const effort = (model: string | null, level: string | string[] | null | undefined) => effortFor(model, level, Promise.resolve(list));
   assert.equal(await effort("opus", "xhigh"), "xhigh");
   assert.equal(await effort("Opus", "max"), "max", "an alias is not case-sensitive");
   assert.equal(await effort("claude-opus-9", "xhigh"), "xhigh", "the id an alias stands for has the levels of the alias");
@@ -76,6 +76,9 @@ test("a run is given an effort only when its model takes that level", async () =
   assert.equal(await effort(null, "max"), null);
   assert.equal(await effort("opus", null), null);
   assert.equal(await effort("opus", ""), null);
+  assert.equal(await effort(null, ["max", "medium"]), "medium", "of several levels, the first one the model takes");
+  assert.equal(await effort("claude-haiku-1", ["max", "medium"]), null);
+  assert.equal(await effort("opus", []), null);
   assert.equal(await effort("a-model-typed-by-hand", "max"), "max", "an unlisted model is left to Claude Code, which lowers a level it does not take");
   assert.equal(await effort("a-model-typed-by-hand", "turbo"), null, "but only a level Claude Code knows is passed on");
 });
