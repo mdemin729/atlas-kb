@@ -1,10 +1,11 @@
 import { createRequire } from "node:module";
-import type { BaseLlm, BaseSessionService, Event, LlmResponse } from "@google/adk";
+import type { BaseLlm, BaseSessionService, Event, LlmAgentConfig, LlmResponse } from "@google/adk";
 import { z } from "zod";
 import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { ADK_CONTEXT_TOKENS, ADK_MODEL, KB_DIR } from "../config.ts";
 import { contextBudget, WRITTEN } from "./adk-context.ts";
 import { createSessionStore, deleteStoredSession } from "./adk-sessions.ts";
+import { applicableEffort } from "./effort.ts";
 import { createFileTools, LIMITS } from "./file-tools.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
@@ -43,6 +44,46 @@ function describeProvider(): string {
     return `Google Vertex AI${where ? ` (${where})` : " (project and location are not set)"}`;
   }
   return hasApiKey() ? "Gemini API key" : "Not configured";
+}
+
+// -------------------------------------------------------------------- effort
+
+/**
+ * The thinking levels a Gemini model can be run at, lowest first. The provider's listing does not
+ * say, so this follows the table in Google's documentation ("Thinking levels" in the Gemini API
+ * and Vertex AI guides), by generation and family rather than by model:
+ *
+ * - before 2.5 a model does not think;
+ * - 2.5 takes a token budget instead of a level, and three levels are offered as budgets;
+ * - 3 to 3.6 take low, medium and high, and the Flash models also minimal;
+ * - 3.7 and later take low, medium and high, and the two largest Gemini 4 models also xhigh.
+ *
+ * A model the table does not cover gets the levels of its generation, and the provider refuses a
+ * level it does not take with a message that says so. Extend this when Google extends its table.
+ */
+export function thinkingLevels(model: string): string[] {
+  const match = /^gemini-(\d+(?:\.\d+)?)-(.+)$/.exec(model.toLowerCase());
+  if (!match) return [];
+  const generation = Number(match[1]);
+  const family = match[2];
+  if (generation < 2.5) return [];
+  const levels = ["low", "medium", "high"];
+  if (generation >= 3 && generation < 3.7 && family.includes("flash")) levels.unshift("minimal");
+  if (generation >= 4 && /^(hydrogen|neon)\b/.test(family)) levels.push("xhigh");
+  return levels;
+}
+
+/** Token budgets that every Gemini 2.5 model accepts (their ranges differ at both ends). */
+const THINKING_BUDGETS: Record<string, number> = { low: 1024, medium: 8192, high: 24576 };
+
+type ThinkingConfig = NonNullable<NonNullable<LlmAgentConfig["generateContentConfig"]>["thinkingConfig"]>;
+
+/** What the provider is sent for a level: the level itself, or its budget for a model that takes budgets. */
+export function thinkingConfig(model: string, effort: string): ThinkingConfig {
+  const generation = Number(/^gemini-(\d+(?:\.\d+)?)/.exec(model.toLowerCase())?.[1] ?? 0);
+  if (generation < 3) return { thinkingBudget: THINKING_BUDGETS[effort] };
+  // The client's own type lists the levels it knew when it was released; the provider takes the name.
+  return { thinkingLevel: effort.toUpperCase() as ThinkingConfig["thinkingLevel"] };
 }
 
 // ---------------------------------------------------------------- model list
@@ -153,7 +194,7 @@ async function discover(): Promise<Listing> {
 
   const models = ids
     .sort(byVersion)
-    .map((id): ModelOption => ({ value: id, label: found.get(id) ?? id, description: "", resolved: null, alias: false, group: null }));
+    .map((id): ModelOption => ({ value: id, label: found.get(id) ?? id, description: "", resolved: null, alias: false, group: null, efforts: thinkingLevels(id) }));
   const skipped = unchecked as { count: number; reason: string } | null;
   return {
     models,
@@ -354,6 +395,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
     if (run.signal.aborted) throw new AgentError("Cancelled by user");
     const modelName = run.model || ADK_MODEL;
     if (!modelName) throw new AgentError(NO_MODEL);
+    const effort = applicableEffort(run.effort, thinkingLevels(modelName));
 
     const { LlmAgent, LLMRegistry, Runner, StreamingMode, isLlmCallsLimitExceededError } = await loadAdk();
 
@@ -388,6 +430,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
           tokens.output += (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
         }),
         instruction,
+        ...(effort ? { generateContentConfig: { thinkingConfig: thinkingConfig(modelName, effort) } } : {}),
         tools: await buildTools(run),
         // ADK sends the whole conversation with every step; see adk-context.ts for what is dropped when it grows.
         ...(contextTokens > 0
@@ -403,7 +446,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
           : {}),
       });
       const runner = new Runner({ appName: APP, agent, sessionService: service });
-      run.onEvent({ type: "init", sessionId: session, model: modelName });
+      run.onEvent({ type: "init", sessionId: session, model: modelName, effort });
 
       const events = runner.runAsync({
         userId: USER,
@@ -490,6 +533,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
     defaultModel: ADK_MODEL ?? null,
     selectionRequired: requiresModel(),
     customAllowed: true,
+    defaultEfforts: ADK_MODEL ? thinkingLevels(ADK_MODEL) : [],
     ...(await providerModels(refresh)),
   });
 
@@ -501,7 +545,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
     }
   };
 
-  async function check(model: string | null): Promise<AgentCheck> {
+  async function check(model: string | null, effort?: string | null): Promise<AgentCheck> {
     const result: AgentCheck = {
       ok: false,
       backend: "adk",
@@ -521,6 +565,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
         instructions: "You are a connectivity check. Follow the instruction exactly and do not call any tool.",
         plainSystemPrompt: true,
         model,
+        effort,
         maxTurns: 2,
         signal: controller.signal,
         onEvent() {},

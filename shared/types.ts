@@ -156,6 +156,8 @@ export interface ChatMessage {
   durationMs: number | null;
   /** The model that wrote an assistant message, as the agent backend reported it. */
   model: string | null;
+  /** The effort level the answer was written at; null when the model ran at its own default. */
+  effort: string | null;
   error: string | null;
   createdAt: string;
 }
@@ -170,6 +172,11 @@ export interface Chat {
    * another agent backend is reported as null, because it means nothing to the active one.
    */
   model: string | null;
+  /**
+   * Effort level for this conversation; null follows the one chosen in Settings. Like the model, it
+   * is reported as null when it was picked under another agent backend.
+   */
+  effort: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -196,6 +203,11 @@ export interface AppSettings {
   backend: AgentBackendId;
   /** Model in the active backend's own notation; empty string means the backend's default. */
   model: string;
+  /**
+   * How hard the model should think, as one of the levels the model lists (`ModelOption.efforts`);
+   * empty string means the model's own default. A level the model in use does not take is not applied.
+   */
+  effort: string;
   maxConcurrentJobs: number;
 }
 
@@ -210,6 +222,11 @@ export interface ModelOption {
   alias: boolean;
   /** Heading the model is listed under (a provider, "Pinned versions"); null for the top of the list. */
   group: string | null;
+  /**
+   * The effort levels the model can be run at, lowest first, in the backend's own words ("low",
+   * "high", "max", …). Empty when the model has none, or the backend cannot tell.
+   */
+  efforts: string[];
 }
 
 export interface ModelList {
@@ -223,6 +240,8 @@ export interface ModelList {
   selectionRequired: boolean;
   /** Whether a model id that is not in the list may be typed by hand. */
   customAllowed: boolean;
+  /** The effort levels of the model that is used when none is chosen; empty when unknown. */
+  defaultEfforts: string[];
   /**
    * Why the list is empty, stale or possibly incomplete, as a sentence for the user; null when it is
    * what the backend offers right now.

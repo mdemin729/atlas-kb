@@ -61,10 +61,11 @@ export async function answer(
   const steps: ChatStep[] = [];
   let streamed = "";
   let usedModel: string | null = null;
+  let usedEffort: string | null = null;
   const started = Date.now();
   // Read once, together with the chat above: the session, the model and the run all belong to this
   // backend, whatever happens to Settings while the answer is being prepared.
-  const { backend, model: defaultModel } = agentSelection();
+  const { backend, model: defaultModel, effort: defaultEffort } = agentSelection();
 
   const rel = (p: unknown) => {
     if (typeof p !== "string" || !p) return "";
@@ -84,6 +85,8 @@ export async function answer(
       // session with the default model, and the new agent does not see the earlier questions.
       backend,
       model: chat.model || defaultModel,
+      // The same goes for the effort; a level the model in use does not take is left out by the backend.
+      effort: chat.effort || defaultEffort,
       resume: chats.session(chatId, backend),
       persistSession: true,
       maxTurns: 60,
@@ -92,6 +95,7 @@ export async function answer(
       onEvent(event) {
         if (event.type === "init") {
           usedModel = event.model;
+          usedEffort = event.effort;
         } else if (event.type === "text-start") {
           // Text written before a tool call and the text after it are separate blocks.
           if (streamed && !streamed.endsWith("\n\n")) {
@@ -129,6 +133,7 @@ export async function answer(
       tokens: result.tokens,
       durationMs: Date.now() - started,
       model: usedModel,
+      effort: usedEffort,
     });
     updateChat(chatId, { sessionId: result.sessionId, backend });
     send({ type: "done", message, chat: chats.get(chatId)! });
@@ -142,6 +147,7 @@ export async function answer(
       steps,
       durationMs: Date.now() - started,
       model: usedModel,
+      effort: usedEffort,
       error: text,
     });
     chats.update(chatId, {});

@@ -8,7 +8,7 @@ import { Github, Gitlab } from "@/components/icons";
 import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Select } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useConnections, useModels, useSettings, useSystem } from "@/lib/queries";
-import { timeAgo } from "@/lib/utils";
+import { effortLabel, timeAgo } from "@/lib/utils";
 
 /** Select value that reveals a free-text field; never stored as a model. */
 const CUSTOM_MODEL = "__custom__";
@@ -185,14 +185,23 @@ export function SettingsPage() {
   useEffect(() => {
     if (!customOpen) setCustomDraft(stored);
   }, [stored, customOpen]);
+  // The default effort is one of the levels of the model above; a level that model does not take is
+  // not applied to a run, so it is not shown as the choice, and it is cleared when the model changes.
+  const levels = models.effortsOf(null);
+  const storedEffort = settings?.effort ?? "";
+  const effort = levels.includes(storedEffort) ? storedEffort : "";
+  const saveModel = (model: string) => {
+    const next = model ? (models.find(model)?.efforts ?? []) : models.defaultEfforts;
+    save.mutate(!storedEffort || next.includes(storedEffort) ? { model } : { model, effort: "" });
+  };
   const saveCustom = () => {
     const next = customDraft.trim();
     if (next) {
-      if (next !== stored) save.mutate({ model: next });
+      if (next !== stored) saveModel(next);
       return;
     }
     // Left empty: keep a listed model as it was; a custom id that was cleared falls back to the default.
-    if (unlisted) save.mutate({ model: "" });
+    if (unlisted) saveModel("");
     setCustomOpen(false);
   };
   const importGh = useMutation({
@@ -341,7 +350,7 @@ export function SettingsPage() {
                     setCustomOpen(true);
                   } else {
                     setCustomOpen(false);
-                    save.mutate({ model: e.target.value });
+                    saveModel(e.target.value);
                   }
                 }}
               >
@@ -403,6 +412,27 @@ export function SettingsPage() {
                   className="font-mono text-[13px]"
                 />
               )}
+            </Field>
+            <Field
+              label="Effort"
+              hint={
+                levels.length > 0
+                  ? "How much the model thinks before it answers. Higher levels are slower and use more tokens. Applies to knowledge bases and to Ask, unless a chat picks its own level."
+                  : unlisted
+                    ? `${backendLabel} lists no effort levels for a model that is not in its list, so it runs at its own default.`
+                    : stored || models.defaultModel
+                      ? "This model has no effort levels to choose from."
+                      : `Choose a model to see its effort levels: the default model of ${backendLabel} is not known here.`
+              }
+            >
+              <Select aria-label="Effort" value={effort} disabled={!settings || levels.length === 0 || save.isPending} onChange={(e) => save.mutate({ effort: e.target.value })}>
+                <option value="">Default (the model decides)</option>
+                {levels.map((level) => (
+                  <option key={level} value={level}>
+                    {effortLabel(level)}
+                  </option>
+                ))}
+              </Select>
             </Field>
             <Field label="Parallel jobs" hint="How many repositories are processed at once.">
               <Select value={settings?.maxConcurrentJobs ?? 2} onChange={(e) => save.mutate({ maxConcurrentJobs: Number(e.target.value) })}>

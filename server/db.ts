@@ -97,6 +97,7 @@ db.exec(`
     title TEXT NOT NULL,
     scope TEXT NOT NULL DEFAULT '[]',
     model TEXT,
+    effort TEXT,
     backend TEXT,
     agent_session_id TEXT,
     created_at TEXT NOT NULL,
@@ -114,6 +115,7 @@ db.exec(`
     output_tokens INTEGER,
     duration_ms INTEGER,
     model TEXT,
+    effort TEXT,
     error TEXT,
     created_at TEXT NOT NULL
   );
@@ -144,6 +146,8 @@ ensureColumn("kbs", "template", "TEXT");
 ensureColumn("chats", "model", "TEXT");
 ensureColumn("chats", "backend", "TEXT");
 ensureColumn("chat_messages", "model", "TEXT");
+ensureColumn("chats", "effort", "TEXT");
+ensureColumn("chat_messages", "effort", "TEXT");
 for (const table of ["jobs", "chat_messages"]) {
   ensureColumn(table, "input_tokens", "INTEGER");
   ensureColumn(table, "output_tokens", "INTEGER");
@@ -156,7 +160,7 @@ export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------------------------------------------------------------- settings
 
-const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", maxConcurrentJobs: 2 };
+const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", maxConcurrentJobs: 2 };
 
 export function getSettings(): AppSettings {
   const rows = db.prepare("SELECT key, value FROM settings").all() as Row[];
@@ -171,12 +175,16 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
   );
   const before = getSettings();
   const next = { ...patch };
-  if (next.backend && next.backend !== before.backend && next.model === undefined) {
-    // A model is written in its backend's own notation, so each backend keeps its own choice:
-    // the current one is put aside and the one last used with the new backend comes back.
-    stmt.run(`model.${before.backend}`, JSON.stringify(before.model));
-    const kept = db.prepare("SELECT value FROM settings WHERE key = ?").get(`model.${next.backend}`) as Row | undefined;
-    next.model = kept ? JSON.parse(kept.value) : "";
+  if (next.backend && next.backend !== before.backend) {
+    // A model and an effort level are written in their backend's own notation, so each backend
+    // keeps its own choice: the current one is put aside and the one last used with the new
+    // backend comes back, unless the same change names another.
+    for (const key of ["model", "effort"] as const) {
+      stmt.run(`${key}.${before.backend}`, JSON.stringify(before[key]));
+      if (next[key] !== undefined) continue;
+      const kept = db.prepare("SELECT value FROM settings WHERE key = ?").get(`${key}.${next.backend}`) as Row | undefined;
+      next[key] = kept ? JSON.parse(kept.value) : "";
+    }
   }
   for (const [key, value] of Object.entries(next)) stmt.run(key, JSON.stringify(value));
   return getSettings();
@@ -479,7 +487,7 @@ export const jobs = {
 
 // ------------------------------------------------------------------- chats
 
-/** A chat's model and agent session belong to the backend they were made with; rows from before backends existed are Claude's. */
+/** A chat's model, effort and agent session belong to the backend they were made with; rows from before backends existed are Claude's. */
 const chatBackend = (r: Row): AgentBackendId => r.backend ?? "claude";
 
 const toChat = (r: Row): Chat => ({
@@ -487,6 +495,7 @@ const toChat = (r: Row): Chat => ({
   title: r.title,
   scope: JSON.parse(r.scope),
   model: chatBackend(r) === getSettings().backend ? (r.model ?? null) : null,
+  effort: chatBackend(r) === getSettings().backend ? (r.effort ?? null) : null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -500,6 +509,7 @@ const toMessage = (r: Row): ChatMessage => ({
   tokens: toTokens(r),
   durationMs: r.duration_ms,
   model: r.model ?? null,
+  effort: r.effort ?? null,
   error: r.error,
   createdAt: r.created_at,
 });
@@ -525,23 +535,24 @@ export const chats = {
     const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;
     return r?.agent_session_id ? { backend: chatBackend(r), sessionId: r.agent_session_id } : null;
   },
-  create(scope: string[], model: string | null, backend: AgentBackendId): Chat {
+  create(scope: string[], model: string | null, backend: AgentBackendId, effort: string | null = null): Chat {
     const id = newId();
     const ts = now();
-    db.prepare("INSERT INTO chats (id, title, scope, model, backend, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?, ?, ?)").run(
+    db.prepare("INSERT INTO chats (id, title, scope, model, effort, backend, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?, ?, ?, ?)").run(
       id,
       JSON.stringify(scope),
       model,
+      effort,
       backend,
       ts,
       ts,
     );
     return chats.get(id)!;
   },
-  /** Pass `backend` together with a model or a session id: it says which backend they belong to. */
+  /** Pass `backend` together with a model, an effort or a session id: it says which backend they belong to. */
   update(
     id: string,
-    patch: { title?: string; scope?: string[]; model?: string | null; sessionId?: string | null; backend?: AgentBackendId },
+    patch: { title?: string; scope?: string[]; model?: string | null; effort?: string | null; sessionId?: string | null; backend?: AgentBackendId },
   ) {
     const sets = ["updated_at = ?"];
     const values: any[] = [now()];
@@ -552,12 +563,14 @@ export const chats = {
       if (row && chatBackend(row) !== patch.backend) {
         // What the other backend left behind means nothing to this one.
         if (patch.model === undefined) sets.push("model = NULL");
+        if (patch.effort === undefined) sets.push("effort = NULL");
         if (patch.sessionId === undefined) sets.push("agent_session_id = NULL");
       }
       sets.push("backend = ?");
       values.push(patch.backend);
     }
     if (patch.model !== undefined) (sets.push("model = ?"), values.push(patch.model));
+    if (patch.effort !== undefined) (sets.push("effort = ?"), values.push(patch.effort));
     if (patch.sessionId !== undefined) (sets.push("agent_session_id = ?"), values.push(patch.sessionId));
     db.prepare(`UPDATE chats SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
   },
@@ -576,12 +589,13 @@ export const chats = {
       tokens?: TokenUsage | null;
       durationMs?: number | null;
       model?: string | null;
+      effort?: string | null;
       error?: string | null;
     },
   ): ChatMessage {
     const id = newId();
     db.prepare(
-      "INSERT INTO chat_messages (id, chat_id, role, content, steps, cost_usd, input_tokens, output_tokens, duration_ms, model, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO chat_messages (id, chat_id, role, content, steps, cost_usd, input_tokens, output_tokens, duration_ms, model, effort, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).run(
       id,
       chatId,
@@ -593,6 +607,7 @@ export const chats = {
       msg.tokens?.output ?? null,
       msg.durationMs ?? null,
       msg.model ?? null,
+      msg.effort ?? null,
       msg.error ?? null,
       now(),
     );

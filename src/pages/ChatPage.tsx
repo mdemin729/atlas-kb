@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Cpu, FileSearch, FileText, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Cpu, FileSearch, FileText, Gauge, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router";
@@ -11,7 +11,7 @@ import { Button, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigge
 import { usePersistentFlag } from "@/lib/hooks";
 import { api, streamChat } from "@/lib/api";
 import { useChats, useKbs, useModels, useSettings } from "@/lib/queries";
-import { cn, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
+import { cn, effortLabel, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
 
 function stepLabel(step: ChatStep): string {
   if (step.tool === "Read") return `Read ${step.detail}`;
@@ -128,6 +128,7 @@ function Message({ message }: { message: ChatMessage }) {
           <span className="opacity-0 transition-opacity group-hover:opacity-100">
             {[
               message.model && (models.find(message.model)?.label ?? message.model),
+              message.effort && `${effortLabel(message.effort).toLowerCase()} effort`,
               formatDuration(message.durationMs),
               formatTokens(message.tokens),
               formatCost(message.costUsd),
@@ -227,6 +228,60 @@ function ModelPicker({ model, onChange }: { model: string | null; onChange: (mod
   );
 }
 
+/**
+ * How hard the model thinks in this chat: the level from Settings, or one picked for this
+ * conversation. `levels` are the ones the chat's model takes; a model without levels has no picker.
+ */
+function EffortPicker({ effort, levels, onChange }: { effort: string | null; levels: string[]; onChange: (effort: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const { data: settings } = useSettings();
+  if (levels.length === 0) return null;
+  // A level the model does not take is not applied, so it is not shown as the choice either.
+  const own = effort && levels.includes(effort) ? effort : null;
+  const fromSettings = settings?.effort && levels.includes(settings.effort) ? settings.effort : null;
+  const inherited = fromSettings ? effortLabel(fromSettings) : "The model's default";
+  const label = own ? effortLabel(own) : fromSettings ? effortLabel(fromSettings) : "Default effort";
+  const pick = (value: string | null) => {
+    onChange(value);
+    setOpen(false);
+  };
+  const row = "flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent";
+  const mark = (on: boolean) => <Check className={cn("mt-0.5 size-3.5 shrink-0 text-primary", !on && "invisible")} />;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          aria-label="Effort"
+          className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <Gauge className="size-3.5 shrink-0" /> <span className="max-w-28 truncate">{label}</span>
+          <ChevronDown className="size-3 shrink-0 opacity-70" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" side="top" className="w-64 p-1.5">
+        <div className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
+          How much the model thinks before it answers. Higher levels are slower and use more tokens.
+        </div>
+        <div role="listbox" aria-label="Effort" className="max-h-72 overflow-y-auto">
+          <button role="option" aria-selected={!own} className={row} onClick={() => pick(null)}>
+            {mark(!own)}
+            <span className="min-w-0">
+              <span className="block">Same as Settings</span>
+              <span className="block truncate text-xs text-muted-foreground">{inherited}</span>
+            </span>
+          </button>
+          {levels.map((level) => (
+            <button key={level} role="option" aria-selected={own === level} className={row} onClick={() => pick(level)}>
+              {mark(own === level)}
+              <span className="min-w-0">{effortLabel(level)}</span>
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 interface Pending {
   question: string;
   text: string;
@@ -252,6 +307,8 @@ export function ChatPage() {
   const [draft, setDraft] = useState("");
   const [newScope, setNewScope] = useState<string[]>([]);
   const [newModel, setNewModel] = useState<string | null>(null);
+  const [newEffort, setNewEffort] = useState<string | null>(null);
+  const models = useModels();
   const [pending, setPending] = useState<Pending | null>(null);
   const [listCollapsed, setListCollapsed] = usePersistentFlag("atlas.chat.list.collapsed");
   const abort = useRef<AbortController | null>(null);
@@ -261,6 +318,7 @@ export function ChatPage() {
 
   const scope = chatId ? (chat.data?.scope ?? []) : newScope;
   const model = chatId ? (chat.data?.model ?? null) : newModel;
+  const effort = chatId ? (chat.data?.effort ?? null) : newEffort;
 
   const send = useCallback(
     async (id: string, text: string) => {
@@ -289,7 +347,7 @@ export function ChatPage() {
                         ...old.messages,
                         ...(old.messages.some((m) => m.role === "user" && m.content === text && m.createdAt >= event.chat.createdAt && old.messages.at(-1) === m)
                           ? []
-                          : [{ id: `local-${Date.now()}`, role: "user" as const, content: text, steps: [], costUsd: null, tokens: null, durationMs: null, model: null, error: null, createdAt: new Date().toISOString() }]),
+                          : [{ id: `local-${Date.now()}`, role: "user" as const, content: text, steps: [], costUsd: null, tokens: null, durationMs: null, model: null, effort: null, error: null, createdAt: new Date().toISOString() }]),
                         event.message,
                       ],
                     }
@@ -330,7 +388,7 @@ export function ChatPage() {
   }, [pending?.text, pending?.steps.length, chat.data?.messages.length]);
 
   const create = useMutation({
-    mutationFn: (text: string) => api.createChat(newScope, newModel).then((created) => ({ created, text })),
+    mutationFn: (text: string) => api.createChat(newScope, newModel, newEffort).then((created) => ({ created, text })),
     onSuccess: ({ created, text }) => {
       void queryClient.invalidateQueries({ queryKey: ["chats"] });
       navigate(`/chat/${created.id}`, { state: { ask: text } });
@@ -349,14 +407,25 @@ export function ChatPage() {
     queryClient.setQueryData<ChatDetail>(["chat", chatId], (old) => (old ? { ...old, scope: next } : old));
     void api.updateChat(chatId, { scope: next });
   };
-  const setModel = (next: string | null) => {
-    if (!chatId) return setNewModel(next);
-    queryClient.setQueryData<ChatDetail>(["chat", chatId], (old) => (old ? { ...old, model: next } : old));
-    api.updateChat(chatId, { model: next }).catch((e) => {
-      // The choice was shown before the server agreed; show what the chat really has.
-      toast.error("Could not change the model", { description: (e as Error).message });
-      void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
+  /** Shows a choice at once and sends it; when the server refuses, the chat is shown as it really is. */
+  const patchChat = (id: string, patch: { model?: string | null; effort?: string | null }, what: string) => {
+    queryClient.setQueryData<ChatDetail>(["chat", id], (old) => (old ? { ...old, ...patch } : old));
+    api.updateChat(id, patch).catch((e) => {
+      toast.error(`Could not change the ${what}`, { description: (e as Error).message });
+      void queryClient.invalidateQueries({ queryKey: ["chat", id] });
     });
+  };
+  const setModel = (next: string | null) => {
+    // An effort picked for the previous model goes with it, unless the new model takes it too.
+    const keepsEffort = !effort || models.effortsOf(next).includes(effort);
+    if (!chatId) {
+      setNewModel(next);
+      if (!keepsEffort) setNewEffort(null);
+    } else patchChat(chatId, keepsEffort ? { model: next } : { model: next, effort: null }, "model");
+  };
+  const setEffort = (next: string | null) => {
+    if (!chatId) setNewEffort(next);
+    else patchChat(chatId, { effort: next }, "effort");
   };
 
   const submit = (text = draft) => {
@@ -536,6 +605,7 @@ export function ChatPage() {
               <div className="flex min-w-0 items-center gap-0.5">
                 <ScopePicker kbs={kbs} scope={scope} onChange={setScope} />
                 <ModelPicker model={model} onChange={setModel} />
+                <EffortPicker effort={effort} levels={models.effortsOf(model)} onChange={setEffort} />
               </div>
               {pending || remoteBusy ? (
                 <Button size="icon" variant="secondary" className="size-8 rounded-full" onClick={() => chatId && void api.stopChat(chatId)} aria-label="Stop">

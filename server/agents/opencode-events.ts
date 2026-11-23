@@ -69,7 +69,8 @@ export function createTurnReducer(options: { session: string; cwd: string; strea
       assistantMessages.add(info.id);
       if (!announced) {
         announced = true;
-        emit({ type: "init", sessionId: options.session, model: `${info.providerID}/${info.modelID}` });
+        // The variant is the one OpenCode says the message is written with, not the one that was asked for.
+        emit({ type: "init", sessionId: options.session, model: `${info.providerID}/${info.modelID}`, effort: info.variant || null });
       }
     } else if (event.type === "message.part.updated") {
       const part = event.properties.part;

@@ -3,11 +3,11 @@ import { test } from "node:test";
 import { agentSelection, notReady } from "../server/agent.ts";
 import { chats, getSettings, jobs, saveSettings } from "../server/db.ts";
 
-// What belongs to one backend stays with it: the model chosen in Settings, and a chat's model and
-// session. Runs against a database in a temporary data directory (see setup.ts).
+// What belongs to one backend stays with it: the model and the effort chosen in Settings, and a
+// chat's model, effort and session. Runs against a database in a temporary data directory (see setup.ts).
 
 test("each backend keeps its own model", () => {
-  assert.deepEqual(getSettings(), { backend: "claude", model: "", maxConcurrentJobs: 2 }, "the defaults of a new installation");
+  assert.deepEqual(getSettings(), { backend: "claude", model: "", effort: "", maxConcurrentJobs: 2 }, "the defaults of a new installation");
   saveSettings({ model: "opus" });
   assert.equal(saveSettings({ backend: "opencode" }).model, "", "a backend that was never used has no model yet");
   saveSettings({ model: "deepseek/deepseek-flash" });
@@ -16,8 +16,21 @@ test("each backend keeps its own model", () => {
   assert.equal(saveSettings({ backend: "claude" }).model, "opus", "the model last used with this backend comes back");
   assert.equal(saveSettings({ backend: "opencode" }).model, "deepseek/deepseek-flash");
   assert.equal(saveSettings({ backend: "adk" }).model, "gemini-test");
-  assert.deepEqual(saveSettings({ backend: "claude", model: "haiku" }), { backend: "claude", model: "haiku", maxConcurrentJobs: 2 }, "a model given together with the backend wins");
-  assert.deepEqual(agentSelection(), { backend: "claude", model: "haiku" });
+  assert.deepEqual(saveSettings({ backend: "claude", model: "haiku" }), { backend: "claude", model: "haiku", effort: "", maxConcurrentJobs: 2 }, "a model given together with the backend wins");
+  assert.deepEqual(agentSelection(), { backend: "claude", model: "haiku", effort: null });
+});
+
+test("each backend keeps its own effort, next to its model", () => {
+  saveSettings({ backend: "claude", model: "opus", effort: "xhigh" });
+  assert.deepEqual(agentSelection(), { backend: "claude", model: "opus", effort: "xhigh" });
+  assert.equal(saveSettings({ backend: "opencode" }).effort, "", "a level of Claude Code means nothing to OpenCode");
+  saveSettings({ effort: "max" });
+  assert.equal(saveSettings({ backend: "adk", effort: "minimal" }).effort, "minimal", "an effort given together with the backend wins");
+  assert.equal(saveSettings({ backend: "opencode" }).effort, "max", "the effort last used with this backend comes back");
+  assert.deepEqual((({ model, effort }) => ({ model, effort }))(saveSettings({ backend: "claude" })), { model: "opus", effort: "xhigh" });
+  assert.equal(saveSettings({ effort: "" }).effort, "", "an empty level is the model's own default");
+  assert.equal(agentSelection().effort, null);
+  saveSettings({ model: "" });
 });
 
 test("a run is refused up front only when the backend has no model to fall back on", () => {
@@ -59,6 +72,26 @@ test("a chat's model and session belong to the backend they were made with", () 
   assert.equal(chats.get(chat.id)?.model, "sonnet");
   chats.remove(chat.id);
   assert.equal(chats.get(chat.id), null);
+});
+
+test("a chat's effort belongs to its backend as well, and an answer records the one it was written at", () => {
+  saveSettings({ backend: "claude", model: "" });
+  const chat = chats.create([], "opus", "claude", "high");
+  assert.equal(chats.get(chat.id)?.effort, "high");
+  assert.equal(chats.create([], null, "claude").effort, null, "a chat without a level follows Settings");
+  chats.update(chat.id, { effort: "low", backend: "claude" });
+  assert.deepEqual((({ model, effort }) => ({ model, effort }))(chats.get(chat.id)!), { model: "opus", effort: "low" }, "changing the effort leaves the model alone");
+
+  saveSettings({ backend: "adk" });
+  assert.equal(chats.get(chat.id)?.effort, null, "under another backend the chat follows Settings");
+  chats.update(chat.id, { sessionId: "adk-session", backend: "adk" });
+  saveSettings({ backend: "claude" });
+  assert.equal(chats.get(chat.id)?.effort, null, "the old level does not come back with the old backend");
+
+  const message = chats.addMessage(chat.id, { role: "assistant", content: "hi", model: "claude-opus", effort: "low" });
+  assert.deepEqual([message.model, message.effort], ["claude-opus", "low"]);
+  assert.equal(chats.addMessage(chat.id, { role: "assistant", content: "hi" }).effort, null, "an answer at the model's own default has no level");
+  chats.remove(chat.id);
 });
 
 test("a job stores what it consumed, and an unknown cost stays unknown", () => {

@@ -88,10 +88,18 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
 - **Backends report tools under common names.** `Read`, `Glob`, `Grep`, `Write`, `Edit`, with an absolute
   `path` and a `pattern`. `jobs.ts`, `chat.ts` and `src/components/JobProgress.tsx` depend on these names;
   map a harness's own tool names in its backend module.
-- **A model id and an agent session belong to one backend.** Settings keep one model per backend, and a
-  chat stores the backend its model and session came from (`chats.backend`). Never pass either to another
-  backend. Settings can change while work is under way, so a job and an answer read the backend and
-  model once (`agentSelection`) and pass them to every `runAgent` call they make.
+- **A model id, an effort level and an agent session belong to one backend.** Settings keep one model
+  and one effort per backend, and a chat stores the backend its model, effort and session came from
+  (`chats.backend`). Never pass any of them to another backend. Settings can change while work is under
+  way, so a job and an answer read the backend, model and effort once (`agentSelection`) and pass them
+  to every `runAgent` call they make.
+- **An effort level is a word of the backend, valid for one model.** Each backend lists the levels of
+  each model (`ModelOption.efforts`) and applies `run.effort` only when the model in use takes it
+  (`applicableEffort` in `server/agents/effort.ts`); otherwise the model runs at its own default, and
+  the `init` event says which level a run really has. Do not treat the levels as a closed set: OpenCode
+  passes on whatever its providers name. Claude Code and OpenCode report the levels themselves. Gemini
+  does not, so `thinkingLevels` in `adk.ts` follows Google's table by generation and family; it is
+  the one place that has to be kept up with new models.
 - **OpenCode is pinned to the 1.x line.** `@opencode-ai/sdk` is an exact version and its `/v2` entry point
   is still the client for the 1.x server. OpenCode 2.x has a different HTTP API and configuration format;
   moving to it is a rewrite of `opencode.ts`, not a version bump.

@@ -43,6 +43,19 @@ export function formatTokens(tokens: { input: number; output: number } | null | 
   return tokens ? `${compact(tokens.input)} in / ${compact(tokens.output)} out` : "";
 }
 
+const EFFORT_LABELS: Record<string, string> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/** An effort level for display; a backend names its levels in lower case ("xhigh"). */
+export const effortLabel = (level: string) => EFFORT_LABELS[level] ?? level.charAt(0).toUpperCase() + level.slice(1);
+
 export const shortSha =(sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "");
 
 /** Heading anchor ids; the table of contents and the renderer must agree on this function. */

@@ -80,8 +80,9 @@ export const api = {
 
   chats: () => http<Chat[]>("GET", "/api/chats"),
   chat: (id: string) => http<ChatDetail>("GET", `/api/chats/${id}`),
-  createChat: (scope: string[], model: string | null = null) => http<Chat>("POST", "/api/chats", { scope, model }),
-  updateChat: (id: string, patch: { scope?: string[]; title?: string; model?: string | null }) =>
+  createChat: (scope: string[], model: string | null = null, effort: string | null = null) =>
+    http<Chat>("POST", "/api/chats", { scope, model, effort }),
+  updateChat: (id: string, patch: { scope?: string[]; title?: string; model?: string | null; effort?: string | null }) =>
     http<Chat>("PATCH", `/api/chats/${id}`, patch),
   removeChat: (id: string) => http<{ ok: boolean }>("DELETE", `/api/chats/${id}`),
   stopChat: (id: string) => http<{ ok: boolean }>("POST", `/api/chats/${id}/stop`),

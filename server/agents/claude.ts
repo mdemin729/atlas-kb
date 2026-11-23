@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { query, type ModelUsage, type Options } from "@anthropic-ai/claude-agent-sdk";
+import { query, type EffortLevel, type ModelUsage, type Options } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentCheck, ModelList, TokenUsage } from "../../shared/types.ts";
 import { CLAUDE_PATH } from "../config.ts";
+import { applicableEffort, sortEfforts } from "./effort.ts";
 import { denial, pathGuard, resolveToolPath, type PathGuard } from "./guard.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
@@ -70,6 +71,7 @@ export function sandboxOptions(run: Pick<AgentRun, "cwd" | "readDirs" | "writeDi
 
 async function runClaude(run: AgentRun): Promise<AgentResult> {
   const model = run.model;
+  const effort = await effortFor(model, run.effort);
   const abortController = new AbortController();
   const onAbort = () => abortController.abort();
   if (run.signal.aborted) abortController.abort();
@@ -87,6 +89,7 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
     env: agentEnv(),
     ...(run.resume ? { resume: run.resume } : {}),
     ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
     ...(CLAUDE_PATH ? { pathToClaudeCodeExecutable: CLAUDE_PATH } : {}),
   };
 
@@ -99,7 +102,7 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
     for await (const message of query({ prompt: run.prompt, options })) {
       if (message.type === "system" && message.subtype === "init") {
         sessionId = message.session_id;
-        run.onEvent({ type: "init", sessionId, model: message.model });
+        run.onEvent({ type: "init", sessionId, model: message.model, effort });
       } else if (message.type === "stream_event" && message.parent_tool_use_id === null) {
         const ev = message.event;
         if (ev.type === "content_block_start" && ev.content_block.type === "text") run.onEvent({ type: "text-start" });
@@ -197,6 +200,9 @@ function describeProvider(env: NodeJS.ProcessEnv = agentEnv()): string {
   return "Claude Code user settings / login";
 }
 
+/** Every effort level Claude Code knows. It lowers a level that the model in use does not take by itself. */
+const EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
+
 // Aliases are version-less names that Claude Code maps to a model itself, so the same
 // choice works with any provider. They are the offer when Claude Code cannot be asked.
 const ALIAS_ORDER = ["fable", "opus", "sonnet", "haiku"];
@@ -205,6 +211,7 @@ const FALLBACK_MODELS: ModelList = {
   defaultModel: null,
   selectionRequired: false,
   customAllowed: true,
+  defaultEfforts: EFFORT_LEVELS,
   error: null,
   models: ALIAS_ORDER.map((value) => ({
     value,
@@ -213,6 +220,7 @@ const FALLBACK_MODELS: ModelList = {
     resolved: null,
     alias: true,
     group: null,
+    efforts: EFFORT_LEVELS,
   })),
 };
 
@@ -269,6 +277,7 @@ async function loadModels(): Promise<ModelList> {
           resolved: row.resolvedModel ?? null,
           alias,
           group: alias ? null : "Pinned versions",
+          efforts: sortEfforts(row.supportedEffortLevels ?? []),
         };
       })
       .sort((a, b) => Number(b.alias) - Number(a.alias) || rank(a.value) - rank(b.value));
@@ -278,6 +287,7 @@ async function loadModels(): Promise<ModelList> {
       defaultModel: rows.find((row) => row.value === "default")?.description || null,
       selectionRequired: false,
       customAllowed: true,
+      defaultEfforts: sortEfforts(rows.find((row) => row.value === "default")?.supportedEffortLevels ?? []),
       error: null,
       models,
     };
@@ -288,8 +298,24 @@ async function loadModels(): Promise<ModelList> {
   }
 }
 
+/**
+ * The effort a run on `model` applies. The levels of a listed model are what Claude Code reported
+ * for it. A model that is not listed (an id typed by hand) is left to Claude Code, which lowers a
+ * level the model does not take.
+ */
+export async function effortFor(model: string | null | undefined, effort: string | null | undefined, models = listModels()): Promise<EffortLevel | null> {
+  if (!effort) return null;
+  const list = await models;
+  const wanted = model?.toLowerCase();
+  const listed = wanted
+    ? (list.models.find((m) => m.value.toLowerCase() === wanted) ?? list.models.find((m) => m.resolved?.toLowerCase() === wanted))?.efforts
+    : list.defaultEfforts;
+  return applicableEffort(effort, listed ?? EFFORT_LEVELS) as EffortLevel | null;
+}
+
 /** A one-turn round trip that proves the agent can start and reach its model provider. */
-async function checkClaude(model: string | null): Promise<AgentCheck> {
+async function checkClaude(model: string | null, requestedEffort?: string | null): Promise<AgentCheck> {
+  const effort = await effortFor(model, requestedEffort);
   const check: AgentCheck = {
     ok: false,
     backend: "claude",
@@ -315,6 +341,7 @@ async function checkClaude(model: string | null): Promise<AgentCheck> {
         abortController,
         env: agentEnv(),
         ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
         ...(CLAUDE_PATH ? { pathToClaudeCodeExecutable: CLAUDE_PATH } : {}),
       },
     })) {

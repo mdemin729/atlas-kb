@@ -112,10 +112,10 @@ async function execute(jobId: string, signal: AbortSignal) {
   jobs.setStatus(jobId, "running");
   kbs.update(kb.id, { status: "generating" });
   try {
-    // The backend and the model are read once. Every agent run of the job uses them, the repair
-    // passes included, whatever happens to Settings while the job is running.
+    // The backend, the model and the effort are read once. Every agent run of the job uses them, the
+    // repair passes included, whatever happens to Settings while the job is running.
     const selection = agentSelection();
-    const agent: Agent = (run) => runAgent({ ...run, backend: selection.backend, model: run.model || selection.model });
+    const agent: Agent = (run) => runAgent({ ...run, backend: selection.backend, model: run.model || selection.model, effort: run.effort || selection.effort });
     const outcome = kb.kind === "repo" ? await runRepoJob(job, kb, stagingDir, signal, agent) : await runComposeJob(job, kb, stagingDir, signal, agent);
     finish(jobId, "succeeded", outcome);
   } catch (e) {
@@ -129,7 +129,7 @@ async function execute(jobId: string, signal: AbortSignal) {
   }
 }
 
-/** `runAgent` bound to the backend and model of one job. */
+/** `runAgent` bound to the backend, model and effort of one job. */
 type Agent = typeof runAgent;
 
 /** What the agent runs of one job consumed, added up: the main run and every repair pass. */
@@ -173,7 +173,7 @@ function progressReporter(jobId: string, roots: { label: string; dir: string }[]
     },
     onEvent(event: AgentEvent) {
       if (event.type === "init") {
-        emit(jobId, { kind: "info", message: `Agent started (model ${event.model})` });
+        emit(jobId, { kind: "info", message: `Agent started (model ${event.model}${event.effort ? `, ${event.effort} effort` : ""})` });
       } else if (event.type === "retry") {
         emit(jobId, {
           kind: "info",

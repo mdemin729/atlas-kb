@@ -99,6 +99,21 @@ the model in Settings asks it again, and when a list is empty, out of date or co
 full, the reason is shown under it. A job uses the backend and model that were chosen when it started,
 whatever is changed in Settings while it runs.
 
+Next to the model is its effort: how much the model thinks before it answers. Settings hold the default,
+and a chat in Ask can pick its own level next to its model. The levels are those of the chosen model, in
+the backend's own words, and no level means the model decides:
+
+| Backend | What a level is | Levels |
+| --- | --- | --- |
+| Claude Code | the effort of the Agent SDK | `low`, `medium`, `high`, `xhigh`, `max`, as Claude Code reports them for each model (older models have no `xhigh`, some have none) |
+| OpenCode | a variant of the model | whatever the provider's model takes, from `none` and `minimal` to `xhigh` and `max`; many models have none, and the default model of OpenCode offers none because Atlas does not know which model it is |
+| Google ADK | the thinking level of Gemini | `low`, `medium`, `high`; also `minimal` for Flash models from 3 to 3.6 and `xhigh` for the largest Gemini 4 models; Gemini 2.5 gets the three levels as token budgets |
+
+A level belongs to its backend like the model does, and a level the model in use does not take is not
+applied: the model then runs at its own default. A higher level is slower and uses more tokens. The
+level an answer was written at is shown under it next to the model, and a job names it in its log. A
+model id typed in by hand has no levels to choose from.
+
 | Variable | Meaning |
 | --- | --- |
 | `ATLAS_CLAUDE_PATH` | A specific Claude Code binary instead of the bundled one. |

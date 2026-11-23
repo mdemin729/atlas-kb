@@ -96,11 +96,19 @@ app.get("/api/models", async (c) => c.json(await listModels(c.req.query("refresh
 
 app.get("/api/settings", (c) => c.json(getSettings()));
 
+/** An effort level in a backend's own words ("high", "xhigh", …); an empty string is the model's own default. */
+const effortLevel = z
+  .string()
+  .trim()
+  .max(40)
+  .regex(/^[a-z0-9_-]*$/i);
+
 app.put("/api/settings", async (c) => {
   const patch = z
     .object({
       backend: z.enum(BACKEND_IDS),
       model: z.string().trim().max(100),
+      effort: effortLevel,
       maxConcurrentJobs: z.number().int().min(1).max(8),
     })
     .partial()
@@ -397,11 +405,14 @@ const chatModel = z
   .nullable()
   .transform((value) => value || null);
 
+/** A chat's own effort level, or null (also an empty string) to follow Settings. */
+const chatEffort = effortLevel.nullable().transform((value) => value || null);
+
 app.post("/api/chats", async (c) => {
-  const { scope, model } = z
-    .object({ scope: z.array(z.string()).default([]), model: chatModel.default(null) })
+  const { scope, model, effort } = z
+    .object({ scope: z.array(z.string()).default([]), model: chatModel.default(null), effort: chatEffort.default(null) })
     .parse(await c.req.json().catch(() => ({})));
-  return c.json(chats.create(scope, model, activeBackendId()), 201);
+  return c.json(chats.create(scope, model, activeBackendId(), effort), 201);
 });
 
 app.get("/api/chats/:id", (c) => {
@@ -416,18 +427,22 @@ app.patch("/api/chats/:id", async (c) => {
       scope: z.array(z.string()).optional(),
       title: z.string().trim().min(1).max(120).optional(),
       model: chatModel.optional(),
+      effort: chatEffort.optional(),
     })
     .parse(await c.req.json());
   const id = c.req.param("id");
   if (!chats.get(id)) throw new HttpError(404, "Chat not found");
+  // A model and an effort are in the words of the backend that is active when they are chosen.
+  const ofBackend = patch.model !== undefined || patch.effort !== undefined;
   if (!isChatBusy(id)) {
-    updateChat(id, patch.model === undefined ? patch : { ...patch, backend: activeBackendId() });
+    updateChat(id, ofBackend ? { ...patch, backend: activeBackendId() } : patch);
   } else {
     // While an answer is being written, the chat's backend and session are in use and stay as they
-    // are; the answer settles them when it ends. A model of the same backend can be chosen for the
-    // next question, but a model of another backend would take the session away from under the answer.
-    if (patch.model !== undefined && chats.backendOf(id) !== activeBackendId()) {
-      throw new HttpError(409, "This chat is being answered, and the model belongs to another agent backend. Choose it when the answer is finished.");
+    // are; the answer settles them when it ends. A model or an effort of the same backend can be
+    // chosen for the next question, but one of another backend would take the session away from
+    // under the answer.
+    if (ofBackend && chats.backendOf(id) !== activeBackendId()) {
+      throw new HttpError(409, "This chat is being answered by another agent backend than the one chosen in Settings. Choose its model and effort when the answer is finished.");
     }
     chats.update(id, patch);
   }

@@ -13,6 +13,7 @@ import {
 } from "@opencode-ai/sdk/v2/client";
 import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { DATA_DIR, OPENCODE_PATH, OPENCODE_WORKDIR } from "../config.ts";
+import { applicableEffort, sortEfforts } from "./effort.ts";
 import { denial, pathGuard, type PathGuard } from "./guard.ts";
 import { createTurnReducer, errorText, type PermissionQuestion } from "./opencode-events.ts";
 import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
@@ -257,6 +258,13 @@ function splitModel(value: string): { providerID: string; modelID: string } | nu
   return slash > 0 && slash < value.length - 1 ? { providerID: value.slice(0, slash), modelID: value.slice(slash + 1) } : null;
 }
 
+/**
+ * The effort levels of an OpenCode model are its variants: named sets of provider options
+ * ("low", "high", "max", …) that OpenCode builds from what the model takes at its provider.
+ */
+export const variantEfforts = (variants: Record<string, Record<string, unknown> | undefined> | undefined): string[] =>
+  sortEfforts(Object.entries(variants ?? {}).flatMap(([name, variant]) => (variant?.disabled === true ? [] : [name])));
+
 async function loadModels(srv: Server): Promise<ModelList> {
   const res = await srv.client.config.providers();
   if (res.error || !res.data) throw new AgentError("OpenCode did not return its provider list.");
@@ -269,6 +277,7 @@ async function loadModels(srv: Server): Promise<ModelList> {
         resolved: null,
         alias: false,
         group: provider.name,
+        efforts: variantEfforts(model.variants),
       }))
       .sort((a, b) => a.label.localeCompare(b.label)),
   );
@@ -278,6 +287,8 @@ async function loadModels(srv: Server): Promise<ModelList> {
     defaultModel: null,
     selectionRequired: false,
     customAllowed: false,
+    // Which model OpenCode falls back on is not known here, and so neither are its variants.
+    defaultEfforts: [],
     models: options,
     error: options.length > 0 ? null : "No model provider is connected in OpenCode on this machine. Run the agent check for how to connect one.",
   };
@@ -379,10 +390,12 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
     stopIfCancelled();
 
     let model: { providerID: string; modelID: string } | undefined;
+    let variant: string | null = null;
     if (run.model) {
-      const known = (await listModels()).models.some((m) => m.value === run.model);
+      const known = (await listModels()).models.find((m) => m.value === run.model);
       model = (known && splitModel(run.model)) || undefined;
       if (!model) throw new AgentError(`OpenCode does not offer the model "${run.model}" on this machine. Choose a model in Settings.`);
+      variant = applicableEffort(run.effort, known?.efforts ?? []);
     }
 
     let sessionID: string | null = null;
@@ -463,6 +476,7 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
         sessionID: session,
         agent: agentName(run),
         ...(model ? { model } : {}),
+        ...(variant ? { variant } : {}),
         system: systemText(run),
         parts: [{ type: "text", text: run.prompt }],
       });
@@ -522,7 +536,7 @@ const HINT =
   "`GOOGLE_CLOUD_PROJECT` (and `GOOGLE_CLOUD_LOCATION`) and sign in with `gcloud auth application-default login`. " +
   "Run `opencode models` to see what OpenCode can use; if the list is empty, no provider is connected.";
 
-async function checkOpencode(model: string | null): Promise<AgentCheck> {
+async function checkOpencode(model: string | null, effort?: string | null): Promise<AgentCheck> {
   const check: AgentCheck = { ok: false, backend: "opencode", model: null, provider: "OpenCode", version: null, reply: null, error: null, hint: null };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
@@ -536,6 +550,7 @@ async function checkOpencode(model: string | null): Promise<AgentCheck> {
       instructions: "You are a connectivity check. Follow the instruction exactly.",
       plainSystemPrompt: true,
       model,
+      effort,
       maxTurns: 1,
       signal: controller.signal,
       onEvent(event) {

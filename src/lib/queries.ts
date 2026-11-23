@@ -54,10 +54,20 @@ export function useModels() {
       models.find((m) => m.value.toLowerCase() === wanted) ?? models.find((m) => m.alias && m.resolved?.toLowerCase() === wanted)
     );
   };
+  /**
+   * The effort levels of the model a run would use: the one named, otherwise the one from Settings,
+   * otherwise the backend's default. A model that is not in the list has none to offer.
+   */
+  const effortsOf = (model: string | null | undefined): string[] => {
+    const chosen = model || settings?.model;
+    return chosen ? (find(chosen)?.efforts ?? []) : (list?.defaultEfforts ?? []);
+  };
   return {
     ...query,
     models,
     find,
+    effortsOf,
+    defaultEfforts: list?.defaultEfforts ?? [],
     defaultModel: list?.defaultModel ?? null,
     selectionRequired: list?.selectionRequired ?? false,
     customAllowed: list?.customAllowed ?? true,

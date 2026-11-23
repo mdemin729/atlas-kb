@@ -31,7 +31,7 @@ function replay(events: Event[], options: { streamText?: boolean; maxTurns?: num
     const e = action.event;
     if (e.type === "tool") return `tool ${e.tool} ${e.path ? path.relative(CWD, e.path).split(path.sep).join("/") || "." : "-"} ${e.pattern ?? "-"}`;
     if (e.type === "text" || e.type === "text-delta") return `${e.type} ${JSON.stringify(e.text)}`;
-    if (e.type === "init") return `init ${e.sessionId} ${e.model}`;
+    if (e.type === "init") return `init ${e.sessionId} ${e.model}${e.effort ? ` at ${e.effort}` : ""}`;
     return e.type;
   };
   const lines = events.map((one) => {
@@ -40,6 +40,12 @@ function replay(events: Event[], options: { streamText?: boolean; maxTurns?: num
   });
   return { lines, steps: reducer.steps };
 }
+
+test("a turn is announced with the variant OpenCode writes the message with", () => {
+  const withVariant = event("message.updated", { sessionID: SESSION, info: { id: "msg_a", role: "assistant", providerID: "provider", modelID: "model", variant: "high" } });
+  assert.deepEqual(replay([withVariant]).lines, ["init ses_this provider/model at high"]);
+  assert.deepEqual(replay([message("msg_a")]).lines, ["init ses_this provider/model"], "a message without a variant runs at the model's own default");
+});
 
 test("a turn is announced once, each tool call is reported once, and streamed text arrives in its pieces", () => {
   const { lines, steps } = replay([

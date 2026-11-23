@@ -3,7 +3,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import type { PermissionRule } from "@opencode-ai/sdk/v2/client";
 import { pathGuard } from "../server/agents/guard.ts";
-import { permitted, serverConfig, SESSION_RULES } from "../server/agents/opencode.ts";
+import { permitted, serverConfig, SESSION_RULES, variantEfforts } from "../server/agents/opencode.ts";
 import { makeFixture } from "./fixture.ts";
 
 // What Atlas tells OpenCode, without starting it: the rules of its agents and sessions, and the
@@ -117,4 +117,15 @@ test("permission questions are answered by the path guard", async () => {
 
   const readOnly = pathGuard({ cwd: fx.repo });
   assert.equal(await permitted(readOnly, { id: "per_2", sessionID: "ses_1", permission: "edit", patterns: [], metadata: { filepath: path.join(fx.out, "page.md") }, always: [] }, workdir), false);
+});
+
+test("the effort levels of a model are its variants, lowest first", () => {
+  assert.deepEqual(variantEfforts({ max: { reasoningEffort: "max" }, low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } }), ["low", "high", "max"]);
+  assert.deepEqual(
+    variantEfforts({ xhigh: {}, none: {}, medium: {}, minimal: {}, thinking: {}, low: { disabled: true } }),
+    ["none", "minimal", "medium", "xhigh", "thinking"],
+    "a variant that is switched off is not offered, and a name of the provider's own comes last",
+  );
+  assert.deepEqual(variantEfforts({}), []);
+  assert.deepEqual(variantEfforts(undefined), [], "a model without variants has no levels");
 });

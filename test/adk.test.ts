@@ -4,7 +4,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from "@google/adk";
 import { REMOVED, WRITTEN } from "../server/agents/adk-context.ts";
-import { createAdkBackend } from "../server/agents/adk.ts";
+import { createAdkBackend, thinkingConfig, thinkingLevels } from "../server/agents/adk.ts";
 import type { AgentEvent, AgentRun } from "../server/agents/types.ts";
 import { db } from "../server/db.ts";
 import { CANARY, makeFixture, SECRET } from "./fixture.ts";
@@ -405,4 +405,41 @@ test("the connectivity check reports a reply, or the error with a hint", async (
   const unconfigured = await createAdkBackend().check("some-model");
   assert.ok(!unconfigured.ok && unconfigured.reply === null && unconfigured.error && unconfigured.hint, "no provider: an error and a hint, not an exception");
   assert.equal(unconfigured.provider, "Not configured");
+});
+
+test("the thinking levels of a Gemini model follow its generation and family", () => {
+  const levels = (model: string) => thinkingLevels(model).join(" ");
+  assert.equal(levels("gemini-2.0-flash"), "", "a model from before thinking has none");
+  assert.equal(levels("gemini-2.5-pro"), "low medium high");
+  assert.equal(levels("gemini-3-flash-preview"), "minimal low medium high");
+  assert.equal(levels("gemini-3.1-pro-preview"), "low medium high", "minimal is for the Flash models");
+  assert.equal(levels("gemini-3.5-flash-lite"), "minimal low medium high");
+  assert.equal(levels("gemini-3.6-flash"), "minimal low medium high");
+  assert.equal(levels("gemini-3.7-flash"), "low medium high", "later Flash models no longer take minimal");
+  assert.equal(levels("gemini-3.8-flash"), "low medium high");
+  assert.equal(levels("gemini-4-argon"), "low medium high");
+  assert.equal(levels("gemini-4-hydrogen"), "low medium high xhigh");
+  assert.equal(levels("GEMINI-4-Neon"), "low medium high xhigh", "a model id is not case-sensitive");
+  assert.equal(levels("gemini-omni-1.2-flash"), "", "a name that is not a generation and a family");
+  assert.equal(levels("some-other-model"), "");
+
+  assert.deepEqual(thinkingConfig("gemini-3.8-flash", "high"), { thinkingLevel: "HIGH" });
+  assert.deepEqual(thinkingConfig("gemini-4-hydrogen", "xhigh"), { thinkingLevel: "XHIGH" });
+  assert.deepEqual(thinkingConfig("gemini-2.5-flash", "low"), { thinkingBudget: 1024 }, "a 2.5 model takes a budget, not a level");
+});
+
+test("a run thinks at the level it is given when the model takes it, and at the model's own otherwise", async () => {
+  const thinking = async (modelName: string, effort: string | null | undefined) => {
+    events.length = 0;
+    model = new Scripted([[{ text: "ok" }]]);
+    await backend.run({ ...chat, persistSession: false, model: modelName, effort, prompt: "x", signal: signal() });
+    const init = events.find((event) => event.type === "init");
+    return [model.requests[0].config?.thinkingConfig ?? null, init?.type === "init" ? init.effort : "no init"];
+  };
+  assert.deepEqual(await thinking("gemini-3.8-flash", "high"), [{ thinkingLevel: "HIGH" }, "high"]);
+  assert.deepEqual(await thinking("gemini-3.8-flash", null), [null, null], "without a level nothing is sent, and the model decides");
+  assert.deepEqual(await thinking("gemini-3.8-flash", "minimal"), [null, null], "a level this model does not take is left out, not sent to be refused");
+  assert.deepEqual(await thinking("gemini-3.6-flash", "minimal"), [{ thinkingLevel: "MINIMAL" }, "minimal"]);
+  assert.deepEqual(await thinking("gemini-2.5-pro", "medium"), [{ thinkingBudget: 8192 }, "medium"]);
+  assert.deepEqual(await thinking("scripted", "high"), [null, null], "a model whose levels are not known gets none");
 });

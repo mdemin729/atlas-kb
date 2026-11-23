@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, test } from "node:test";
-import { sandboxOptions } from "../server/agents/claude.ts";
+import type { ModelList, ModelOption } from "../shared/types.ts";
+import { effortFor, sandboxOptions } from "../server/agents/claude.ts";
 import { makeFixture } from "./fixture.ts";
 
 // What Atlas tells Claude Code, without starting it: the tools of a run, the settings it may load
@@ -53,4 +54,28 @@ test("a tool that is not one of the five is refused whatever it asks", async () 
   }
   assert.equal(await decide(reading, "Write", { file_path: path.join(fx.out, "page.md") }), "deny", "a read-only run cannot write, even where a writing run could");
   assert.equal(await decide(reading, "Read", { file_path: path.join(fx.out, "page.md") }), "deny", "nor read a directory it was not given");
+});
+
+test("a run is given an effort only when its model takes that level", async () => {
+  const option = (value: string, resolved: string | null, efforts: string[]): ModelOption => ({ value, label: value, description: "", resolved, alias: !!resolved, group: null, efforts });
+  const list: ModelList = {
+    backend: "claude",
+    defaultModel: "Newest",
+    selectionRequired: false,
+    customAllowed: true,
+    defaultEfforts: ["low", "medium", "high"],
+    error: null,
+    models: [option("opus", "claude-opus-9", ["low", "medium", "high", "xhigh", "max"]), option("claude-haiku-1", null, [])],
+  };
+  const effort = (model: string | null, level: string | null | undefined) => effortFor(model, level, Promise.resolve(list));
+  assert.equal(await effort("opus", "xhigh"), "xhigh");
+  assert.equal(await effort("Opus", "max"), "max", "an alias is not case-sensitive");
+  assert.equal(await effort("claude-opus-9", "xhigh"), "xhigh", "the id an alias stands for has the levels of the alias");
+  assert.equal(await effort("claude-haiku-1", "high"), null, "a model without levels runs at its own default");
+  assert.equal(await effort(null, "high"), "high", "without a model the levels are those of the default model");
+  assert.equal(await effort(null, "max"), null);
+  assert.equal(await effort("opus", null), null);
+  assert.equal(await effort("opus", ""), null);
+  assert.equal(await effort("a-model-typed-by-hand", "max"), "max", "an unlisted model is left to Claude Code, which lowers a level it does not take");
+  assert.equal(await effort("a-model-typed-by-hand", "turbo"), null, "but only a level Claude Code knows is passed on");
 });

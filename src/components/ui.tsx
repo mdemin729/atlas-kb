@@ -90,7 +90,8 @@ export function Label({ className, ...props }: ComponentProps<"label">) {
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
-    <div className="grid min-w-0 gap-1.5">
+    // content-start: next to a taller field in the same row, the extra height stays below instead of spreading the label and the control apart.
+    <div className="grid min-w-0 content-start gap-1.5">
       <Label>{label}</Label>
       {children}
       {hint && <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>}

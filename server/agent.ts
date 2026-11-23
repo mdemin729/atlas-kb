@@ -27,13 +27,13 @@ const activeBackend = (): AgentBackend => BACKENDS[getSettings().backend] ?? cla
 export const activeBackendId = (): AgentBackendId => activeBackend().id;
 
 /**
- * The backend and model chosen in Settings, read together. A caller that holds a session or a model
- * of its own takes this once and passes `backend` on to `runAgent`, so that a change in Settings
- * halfway cannot hand one backend's session to another.
+ * The backend, model and effort chosen in Settings, read together. A caller that holds a session or
+ * a model of its own takes this once and passes `backend` on to `runAgent`, so that a change in
+ * Settings halfway cannot hand one backend's session to another.
  */
-export function agentSelection(): { backend: AgentBackendId; model: string | null } {
+export function agentSelection(): { backend: AgentBackendId; model: string | null; effort: string | null } {
   const settings = getSettings();
-  return { backend: (BACKENDS[settings.backend] ?? claudeBackend).id, model: settings.model || null };
+  return { backend: (BACKENDS[settings.backend] ?? claudeBackend).id, model: settings.model || null, effort: settings.effort || null };
 }
 
 /**
@@ -49,8 +49,8 @@ export function notReady(ownModel?: string | null): string | null {
 
 export function runAgent(run: AgentRun): Promise<AgentResult> {
   if (run.backend) return BACKENDS[run.backend].run(run);
-  const { backend, model } = agentSelection();
-  return BACKENDS[backend].run({ ...run, backend, model: run.model || model });
+  const { backend, model, effort } = agentSelection();
+  return BACKENDS[backend].run({ ...run, backend, model: run.model || model, effort: run.effort || effort });
 }
 
 /** Lets a backend free a session nobody will resume. Never fails: at worst the session stays where it is. */
@@ -72,13 +72,17 @@ export async function listModels(refresh = false): Promise<ModelList> {
       selectionRequired: backend.requiresModel?.() ?? false,
       // Typing an id is the way out while the list is unavailable.
       customAllowed: true,
+      defaultEfforts: [],
       models: [],
       error: ((e as Error).message ?? String(e)).split("\n")[0].slice(0, 400),
     };
   }
 }
 
-export const checkAgent = (): Promise<AgentCheck> => activeBackend().check(getSettings().model || null);
+export function checkAgent(): Promise<AgentCheck> {
+  const { backend, model, effort } = agentSelection();
+  return BACKENDS[backend].check(model, effort);
+}
 
 export const describeProvider = (): Promise<string> => activeBackend().describeProvider().catch(() => "unknown");
 

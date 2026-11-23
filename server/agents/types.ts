@@ -7,7 +7,8 @@ import type { AgentBackendId, AgentCheck, ModelList, TokenUsage } from "../../sh
 export type ToolName = "Read" | "Glob" | "Grep" | "Write" | "Edit";
 
 export type AgentEvent =
-  | { type: "init"; sessionId: string; model: string }
+  /** The run has started. `effort` is the level it runs at; null when the model is left at its own default. */
+  | { type: "init"; sessionId: string; model: string; effort: string | null }
   /** A text block started (used to separate paragraphs while streaming). */
   | { type: "text-start" }
   | { type: "text-delta"; text: string }
@@ -47,6 +48,12 @@ export interface AgentRun {
   backend?: AgentBackendId;
   /** Model for this run, in the backend's notation; when omitted, the model from Settings is used. */
   model?: string | null;
+  /**
+   * How hard the model should think: one of the levels the backend lists for the model
+   * (`ModelOption.efforts`). A backend applies it only when the model takes it, and otherwise
+   * leaves the model at its own default, as it does when this is omitted.
+   */
+  effort?: string | null;
   /** Session id returned by an earlier run of the same backend. */
   resume?: string | null;
   persistSession?: boolean;
@@ -93,8 +100,8 @@ export interface AgentBackend {
    * or thrown — the caller turns an exception into an empty list with that error.
    */
   listModels(refresh?: boolean): Promise<ModelList>;
-  /** A one-turn round trip that proves the harness can start and reach its model provider. */
-  check(model: string | null): Promise<AgentCheck>;
+  /** A one-turn round trip that proves the harness can start and reach its model provider, at the effort a run would use. */
+  check(model: string | null, effort?: string | null): Promise<AgentCheck>;
   /** Which model provider the harness will use, as far as it can be told without calling a model. */
   describeProvider(): Promise<string>;
   /** Version of the harness installed on this machine; null when it cannot be found. */

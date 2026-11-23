@@ -13,6 +13,8 @@ This page is the checklist for adding another backend and the table of how the e
 | Where the path guard is asked | `canUseTool` | permission questions over the event stream | inside each tool |
 | Model list | asked from the harness | providers of the running server | asked from the provider and probed |
 | Model when none is chosen | harness default | harness default | none: `requiresModel` |
+| Effort levels of a model | reported by the harness | the model's variants | a rule by generation (`thinkingLevels`) |
+| How a level is applied | the `effort` option | `variant` of the prompt | `thinkingConfig` of the agent |
 | Cost | reported | reported, 0 when the price is unknown | not reported (`null`) |
 | Token counts | reported | reported | reported |
 | Sessions | files of the harness | storage of the harness, disposed | the Atlas database (`adk-sessions.ts`), disposed |
@@ -26,7 +28,8 @@ This page is the checklist for adding another backend and the table of how the e
    exports an `AgentBackend`, and add it to `BACKENDS` in `server/agent.ts`. The UI needs no change: it
    lists what `/api/system` returns.
 2. **Implement `run`.** It runs one prompt to completion.
-   - Events: `init` once, with the session id and the model actually used; `tool` for every tool call,
+   - Events: `init` once, with the session id, the model actually used and the effort the run has
+     (`null` at the model's own default); `tool` for every tool call,
      under the common names (`Read`, `Glob`, `Grep`, `Write`, `Edit`) with an absolute `path` and the
      `pattern`, including calls that are refused; `text` for every complete block of text; `text-start`
      and `text-delta` as well when `streamText` is set; `retry` when the backend itself waits and
@@ -35,7 +38,9 @@ This page is the checklist for adding another backend and the table of how the e
    - Result: the final text, `costUsd` (`null` when the harness reports no price, never a guess),
      `tokens`, `numTurns`, and `sessionId` only when `persistSession` is set.
    - `model` is already resolved: a model in this backend's notation, or nothing for the harness
-     default. `resume` is a session id this backend returned earlier; one that no longer exists starts a
+     default. `effort` is one of the levels this backend listed, but possibly for another model:
+     apply it only when the model in use takes it (`applicableEffort`), and never let a level that
+     does not fit fail the run. `resume` is a session id this backend returned earlier; one that no longer exists starts a
      new session instead of failing.
    - `cwd` is the directory the instructions call the current working directory. If the harness cannot
      start there, say so in the system prompt, as `opencode.ts` does.
@@ -65,8 +70,11 @@ This page is the checklist for adding another backend and the table of how the e
    the harness has no default of its own; set `customAllowed` when an id that is not listed can work.
    The list may be remembered, but `listModels(true)` must ask again. When it is empty, stale or could
    not be checked in full, say why in `error`: that sentence is shown under the model in Settings.
+   Give every model its effort levels (`efforts`, lowest first, in the harness's own words, empty when
+   it has none) and the list those of the default model (`defaultEfforts`). Take them from the harness
+   when it reports them; the pickers in Settings and Ask show exactly this.
 5. **Implement `check`, `describeProvider` and `version`.** `check` is a one-turn round trip with a
-   deadline that returns the error and a hint instead of throwing; the other two are cheap and are
+   deadline, at the effort a run would use, that returns the error and a hint instead of throwing; the other two are cheap and are
    called for every backend when Settings opens.
 6. **Implement `disposeSession`** if a session holds memory or storage that would otherwise stay.
 7. **Take the provider from the environment.** No credentials, login flow or model id in code. Put
