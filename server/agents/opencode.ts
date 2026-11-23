@@ -7,15 +7,15 @@ import { fileURLToPath } from "node:url";
 import {
   createOpencodeClient,
   type Config,
-  type Event,
   type OpencodeClient,
   type PermissionConfig,
   type PermissionRuleset,
 } from "@opencode-ai/sdk/v2/client";
 import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { DATA_DIR, OPENCODE_PATH, OPENCODE_WORKDIR } from "../config.ts";
-import { denial, pathGuard, resolveToolPath, type PathGuard } from "./guard.ts";
-import { AgentError, type AgentBackend, type AgentResult, type AgentRun, type ToolName } from "./types.ts";
+import { denial, pathGuard, type PathGuard } from "./guard.ts";
+import { createTurnReducer, errorText, type PermissionQuestion } from "./opencode-events.ts";
+import { AgentError, type AgentBackend, type AgentResult, type AgentRun } from "./types.ts";
 
 // OpenCode (opencode.ai), driven through `opencode serve` and its HTTP API. OpenCode is not bundled:
 // it must be installed and have at least one model provider configured on this machine.
@@ -306,8 +306,6 @@ async function describeProvider(): Promise<string> {
 
 // --------------------------------------------------------------------- run
 
-type AskProps = Extract<Event, { type: "permission.asked" }>["properties"];
-
 const strings = (value: unknown): string[] =>
   typeof value === "string" && value ? [value] : Array.isArray(value) ? value.flatMap(strings) : [];
 
@@ -330,7 +328,7 @@ function editTargets(metadata: Record<string, unknown>): string[] {
  * asks about the path as the model wrote it and then follows links when it reads, so the guard's
  * check of the real location is what stops a link inside a repository that points out of it.
  */
-export async function permitted(guard: PathGuard, ask: AskProps, workdir: string): Promise<boolean> {
+export async function permitted(guard: PathGuard, ask: PermissionQuestion, workdir: string): Promise<boolean> {
   if (ask.permission === "external_directory") {
     const target =
       strings(ask.metadata.filepath)[0] ?? strings(ask.metadata.parentDir)[0] ?? ask.patterns[0]?.replace(/[\\/]\*+$/, "");
@@ -344,15 +342,6 @@ export async function permitted(guard: PathGuard, ask: AskProps, workdir: string
   }
   return false;
 }
-
-const TOOL_NAMES: Record<string, ToolName> = {
-  read: "Read",
-  glob: "Glob",
-  grep: "Grep",
-  write: "Write",
-  edit: "Edit",
-  apply_patch: "Edit",
-};
 
 /** OpenCode starts in an empty directory, so the prompts' "current working directory" has to be spelled out. */
 function systemText(run: AgentRun): string {
@@ -368,11 +357,6 @@ function systemText(run: AgentRun): string {
       : "This session is read-only.",
   ].join("\n");
 }
-
-const errorText = (error: unknown): string => {
-  const e = error as { name?: string; data?: { message?: string }; message?: string } | undefined;
-  return e?.data?.message || e?.message || e?.name || "unknown error";
-};
 
 function explain(message: string): string {
   if (/auth|credential|api key|401|403|unauthori|not logged in|no provider/i.test(message)) {
@@ -444,79 +428,26 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
       let connected!: () => void;
       const ready = new Promise<void>((resolve) => (connected = resolve));
       const readyTimer = setTimeout(connected, 5_000);
-      const assistantMessages = new Set<string>();
-      const textParts = new Map<string, number>(); // part id -> characters already streamed
-      const finishedText = new Set<string>();
-      const reportedTools = new Set<string>();
-      let announced = false;
-      let sawBusy = false;
-      let steps = 0;
+      const reducer = createTurnReducer({ session, cwd: run.cwd, streamText: run.streamText, maxTurns: run.maxTurns });
 
+      // What the events mean is decided in opencode-events.ts; this loop does what they call for.
       const pump = (async () => {
         for await (const event of events.stream) {
           connected();
-          if (!("properties" in event) || (event.properties as { sessionID?: string }).sessionID !== session) continue;
+          const actions = reducer.handle(event);
+          if (!actions) continue; // another session's event, or one about the server
           lastEvent = Date.now();
-
-          if (event.type === "permission.asked") {
-            const ok = !cancelled && (await permitted(guard, event.properties, workdir).catch(() => false));
-            await client.permission
-              .reply({ requestID: event.properties.id, reply: ok ? "once" : "reject", ...(ok ? {} : { message: denial(policy) }) })
-              .catch(() => {});
-          } else if (event.type === "message.updated") {
-            const info = event.properties.info;
-            if (info.role !== "assistant") continue;
-            assistantMessages.add(info.id);
-            if (!announced) {
-              announced = true;
-              run.onEvent({ type: "init", sessionId: session, model: `${info.providerID}/${info.modelID}` });
-            }
-          } else if (event.type === "message.part.updated") {
-            const part = event.properties.part;
-            if (!assistantMessages.has(part.messageID)) continue;
-            if (part.type === "tool") {
-              const state = part.state;
-              if (state.status === "pending" || reportedTools.has(part.id)) continue;
-              reportedTools.add(part.id);
-              const input = state.input as Record<string, unknown>;
-              const raw = input.filePath ?? input.path;
-              run.onEvent({
-                type: "tool",
-                tool: TOOL_NAMES[part.tool] ?? part.tool,
-                path: raw ? resolveToolPath(raw, run.cwd) : null,
-                pattern: typeof input.pattern === "string" ? input.pattern : null,
-              });
-            } else if (part.type === "text") {
-              if (!textParts.has(part.id)) {
-                textParts.set(part.id, 0);
-                if (run.streamText) run.onEvent({ type: "text-start" });
-              }
-              if (part.time?.end && !finishedText.has(part.id)) {
-                finishedText.add(part.id);
-                // Some providers deliver a block whole; whatever was not streamed is sent now.
-                const streamed = textParts.get(part.id) ?? 0;
-                if (run.streamText && part.text.length > streamed) run.onEvent({ type: "text-delta", text: part.text.slice(streamed) });
-                if (part.text.trim()) run.onEvent({ type: "text", text: part.text });
-              }
-            } else if (part.type === "step-finish") {
-              steps++;
-              if (run.maxTurns && steps >= run.maxTurns && part.reason === "tool-calls") {
-                failure ??= "The agent ran out of turns before finishing.";
-                abortSession();
-              }
-            }
-          } else if (event.type === "message.part.delta") {
-            const { partID, field, delta } = event.properties;
-            if (field !== "text" || !textParts.has(partID) || finishedText.has(partID)) continue;
-            textParts.set(partID, (textParts.get(partID) ?? 0) + delta.length);
-            if (run.streamText) run.onEvent({ type: "text-delta", text: delta });
-          } else if (event.type === "session.error") {
-            const error = event.properties.error;
-            if (error?.name !== "MessageAbortedError") failure ??= errorText(error);
-          } else if (event.type === "session.status") {
-            // "idle" is only the end of this prompt once the session has been busy with it.
-            if (event.properties.status.type !== "idle") sawBusy = true;
-            else if (sawBusy) return;
+          for (const action of actions) {
+            if (action.do === "emit") run.onEvent(action.event);
+            else if (action.do === "answer") {
+              // Anything that cannot be decided is refused, and so is everything once the run is cancelled.
+              const ok = !cancelled && (await permitted(guard, action.question, workdir).catch(() => false));
+              await client.permission
+                .reply({ requestID: action.question.id, reply: ok ? "once" : "reject", ...(ok ? {} : { message: denial(policy) }) })
+                .catch(() => {});
+            } else if (action.do === "fail") failure ??= action.reason;
+            else if (action.do === "abort") abortSession();
+            else return; // the prompt has been dealt with
           }
         }
         if (!stream.signal.aborted) failure ??= "Lost the connection to OpenCode.";
@@ -569,7 +500,7 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
         text,
         costUsd,
         tokens: tokens.input + tokens.output > 0 ? tokens : null,
-        numTurns: steps,
+        numTurns: reducer.steps,
         durationMs: Date.now() - started,
       };
     } finally {

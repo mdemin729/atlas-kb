@@ -22,8 +22,8 @@ There is no linter. Verify a change with `npm run typecheck`, `npm test` and by 
 a server change.
 
 The tests in `test/` cover the server side that guards an agent: the path rule, the file tools, each
-backend's sandbox configuration, the Google ADK loop with a scripted model, and what Settings and chats
-keep per backend. They run on `node:test` with no framework, each file in its own process with a
+backend's sandbox configuration, the Google ADK loop with a scripted model, OpenCode's event stream
+replayed from fixtures, and what Settings and chats keep per backend. They run on `node:test` with no framework, each file in its own process with a
 temporary data directory (`test/setup.ts`), and never call a model. The UI and the job pipeline have no
 tests. `npm run test:live` runs one scenario per backend against the real harness and a real model, and
 only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TEST_OPENCODE_MODEL`,
@@ -106,6 +106,12 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
 - **ADK is loaded on first use.** `adk.ts` imports `@google/adk` dynamically (it takes about a second and
   brings some two hundred packages) and only its types statically. Keep it that way, so that the other
   backends do not pay for it at server start.
+- **What OpenCode's events mean is decided in one place.** `opencode-events.ts` reads the event stream
+  of a turn without doing anything: an event goes in, and what the backend must do comes out
+  (report progress, answer a permission question, fail, abort, finish). `opencode.ts` only carries
+  those actions out. A change in how a turn is followed (what counts as its end, how text is put
+  together, when the turn limit applies) goes there, with a replayed case in
+  `test/opencode-events.test.ts`; the stored messages remain the record of a turn's result.
 - **OpenCode runs under `opencode-supervisor.ts`, started detached.** That is what stops `opencode serve`
   when the Atlas process is killed (a `node --watch` restart, a closed terminal). Spawning OpenCode
   directly, or the supervisor without `detached`, leaves an orphan server on Windows after every restart.
