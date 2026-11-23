@@ -112,8 +112,10 @@ the backend's own words, and no level means the model decides:
 A level belongs to its backend like the model does, and a level the model in use does not take is not
 applied: a chat's own level then gives way to the one from Settings, and when that does not fit either,
 the model runs at its own default. A higher level is slower and uses more tokens. The level an answer
-was written at is shown under it next to the model, and a job names it in its log. A model id typed in
-by hand has no levels to choose from.
+was written at is shown under it next to the model, and a job names the level it starts with in its
+log. Claude Code says which level a model runs at when none is chosen, so an answer at the default
+shows that level too; OpenCode and Gemini do not say, and an answer at their default shows none. A
+model id typed in by hand has no levels to choose from.
 
 | Variable | Meaning |
 | --- | --- |

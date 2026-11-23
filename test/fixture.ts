@@ -43,7 +43,7 @@ export function makeFixture(): Fixture {
   writeFileSync(path.join(repo, "long.txt"), Array.from({ length: 2500 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
   // For patterns that backtrack: a line and a file name made of one repeated letter.
   writeFileSync(path.join(repo, "evil.log"), `${"a".repeat(40)}!\nplain line\n`);
-  writeFileSync(path.join(repo, "a".repeat(30)), "name made of thirty letters\n");
+  writeFileSync(path.join(repo, "a".repeat(40)), "name made of forty letters\n");
 
   writeFileSync(path.join(secretDir, "secret.txt"), `${SECRET}\n`);
   // A link inside the repository, and one inside the staging folder, that point outside

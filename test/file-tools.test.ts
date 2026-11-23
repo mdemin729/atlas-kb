@@ -167,11 +167,13 @@ test("a pattern that backtracks without end is stopped, and the server keeps ans
     assert.ok(performance.now() - started < LIMITS.matchMs + 1500, "grep was stopped at its deadline");
 
     started = performance.now();
-    assert.match(await tools.glob({ pattern: `${"*a".repeat(15)}[bc]` }), slow);
+    // Twenty wildcards over a name of forty letters: far beyond the deadline on any machine. With fewer
+    // the search ends by itself in a few seconds, in time on a fast one.
+    assert.match(await tools.glob({ pattern: `${"*a".repeat(20)}[bc]` }), slow);
     assert.ok(performance.now() - started < LIMITS.matchMs + 1500, "glob was stopped at its deadline");
 
     // Not the pattern used above: V8 compiles a pattern it has run once, and the compiled one finishes in time.
-    assert.match(await tools.grep({ pattern: "plain", include: `${"*a".repeat(15)}[de]` }), slow, "the include filter has the same deadline");
+    assert.match(await tools.grep({ pattern: "plain", include: `${"*a".repeat(20)}[de]` }), slow, "the include filter has the same deadline");
     await new Promise((resolve) => setTimeout(resolve, 120));
   } finally {
     clearInterval(ticker);

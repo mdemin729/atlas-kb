@@ -523,6 +523,8 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
     return {
       sessionId: run.persistSession ? session : null,
       text,
+      // Gemini does not say which level a model thinks at when none is set.
+      effort,
       costUsd: null,
       tokens: tokens.input + tokens.output > 0 ? tokens : null,
       numTurns: turns,

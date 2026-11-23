@@ -93,6 +93,23 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
     ...(CLAUDE_PATH ? { pathToClaudeCodeExecutable: CLAUDE_PATH } : {}),
   };
 
+  // Claude Code names the level of a session only to its hooks, when a turn ends: the one that was
+  // asked for, lowered where the model or the organisation allows less, or the model's own default.
+  // This callback is Atlas's own and decides nothing; hooks of an analysed repository are never loaded.
+  let reported: string | null = null;
+  options.hooks = {
+    Stop: [
+      {
+        hooks: [
+          async (input) => {
+            reported = input.effort?.level ?? reported;
+            return {};
+          },
+        ],
+      },
+    ],
+  };
+
   let sessionId: string | null = null;
   let lastText = "";
   let result: AgentResult | null = null;
@@ -102,9 +119,7 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
     for await (const message of query({ prompt: run.prompt, options })) {
       if (message.type === "system" && message.subtype === "init") {
         sessionId = message.session_id;
-        // Claude Code may lower a level (a model that is not listed, a limit of the organisation). When
-        // it says which level the session has, that is the one to report; not every host is told.
-        run.onEvent({ type: "init", sessionId, model: message.model, effort: effort && message.effort !== undefined ? message.effort : effort });
+        run.onEvent({ type: "init", sessionId, model: message.model, effort });
       } else if (message.type === "stream_event" && message.parent_tool_use_id === null) {
         const ev = message.event;
         if (ev.type === "content_block_start" && ev.content_block.type === "text") run.onEvent({ type: "text-start" });
@@ -134,6 +149,7 @@ async function runClaude(run: AgentRun): Promise<AgentResult> {
             // A session that was not persisted cannot be resumed, so its id is of no use to the caller.
             sessionId: run.persistSession ? sessionId : null,
             text: message.result || lastText,
+            effort: reported ?? effort,
             costUsd: message.total_cost_usd ?? null,
             tokens: totalTokens(message.modelUsage),
             numTurns: message.num_turns ?? null,

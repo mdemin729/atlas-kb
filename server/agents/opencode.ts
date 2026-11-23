@@ -493,10 +493,12 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
       const turn = all.slice(all.findLastIndex((m) => m.info.role === "user") + 1);
       let costUsd = 0;
       let text = "";
+      let written: string | null = null; // the variant OpenCode says the turn was written with
       const tokens: TokenUsage = { input: 0, output: 0 };
       for (const message of turn) {
         if (message.info.role !== "assistant") continue;
         costUsd += message.info.cost ?? 0;
+        written = message.info.variant || written;
         const used = message.info.tokens;
         if (used) {
           tokens.input += used.input + (used.cache?.read ?? 0) + (used.cache?.write ?? 0);
@@ -512,6 +514,7 @@ async function runOpencode(run: AgentRun): Promise<AgentResult> {
       return {
         sessionId: run.persistSession ? session : null,
         text,
+        effort: written,
         costUsd,
         tokens: tokens.input + tokens.output > 0 ? tokens : null,
         numTurns: reducer.steps,

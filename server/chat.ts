@@ -141,7 +141,8 @@ export async function answer(
       tokens: result.tokens,
       durationMs: Date.now() - started,
       model: usedModel,
-      effort: usedEffort,
+      // What the run says it was at when it ended; a backend may only know then (the model's own default).
+      effort: result.effort ?? usedEffort,
     });
     updateChat(chatId, { sessionId: result.sessionId, backend });
     send({ type: "done", message, chat: chats.get(chatId)! });

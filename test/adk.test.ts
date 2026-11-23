@@ -438,8 +438,9 @@ test("a run thinks at the level it is given when the model takes it, and at the 
   const thinking = async (modelName: string, effort: string | string[] | null | undefined) => {
     events.length = 0;
     model = new Scripted([[{ text: "ok" }]]);
-    await backend.run({ ...chat, persistSession: false, model: modelName, effort, prompt: "x", signal: signal() });
+    const result = await backend.run({ ...chat, persistSession: false, model: modelName, effort, prompt: "x", signal: signal() });
     const init = events.find((event) => event.type === "init");
+    assert.equal(result.effort, init?.type === "init" ? init.effort : "no init", "the result names the level the run began with");
     return [model.requests[0].config?.thinkingConfig ?? null, init?.type === "init" ? init.effort : "no init"];
   };
   assert.deepEqual(await thinking("gemini-3.8-flash", "high"), [{ thinkingLevel: "HIGH" }, "high"]);

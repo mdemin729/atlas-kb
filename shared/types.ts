@@ -156,7 +156,10 @@ export interface ChatMessage {
   durationMs: number | null;
   /** The model that wrote an assistant message, as the agent backend reported it. */
   model: string | null;
-  /** The effort level the answer was written at; null when the model ran at its own default. */
+  /**
+   * The effort level the answer was written at. Null when the model ran at its own default and the
+   * backend does not say which level that is.
+   */
   effort: string | null;
   error: string | null;
   createdAt: string;

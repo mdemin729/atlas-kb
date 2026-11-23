@@ -36,7 +36,9 @@ This page is the checklist for adding another backend and the table of how the e
      repeats a call to the model, and `context` when it shortens the conversation itself (a harness
      that does either on its own has nothing to report).
    - Result: the final text, `costUsd` (`null` when the harness reports no price, never a guess),
-     `tokens`, `numTurns`, and `sessionId` only when `persistSession` is set.
+     `tokens`, `numTurns`, `sessionId` only when `persistSession` is set, and `effort`: the level the
+     run was at as far as the harness says, including the model's own default when it names it
+     (Claude Code tells its Stop hook), and `null` when nobody names it. Never fill it from a table.
    - `model` is already resolved: a model in this backend's notation, or nothing for the harness
      default. `effort` is a level this backend listed, or several in order of preference, but
      possibly for another model: apply the first one the model in use takes (`applicableEffort`),

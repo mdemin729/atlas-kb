@@ -68,6 +68,11 @@ export interface AgentResult {
   sessionId: string | null;
   /** Final text of the run (the last assistant message). */
   text: string;
+  /**
+   * The effort level the run was at, as far as the harness says: the one that was applied, or the
+   * model's own default when the harness names it. Null when the model ran at a default nobody names.
+   */
+  effort: string | null;
   /** What the harness reports; null when it reports nothing, 0 when it knows no price for the model. */
   costUsd: number | null;
   /** Null when the harness reports no token counts. */
