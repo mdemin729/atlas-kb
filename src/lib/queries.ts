@@ -42,7 +42,10 @@ export function useModels() {
   const { data: settings } = useSettings();
   const queryKey = ["models", settings?.backend ?? null];
   const query = useQuery({ queryKey, queryFn: () => api.models(), staleTime: Infinity, enabled: !!settings });
-  const models = query.data?.models ?? [];
+  // The server answers for the backend that is active when it is asked; a list of another backend
+  // (the setting changed on the way) is not shown as this one's.
+  const list = query.data?.backend === settings?.backend ? query.data : undefined;
+  const models = list?.models ?? [];
   /** Matches an alias, a full id, or the id an alias stands for; aliases are not case-sensitive. */
   const find = (value: string | null | undefined) => {
     const wanted = value?.toLowerCase();
@@ -55,11 +58,11 @@ export function useModels() {
     ...query,
     models,
     find,
-    defaultModel: query.data?.defaultModel ?? null,
-    selectionRequired: query.data?.selectionRequired ?? false,
-    customAllowed: query.data?.customAllowed ?? true,
+    defaultModel: list?.defaultModel ?? null,
+    selectionRequired: list?.selectionRequired ?? false,
+    customAllowed: list?.customAllowed ?? true,
     /** Why the list is empty, stale or possibly incomplete, in the backend's words. */
-    listError: query.data?.error ?? null,
+    listError: list?.error ?? null,
     queryKey,
   };
 }

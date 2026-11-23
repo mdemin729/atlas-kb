@@ -56,13 +56,35 @@ export function resolveToolPath(raw: unknown, cwd: string): string {
   return path.resolve(cwd, msys && process.platform === "win32" ? `${msys[1]}:/${msys[2]}` : raw);
 }
 
-/** The real location of a path that may not exist yet: its deepest existing ancestor resolved, plus the rest. */
-export async function realLocation(target: string): Promise<string> {
+/** How many links in a row are followed by hand before a path counts as a loop. */
+const MAX_LINKS = 40;
+
+/**
+ * The real location of a path that may not exist yet: its deepest existing ancestor resolved, plus
+ * the rest. A link whose target does not exist is followed by hand, because a write through it
+ * would create the target. A path that cannot be resolved for any other reason (a loop of links, a
+ * folder that may not be read) has no location: this throws, and the guard refuses the call.
+ */
+export async function realLocation(target: string, links = 0): Promise<string> {
   const rest: string[] = [];
   for (let current = target; ; ) {
     try {
       return path.join(await fs.realpath(current), ...rest.reverse());
-    } catch {
+    } catch (unresolved) {
+      let entry;
+      try {
+        entry = await fs.lstat(current);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw e;
+        entry = null; // nothing is there yet: its location is that of the folder above
+      }
+      if (entry?.isSymbolicLink()) {
+        if (links >= MAX_LINKS) throw unresolved;
+        const pointsTo = path.resolve(path.dirname(current), await fs.readlink(current));
+        return realLocation(path.join(pointsTo, ...rest.reverse()), links + 1);
+      }
+      if (entry) throw unresolved; // it exists, and still cannot be resolved
       const parent = path.dirname(current);
       if (parent === current) return target;
       rest.push(path.basename(current));
@@ -78,6 +100,8 @@ export interface PathGuard {
   mayWrite(target: string): Promise<boolean>;
 }
 
+const located = (decide: () => Promise<boolean>): Promise<boolean> => decide().catch(() => false);
+
 export function pathGuard(run: Roots): PathGuard {
   const policy = pathPolicy(run);
   // The permitted directories are resolved once per run; the target is resolved on every call.
@@ -89,7 +113,8 @@ export function pathGuard(run: Roots): PathGuard {
     }))());
   return {
     policy,
-    mayRead: async (target) => mayRead(policy, target) && mayRead(await real(), await realLocation(target)),
-    mayWrite: async (target) => mayWrite(policy, target) && mayWrite(await real(), await realLocation(target)),
+    // A location that cannot be established is refused, like one that is outside.
+    mayRead: async (target) => mayRead(policy, target) && (await located(async () => mayRead(await real(), await realLocation(target)))),
+    mayWrite: async (target) => mayWrite(policy, target) && (await located(async () => mayWrite(await real(), await realLocation(target)))),
   };
 }

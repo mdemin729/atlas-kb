@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
 import { createFileTools, globToRegExp, LIMITS } from "../server/agents/file-tools.ts";
@@ -179,4 +179,34 @@ test("a pattern that backtracks without end is stopped, and the server keeps ans
   // The matching runs in a worker thread, so this thread is free the whole time.
   assert.ok(longestPause < 500, `the longest pause of the main thread was ${longestPause.toFixed(0)} ms`);
   assert.equal(await tools.grep({ pattern: "plain" }), "evil.log:2: plain line", "the tools work after a pattern was stopped");
+});
+
+test("a cancelled run stops searching: what is under way ends, and what waits does not start", async () => {
+  const controller = new AbortController();
+  const run = createFileTools({ cwd: fx.repo, signal: controller.signal }, () => {});
+  const started = performance.now();
+  // Five searches that would each use their whole two seconds; a pattern of their own each, see above.
+  const searches = [1, 2, 3, 4, 5].map((n) => run.grep({ pattern: `^(a+)+c${n}$`, path: "evil.log" }));
+  setTimeout(() => controller.abort(), 300);
+  assert.deepEqual(await Promise.all(searches), Array<string>(5).fill("Error: the run was cancelled."));
+  assert.ok(performance.now() - started < 1500, `it took ${(performance.now() - started).toFixed(0)} ms`);
+  assert.equal(await run.glob({ pattern: "*.md" }), "Error: the run was cancelled.", "a call that arrives after the cancellation does nothing");
+  assert.equal(await run.read({ path: "README.md" }), "Error: the run was cancelled.");
+  assert.equal(await tools.grep({ pattern: "plain" }), "evil.log:2: plain line", "other runs go on searching");
+});
+
+test("a search does not read through a folder that became a link after the run listed it", async () => {
+  const swap = path.join(fx.repo, "swap");
+  mkdirSync(swap);
+  writeFileSync(path.join(swap, "secret.txt"), "harmless words\n");
+  const run = createFileTools({ cwd: fx.repo }, () => {});
+  assert.equal(await run.grep({ pattern: "harmless" }), "swap/secret.txt:1: harmless words");
+
+  // The folder is replaced by a link to a place outside the repository that has a file of the same name.
+  rmSync(swap, { recursive: true });
+  symlinkSync(fx.secretDir, swap, process.platform === "win32" ? "junction" : "dir");
+  assert.ok(readFileSync(path.join(swap, "secret.txt"), "utf8").includes(SECRET), "through the link the name now leads to the secret");
+  assert.equal(await run.grep({ pattern: `${SECRET}|harmless` }), "No matches.", "the listing is old, but where a file is gets checked on every search");
+  assert.match(await run.grep({ pattern: SECRET, path: "swap/secret.txt" }), /^Error: Not permitted/);
+  assert.match(await run.read({ path: "swap/secret.txt" }), /^Error: Not permitted/);
 });

@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import type { BaseLlm, BaseSessionService, Event } from "@google/adk";
+import type { BaseLlm, BaseSessionService, Event, LlmResponse } from "@google/adk";
 import { z } from "zod";
 import type { AgentCheck, ModelList, ModelOption, TokenUsage } from "../../shared/types.ts";
 import { ADK_CONTEXT_TOKENS, ADK_MODEL, KB_DIR } from "../config.ts";
@@ -194,21 +194,30 @@ const pause = (ms: number, signal: AbortSignal) =>
     if (signal.aborted) done();
   });
 
+type Usage = LlmResponse["usageMetadata"];
+
 /**
  * The same model, with calls that fail before they produce anything tried again. A call that has
  * already delivered part of a response is never repeated: the loop has seen that part.
  * The result inherits from the model, so that ADK still recognises what kind of model it is.
+ *
+ * This is also where a call to the model is counted: `onCall` is told the usage of every call that
+ * ended. The events of the loop cannot say that. A streamed call arrives as several complete
+ * events (its thinking, each tool call) followed by one without content that carries the totals.
  */
-function withRetries(llm: BaseLlm, run: AgentRun, delays: number[]): BaseLlm {
+function withRetries(llm: BaseLlm, run: AgentRun, delays: number[], onCall: (usage: Usage) => void): BaseLlm {
   const retrying = Object.create(llm) as BaseLlm;
   retrying.generateContentAsync = async function* (request, stream, abortSignal) {
     for (let attempt = 1; ; attempt++) {
       let delivered = false;
+      let usage: Usage;
       try {
         for await (const response of llm.generateContentAsync(request, stream, abortSignal)) {
           delivered = true;
+          if (response.usageMetadata) usage = response.usageMetadata; // counts are running totals: the last one holds
           yield response;
         }
+        onCall(usage);
         return;
       } catch (e) {
         const delay = delays[attempt - 1];
@@ -373,7 +382,11 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
       const agent = new LlmAgent({
         name: AGENT,
         description: "Writes and reads architecture knowledge bases.",
-        model: withRetries(options.llm ? options.llm(modelName) : LLMRegistry.newLlm(modelName), run, options.retryDelaysMs ?? RETRY_DELAYS_MS),
+        model: withRetries(options.llm ? options.llm(modelName) : LLMRegistry.newLlm(modelName), run, options.retryDelaysMs ?? RETRY_DELAYS_MS, (usage) => {
+          turns++;
+          tokens.input += usage?.promptTokenCount ?? 0;
+          tokens.output += (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
+        }),
         instruction,
         tools: await buildTools(run),
         // ADK sends the whole conversation with every step; see adk-context.ts for what is dropped when it grows.
@@ -425,11 +438,7 @@ export function createAdkBackend(options: { llm?: (model: string) => BaseLlm; re
           run.onEvent({ type: "text-delta", text: chunk });
           continue;
         }
-        // A complete model response: one turn of the loop. Its usage covers the whole call, so
-        // counting here and not on the partial events counts every call once.
-        turns++;
-        tokens.input += event.usageMetadata?.promptTokenCount ?? 0;
-        tokens.output += (event.usageMetadata?.candidatesTokenCount ?? 0) + (event.usageMetadata?.thoughtsTokenCount ?? 0);
+        // A complete block of a response. Turns and tokens are counted per call to the model, in withRetries.
         if (chunk.trim()) {
           if (run.streamText) {
             if (!inBlock) run.onEvent({ type: "text-start" });

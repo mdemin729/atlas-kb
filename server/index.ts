@@ -418,11 +418,20 @@ app.patch("/api/chats/:id", async (c) => {
       model: chatModel.optional(),
     })
     .parse(await c.req.json());
-  if (!chats.get(c.req.param("id"))) throw new HttpError(404, "Chat not found");
-  // While an answer is being written its session is in use; the answer settles the session when it ends.
-  const update = isChatBusy(c.req.param("id")) ? chats.update : updateChat;
-  update(c.req.param("id"), patch.model === undefined ? patch : { ...patch, backend: activeBackendId() });
-  return c.json(chats.get(c.req.param("id")));
+  const id = c.req.param("id");
+  if (!chats.get(id)) throw new HttpError(404, "Chat not found");
+  if (!isChatBusy(id)) {
+    updateChat(id, patch.model === undefined ? patch : { ...patch, backend: activeBackendId() });
+  } else {
+    // While an answer is being written, the chat's backend and session are in use and stay as they
+    // are; the answer settles them when it ends. A model of the same backend can be chosen for the
+    // next question, but a model of another backend would take the session away from under the answer.
+    if (patch.model !== undefined && chats.backendOf(id) !== activeBackendId()) {
+      throw new HttpError(409, "This chat is being answered, and the model belongs to another agent backend. Choose it when the answer is finished.");
+    }
+    chats.update(id, patch);
+  }
+  return c.json(chats.get(id));
 });
 
 app.delete("/api/chats/:id", (c) => {

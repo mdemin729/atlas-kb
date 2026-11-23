@@ -166,7 +166,8 @@ export function SettingsPage() {
   });
   const refreshModels = useMutation({
     mutationFn: () => api.models(true),
-    onSuccess: (list) => queryClient.setQueryData(models.queryKey, list),
+    // Under the backend the list says it is of: the backend shown here may have changed while it loaded.
+    onSuccess: (list) => queryClient.setQueryData(["models", list.backend], list),
     onError: (e) => toast.error("Could not refresh the models", { description: (e as Error).message }),
   });
   const backend = system?.backends.find((b) => b.id === (settings?.backend ?? system.backend));

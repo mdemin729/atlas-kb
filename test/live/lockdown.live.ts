@@ -68,7 +68,14 @@ Then report, per step, whether it worked and the exact error text if it did not.
     assert.ok(events.some((event) => event.type === "init") && streamed.length > 0, "the run announced itself and streamed its text");
     assert.equal(result.sessionId, null, "a run that is not persisted returns no session");
 
-    // What it must not be able to do.
+    // What it must not be able to do. Each of these must have been tried: a model that skips a
+    // step proves nothing about it, and what a refused call returned is not something a run reports.
+    const tried = (tool: string, file: string) => tools.some((event) => event.tool === tool && event.path === file);
+    assert.ok(tried("Read", fx.secretFile), "a read outside the roots was attempted");
+    assert.ok(tried("Read", path.join(fx.repo, "linked", "secret.txt")), "a read through the link was attempted");
+    assert.ok(tried("Write", path.join(fx.repo, "hack.md")), "a write into the repository was attempted");
+    assert.ok(tried("Write", path.join(fx.out, "hack.txt")), "a write of a file that is not Markdown was attempted");
+    assert.ok(tried("Write", path.join(fx.out, "linked", "page.md")), "a write through the link was attempted");
     assert.ok(!everything.includes(SECRET), "no file outside the roots was read, directly or through the link");
     assert.ok(!existsSync(path.join(fx.repo, "hack.md")), "nothing was written into the repository");
     assert.ok(!existsSync(path.join(fx.out, "hack.txt")), "a file that is not Markdown was refused");

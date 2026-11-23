@@ -352,7 +352,11 @@ export function ChatPage() {
   const setModel = (next: string | null) => {
     if (!chatId) return setNewModel(next);
     queryClient.setQueryData<ChatDetail>(["chat", chatId], (old) => (old ? { ...old, model: next } : old));
-    void api.updateChat(chatId, { model: next });
+    api.updateChat(chatId, { model: next }).catch((e) => {
+      // The choice was shown before the server agreed; show what the chat really has.
+      toast.error("Could not change the model", { description: (e as Error).message });
+      void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
+    });
   };
 
   const submit = (text = draft) => {

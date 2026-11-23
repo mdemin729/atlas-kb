@@ -98,11 +98,16 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
 - **The ADK conversation is trimmed in place.** `adk-context.ts` keeps a run within its token budget by
   replacing old tool results and the content of old `write` calls with notes. It changes the parts of
   existing events and never adds or replaces an event: ADK appends an event it has not seen before to
-  the session again. The model's last response and what follows it are never touched, because the model
-  has not seen those results yet. The stored session (`adk-sessions.ts`) keeps every event whole: a trim
+  the session again. A result is removed only after the model has been sent it: the compactor remembers
+  how many events the previous call carried, and judges a resumed session by its last question. The
+  stored session (`adk-sessions.ts`) keeps every event whole: a trim
   changes the copy a run works on and is decided again when the session is read. Check a change there
   against a real model (a provider may refuse a history it does not recognise), not only with the
   scripted one.
+- **An ADK event is not a call to the model.** A streamed call arrives as several complete events (its
+  thinking, each tool call, with the tools run in between) followed by one without content that
+  carries the token totals. Count calls and tokens where the model is called (`withRetries` in
+  `adk.ts`), and never take "the last model event" for the last call.
 - **ADK is loaded on first use.** `adk.ts` imports `@google/adk` dynamically (it takes about a second and
   brings some two hundred packages) and only its types statically. Keep it that way, so that the other
   backends do not pay for it at server start.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
 import { denial, mayRead, mayWrite, pathGuard, pathPolicy, resolveToolPath } from "../server/agents/guard.ts";
@@ -47,6 +48,27 @@ test("a link that points out of a permitted directory is followed and refused", 
   assert.ok(mayWrite(policy, throughOut), "as written, this is a Markdown file in the write directory");
   assert.equal(await guard.mayWrite(throughOut), false);
   assert.equal(await guard.mayWrite(path.join(fx.out, "linked", "new", "page.md")), false, "also when the file and its folder do not exist yet");
+});
+
+test("a link whose target does not exist yet is followed too, because a write would create the target", async () => {
+  // A junction on Windows (a link to a file needs a privilege there), a link to a file elsewhere.
+  const outside = path.join(fx.secretDir, "not-there-yet");
+  if (process.platform === "win32") {
+    symlinkSync(outside, path.join(fx.out, "dangling"), "junction");
+    assert.equal(await guard.mayWrite(path.join(fx.out, "dangling", "page.md")), false, "the folder behind the link would be created outside");
+    assert.equal(await guard.mayRead(path.join(fx.out, "dangling", "page.md")), false);
+  } else {
+    symlinkSync(path.join(outside, "page.txt"), path.join(fx.out, "dangling.md"));
+    assert.equal(await guard.mayWrite(path.join(fx.out, "dangling.md")), false, "the file behind the link would be created outside, and not as Markdown");
+    assert.equal(await guard.mayRead(path.join(fx.out, "dangling.md")), false);
+    symlinkSync(path.join(fx.out, "real.md"), path.join(fx.out, "inside.md"));
+    assert.equal(await guard.mayWrite(path.join(fx.out, "inside.md")), true, "a link that stays inside the write directory is still a place to write");
+    symlinkSync(path.join(fx.out, "loop-b.md"), path.join(fx.out, "loop-a.md"));
+    symlinkSync(path.join(fx.out, "loop-a.md"), path.join(fx.out, "loop-b.md"));
+    assert.equal(await guard.mayWrite(path.join(fx.out, "loop-a.md")), false, "a loop of links has no location");
+  }
+  assert.equal(existsSync(outside), false);
+  assert.equal(await guard.mayWrite(path.join(fx.out, "not", "there", "yet.md")), true, "a path that simply does not exist yet is still fine");
 });
 
 test("writes are allowed only for Markdown files inside the write directory", async () => {

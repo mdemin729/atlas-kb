@@ -345,6 +345,45 @@ test("a conversation that outgrows its budget loses the content of its oldest to
   assert.deepEqual(shape().at(-1), [0, 4], "a budget of 0 switches the limit off");
 });
 
+test("a streamed call that arrives as several events is one turn, and none of its results is removed unseen", async () => {
+  // What ADK's streaming aggregator makes of one call to Gemini: a complete event for the thinking and
+  // for every tool call, with running counts, the tools running in between, and at the end an event
+  // without content that carries the totals of the call.
+  class Chunked extends Scripted {
+    override async *generateContentAsync(request: LlmRequest): AsyncGenerator<LlmResponse, void> {
+      this.requests.push(request);
+      const step = this.steps.shift();
+      if (!step) throw new Error("the script has no more steps");
+      const parts = typeof step === "function" ? await step(request) : step;
+      let candidates = 0;
+      for (const part of parts) {
+        candidates += 3;
+        yield { content: { role: "model", parts: [part] }, usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: candidates }, partial: false };
+      }
+      yield { usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: candidates, thoughtsTokenCount: 20 }, partial: false };
+    }
+  }
+  const oneOff = { ...base, instructions: "Read.", plainSystemPrompt: true, maxTurns: 20 };
+
+  model = new Chunked([[{ text: "let me look", thought: true }, call("read", { path: "README.md" }), call("glob", { pattern: "*.md" })], [{ text: "done" }]]);
+  const counted = await backend.run({ ...oneOff, prompt: "x", signal: signal() });
+  assert.equal(counted.numTurns, 2, "two calls to the model, however many events they arrived in");
+  assert.deepEqual(counted.tokens, { input: 2000, output: 9 + 20 + 3 + 20 }, "the totals of each call, once");
+
+  // Three reads in one call are over the budget together. The model has seen none of the results
+  // when it is called again, so all three stay; after that call they are the oldest and go.
+  const seen: number[][] = [];
+  const look = (parts: Part[]): Step => (request) => {
+    const results = toolResults(request);
+    seen.push([results.filter((result) => result.includes(JSON.stringify(REMOVED).slice(1, -1))).length, results.filter((result) => result.includes("line 200 ")).length]);
+    return parts;
+  };
+  const read = () => call("read", { path: "big.txt" });
+  model = new Chunked([look([read(), read(), read()]), look([read()]), look([{ text: "done" }])]);
+  await createAdkBackend({ llm: () => model, contextTokens: 7000 }).run({ ...oneOff, prompt: "x", signal: signal() });
+  assert.deepEqual(seen, [[0, 0], [0, 3], [3, 1]]);
+});
+
 test("without a model nothing runs, and the backend says that one must be chosen", async () => {
   const plain = createAdkBackend();
   assert.equal(plain.requiresModel?.(), true, "ADK has no default model of its own");

@@ -83,23 +83,35 @@ function requestTokens(events: Event[], sizes: number[], overheadChars: number):
   return estimated;
 }
 
-/** What to remove so that the next request fits the budget, oldest first; nothing when it fits, or when too little would be gained. */
-export function trimPlan(events: Event[], limitTokens: number, overheadChars = 0): Removable[] {
+/**
+ * How many of the leading events the model has certainly been sent, judged from the events alone:
+ * everything before the question that its last response belongs to. Whatever came after that
+ * question may not have been sent yet — a response can be followed by results it never saw when
+ * the run ended there, and a streamed call spreads over several events with results in between.
+ */
+export function sentBefore(events: Event[]): number {
+  let response = -1;
+  for (let i = events.length - 1; i >= 0 && response < 0; i--) if (events[i].content?.role === "model") response = i;
+  for (let i = response - 1; i >= 0; i--) if (events[i].author === "user") return i;
+  return 0;
+}
+
+/**
+ * What to remove so that the next request fits the budget, oldest first; nothing when it fits, or
+ * when too little would be gained. Only the first `sent` events are candidates: the ones the model
+ * has been sent already.
+ */
+export function trimPlan(events: Event[], limitTokens: number, sent: number, overheadChars = 0): Removable[] {
   const sizes = events.map(eventChars);
   const before = requestTokens(events, sizes, overheadChars);
   if (before <= limitTokens) return [];
   const chars = overheadChars + sizes.reduce((sum, size) => sum + size, 0);
   const perChar = chars > 0 ? before / chars : 1 / CHARS_PER_TOKEN;
 
-  // The model's last response and everything after it stay whole: the calls it has just made, and
-  // their results, which it has not seen yet.
-  let seen = -1;
-  for (let i = events.length - 1; i >= 0 && seen < 0; i--) if (events[i].content?.role === "model") seen = i;
-
   const target = limitTokens * KEEP;
   const plan: Removable[] = [];
   let tokens = before;
-  for (let i = 0; i < seen && tokens > target; i++) {
+  for (let i = 0; i < Math.min(sent, events.length) && tokens > target; i++) {
     for (const part of events[i].content?.parts ?? []) {
       const found = removable(part);
       if (!found) continue;
@@ -118,11 +130,23 @@ export function trimPlan(events: Event[], limitTokens: number, overheadChars = 0
  *
  * Events are changed in place and none is added or replaced: ADK treats an event it has not seen
  * in the session before as a new one and appends it again.
+ *
+ * A result is never removed before the model has been sent it. ADK asks a compactor once before
+ * every call to the model, so the events that were there at the previous question are the ones the
+ * previous call carried; the object returned here remembers that, and belongs to one run.
  */
 export function contextBudget(options: { limitTokens: number; overheadChars?: number; onTrim?: (removed: number) => void }): BaseContextCompactor {
-  const plan = (events: Event[]) => trimPlan(events, options.limitTokens, options.overheadChars);
+  /** How many events the previous call to the model carried; before the first call of a run it is judged from the session. */
+  let carried: number | null = null;
+  let sent = 0;
+  const plan = (events: Event[]) => trimPlan(events, options.limitTokens, sent, options.overheadChars);
   return {
-    shouldCompact: (context) => plan(context.session.events).length > 0,
+    shouldCompact(context) {
+      const events = context.session.events;
+      sent = carried ?? sentBefore(events);
+      carried = events.length; // the call that follows carries everything that is there now
+      return plan(events).length > 0;
+    },
     compact(context) {
       const found = plan(context.session.events);
       for (const item of found) item.remove();

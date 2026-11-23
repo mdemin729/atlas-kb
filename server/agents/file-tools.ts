@@ -41,7 +41,7 @@ export const LIMITS = {
   resultChars: 60_000,
 };
 
-type Run = Pick<AgentRun, "cwd" | "readDirs" | "writeDir">;
+type Run = Pick<AgentRun, "cwd" | "readDirs" | "writeDir"> & { signal?: AbortSignal };
 type ToolEvent = Extract<AgentEvent, { type: "tool" }>;
 
 const posix = (p: string) => p.split(path.sep).join("/");
@@ -84,6 +84,14 @@ export function globToRegExp(pattern: string): RegExp {
 // budget for all of its matching.
 
 class TooSlow extends Error {}
+/** The run the tool call belongs to was cancelled. */
+class Cancelled extends Error {}
+
+/** What one tool call may spend on matching, and the signal that ends its run. */
+interface Budget {
+  ms: number;
+  signal?: AbortSignal;
+}
 
 let worker: { thread: Worker; online: Promise<void> } | null = null;
 /** The worker takes one request at a time, so that a deadline measures matching and not waiting. */
@@ -102,7 +110,9 @@ function matchWorker() {
   return worker;
 }
 
-async function match(request: MatchRequest, budget: { ms: number }): Promise<MatchReply> {
+async function match(request: MatchRequest, budget: Budget): Promise<MatchReply> {
+  // A request may have waited in the queue behind others; a run that was cancelled meanwhile gets no turn.
+  if (budget.signal?.aborted) throw new Cancelled();
   if (budget.ms <= 0) throw new TooSlow();
   const { thread, online } = matchWorker();
   // While it has work the worker counts as activity of the process; idle, it does not (see matchWorker).
@@ -112,21 +122,26 @@ async function match(request: MatchRequest, budget: { ms: number }): Promise<Mat
     await online; // starting a thread is not the pattern's fault
     began = performance.now();
     return await new Promise<MatchReply>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        // The only way to stop a regular expression in the middle. The next request starts a new worker.
+      // The only way to stop a regular expression in the middle. The next request starts a new worker.
+      const stop = (why: Error) => {
         if (worker?.thread === thread) worker = null;
         void thread.terminate();
-        settle(() => reject(new TooSlow()));
-      }, Math.max(1, Math.ceil(budget.ms)));
+        settle(() => reject(why));
+      };
+      const timer = setTimeout(() => stop(new TooSlow()), Math.max(1, Math.ceil(budget.ms)));
+      const onAbort = () => stop(new Cancelled());
       const onMessage = (reply: MatchReply) => settle(() => resolve(reply));
       const onError = (error: Error) => settle(() => reject(error));
       const onExit = () => settle(() => reject(new Error("the search worker stopped unexpectedly")));
       const settle = (finish: () => void) => {
         clearTimeout(timer);
+        budget.signal?.removeEventListener("abort", onAbort);
         thread.off("message", onMessage).off("error", onError).off("exit", onExit);
         finish();
       };
       thread.on("message", onMessage).on("error", onError).on("exit", onExit);
+      budget.signal?.addEventListener("abort", onAbort, { once: true });
+      if (budget.signal?.aborted) return onAbort();
       thread.postMessage(request);
     });
   } finally {
@@ -136,7 +151,7 @@ async function match(request: MatchRequest, budget: { ms: number }): Promise<Mat
 }
 
 /** Indexes of the texts that match, at most `max` of them. Spends from `budget` and throws TooSlow when it is used up. */
-function matching(expression: RegExp, texts: string[], budget: { ms: number }, max = Number.MAX_SAFE_INTEGER): Promise<number[]> {
+function matching(expression: RegExp, texts: string[], budget: Budget, max = Number.MAX_SAFE_INTEGER): Promise<number[]> {
   if (texts.length === 0 || max <= 0) return Promise.resolve([]);
   const turn = queue.then(() => match({ source: expression.source, flags: expression.flags, texts, max }, budget));
   queue = turn.catch(() => {});
@@ -243,12 +258,19 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
     for (const dir of [...inventory.keys()]) if (stale.some((above) => isInside(above, dir))) inventory.delete(dir);
   }
 
+  const CANCELLED = "Error: the run was cancelled.";
+  /** What one tool call may spend on matching. */
+  const matchBudget = (): Budget => ({ ms: LIMITS.matchMs, signal: run.signal });
+
   const guarded = async (work: () => Promise<string>): Promise<string> => {
+    // The model loop may still hand over the rest of a step's calls after the run was cancelled.
+    if (run.signal?.aborted) return CANCELLED;
     try {
       return await work();
     } catch (e) {
       const error = e as NodeJS.ErrnoException;
       if (e instanceof Refused) return `Error: ${error.message}`;
+      if (e instanceof Cancelled) return CANCELLED;
       if (e instanceof TooSlow) {
         return "Error: the pattern took too long to match and was stopped. Simplify it: nested repetition such as (a+)+ or many wildcards in a row is the usual cause.";
       }
@@ -297,7 +319,7 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
         onUse({ type: "tool", tool: "Glob", path: input.path ? root : null, pattern: input.pattern });
         await checkRead(root);
         const files = await list(root);
-        const hits = await matching(globToRegExp(input.pattern), files.map((file) => posix(path.relative(root, file))), { ms: LIMITS.matchMs }, LIMITS.globResults + 1);
+        const hits = await matching(globToRegExp(input.pattern), files.map((file) => posix(path.relative(root, file))), matchBudget(), LIMITS.globResults + 1);
         if (hits.length === 0) return "No files match.";
         const found = hits.slice(0, LIMITS.globResults).map((i) => show(files[i])).sort();
         const shown = fit(found);
@@ -321,20 +343,28 @@ export function createFileTools(run: Run, onUse: (event: ToolEvent) => void): Fi
         } catch (e) {
           return `Error: not a valid regular expression (${(e as Error).message}).`;
         }
-        const budget = { ms: LIMITS.matchMs };
+        const budget = matchBudget();
         let files = [root];
-        if (!(await fs.stat(root)).isFile()) {
+        const single = (await fs.stat(root)).isFile();
+        if (!single) {
           files = await list(root);
           if (input.include) {
             const included = await matching(globToRegExp(input.include), files.map((file) => posix(path.relative(root, file))), budget);
             files = included.map((i) => files[i]);
           }
         }
+        // The listing may be as old as the run, and a file is read by its name: where each folder
+        // really is gets checked again, once per search, and a name that has become a link is skipped.
+        const inPlace = new Map<string, Promise<boolean>>();
+        const stillThere = (dir: string) => inPlace.get(dir) ?? (inPlace.set(dir, guard.mayRead(dir)), inPlace.get(dir)!);
         const matches: string[] = [];
         for (const file of files) {
           if (matches.length > LIMITS.grepMatches) break;
-          const stat = await fs.stat(file).catch(() => null);
-          if (!stat || stat.size > LIMITS.grepFileBytes) continue;
+          if (run.signal?.aborted) throw new Cancelled();
+          // A file that was named in the call has just been checked itself, and may be a link.
+          const stat = await (single ? fs.stat(file) : fs.lstat(file)).catch(() => null);
+          if (!stat || !stat.isFile() || stat.size > LIMITS.grepFileBytes) continue;
+          if (!single && !(await stillThere(path.dirname(file)))) continue;
           const buffer = await fs.readFile(file).catch(() => null);
           if (!buffer || looksBinary(buffer)) continue;
           const lines = buffer.toString("utf8").split(/\r?\n/);
