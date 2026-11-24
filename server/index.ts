@@ -15,7 +15,7 @@ import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
 import { chats, connections, getSettings, jobs, kbs, saveSettings } from "./db.ts";
 import { gitVersion } from "./git.ts";
-import { cancel, enqueue, resumeInterrupted, subscribe } from "./jobs.ts";
+import { cancel, enqueue, recordAgentOfOldJobs, resumeInterrupted, subscribe } from "./jobs.ts";
 import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
 import { handleMcp } from "./mcp.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
@@ -23,6 +23,7 @@ import { removeKbIndex, syncIndex } from "./search.ts";
 
 // Jobs the previous server process left unfinished go on: queued ones wait their turn, interrupted ones start again.
 resumeInterrupted();
+recordAgentOfOldJobs();
 void writeCatalog();
 // Knowledge bases published before the search index existed, or while it was out of date, are indexed now.
 void syncIndex().catch((e) => console.error("Search index sync failed:", e));

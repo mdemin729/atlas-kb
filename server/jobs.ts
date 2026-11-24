@@ -154,7 +154,25 @@ async function execute(jobId: string, signal: AbortSignal) {
     // The backend, the model and the effort are read once. Every agent run of the job uses them, the
     // repair passes included, whatever happens to Settings while the job is running.
     const selection = agentSelection();
-    const agent: Agent = (run) => runAgent({ ...run, backend: selection.backend, model: run.model || selection.model, effort: run.effort || selection.effort });
+    // What the job shows as its agent is what this start of it ran on, not an earlier one.
+    jobs.setAgent(jobId, { backend: null, model: null, effort: null });
+    const agent: Agent = async (run) => {
+      jobs.setAgent(jobId, { backend: selection.backend });
+      const result = await runAgent({
+        ...run,
+        backend: selection.backend,
+        model: run.model || selection.model,
+        effort: run.effort || selection.effort,
+        onEvent(event) {
+          // The backend names the model it really uses, and the level when one was applied.
+          if (event.type === "init") jobs.setAgent(jobId, { model: event.model, ...(event.effort ? { effort: event.effort } : {}) });
+          run.onEvent(event);
+        },
+      });
+      // A harness may say only at the end of a run which level the model's own default was.
+      if (result.effort) jobs.setAgent(jobId, { effort: result.effort });
+      return result;
+    };
     const outcome = kb.kind === "repo" ? await runRepoJob(job, kb, stagingDir, signal, agent) : await runComposeJob(job, kb, stagingDir, signal, agent);
     finish(jobId, "succeeded", outcome);
   } catch (e) {
@@ -165,6 +183,22 @@ async function execute(jobId: string, signal: AbortSignal) {
   } finally {
     await rm(stagingDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
     await writeCatalog().catch(() => {});
+  }
+}
+
+/** The line a job's log gets when an agent run starts, and how to read the model and the level back from it. */
+const startedLine = (model: string, effort: string | null) => `Agent started (model ${model}${effort ? `, ${effort} effort` : ""})`;
+const STARTED_LINE = /^Agent started \(model (.+?)(?:, (\S+) effort)?\)$/;
+
+/**
+ * Gives jobs from before the agent was recorded their model and effort, from the line their log got
+ * when the agent started; called when the server starts. Which backend it was, the log does not say.
+ */
+export function recordAgentOfOldJobs(): void {
+  for (const { jobId, message } of jobs.logLinesOfJobsWithoutModel("Agent started (model %")) {
+    const [, model, effort] = STARTED_LINE.exec(message) ?? [];
+    // A job has one line for each of its runs, all on the same model; the last one wins.
+    if (model) jobs.setAgent(jobId, { model, effort: effort ?? null });
   }
 }
 
@@ -212,7 +246,7 @@ function progressReporter(jobId: string, roots: { label: string; dir: string }[]
     },
     onEvent(event: AgentEvent) {
       if (event.type === "init") {
-        emit(jobId, { kind: "info", message: `Agent started (model ${event.model}${event.effort ? `, ${event.effort} effort` : ""})` });
+        emit(jobId, { kind: "info", message: startedLine(event.model, event.effort) });
       } else if (event.type === "retry") {
         emit(jobId, {
           kind: "info",

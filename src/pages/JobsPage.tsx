@@ -8,8 +8,8 @@ import { EventRow, JobProgress } from "@/components/JobProgress";
 import { Markdown } from "@/components/Markdown";
 import { Badge, EmptyState, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useJobs } from "@/lib/queries";
-import { cn, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
+import { useJobs, useModels, useSettings, useSystem } from "@/lib/queries";
+import { cn, effortLabel, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
 
 const TYPE_LABEL: Record<Job["type"], string> = { generate: "Generate", update: "Update", compose: "Compose" };
 
@@ -56,6 +56,21 @@ function FinishedJob({ job }: { job: Job }) {
 export function JobsPage() {
   const { data: jobs = [], isLoading } = useJobs();
   const [open, setOpen] = useState<string | null>(null);
+  const { data: system } = useSystem();
+  const { data: settings } = useSettings();
+  const models = useModels();
+  /** The agent a job ran on: backend, model and effort, as far as each is known. */
+  const agentOf = (job: Job) => {
+    // The model list is the active backend's; a job from before backends were recorded is looked up in it as well.
+    const listed = !job.backend || job.backend === settings?.backend ? models.find(job.model)?.label : undefined;
+    return [
+      system?.backends.find((backend) => backend.id === job.backend)?.label,
+      job.model && (listed ?? job.model),
+      job.effort && `${effortLabel(job.effort).toLowerCase()} effort`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
 
   return (
     <div className="h-full overflow-y-auto">
@@ -77,6 +92,9 @@ export function JobsPage() {
             const active = job.status === "running" || job.status === "queued";
             const expanded = open === job.id || (active && open === null && i === 0);
             const duration = job.startedAt && job.finishedAt ? new Date(job.finishedAt).getTime() - new Date(job.startedAt).getTime() : null;
+            const agent = agentOf(job);
+            // A backend that reports no price leaves the cost out; the tokens still say what the job consumed.
+            const totals = [formatDuration(duration), job.numTurns ? `${job.numTurns} turns` : "", formatTokens(job.tokens), formatCost(job.costUsd)].filter(Boolean).join(" · ");
             return (
               <motion.div
                 key={job.id}
@@ -103,10 +121,8 @@ export function JobsPage() {
                     </span>
                   </span>
                   <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                    {/* A backend that reports no price leaves the cost out; the tokens still say what the job consumed. */}
-                    {[formatDuration(duration), job.numTurns ? `${job.numTurns} turns` : "", formatTokens(job.tokens), formatCost(job.costUsd)]
-                      .filter(Boolean)
-                      .join(" · ")}
+                    {agent && <span className="block">{agent}</span>}
+                    {totals && <span className="block">{totals}</span>}
                   </span>
                   <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
                 </button>

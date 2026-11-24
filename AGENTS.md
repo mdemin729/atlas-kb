@@ -107,7 +107,8 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   (`applicableEffort` in `server/agents/effort.ts`); otherwise the model runs at its own default, and
   the `init` event says which level a run starts with. The result names the level again
   (`AgentResult.effort`), because a harness may only say at the end which level the model's own
-  default was; that one is what a chat answer shows. `run.effort` may be several levels in order of
+  default was; that one is what a chat answer and a job show (`jobs.setAgent` records a job's
+  backend, model and effort as its runs report them). `run.effort` may be several levels in order of
   preference: a chat passes its own and then the one from Settings, because only the backend knows
   which of them fits the model, and the pickers in the UI show the same order. Do not treat the
   levels as a closed set: OpenCode

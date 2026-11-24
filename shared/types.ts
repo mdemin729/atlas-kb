@@ -119,6 +119,15 @@ export interface Job {
   tokens: TokenUsage | null;
   numTurns: number | null;
   summary: string | null;
+  /** The agent backend the job ran on. Null until its first agent run starts, and for a job that needed none. */
+  backend: AgentBackendId | null;
+  /** The model, as the backend named it when a run started. Null until then. */
+  model: string | null;
+  /**
+   * The effort level the agent ran at, as far as the backend says: the one applied, or the model's own
+   * default when the backend names it. Null when the model ran at a default nobody names.
+   */
+  effort: string | null;
 }
 
 export type JobEventKind =

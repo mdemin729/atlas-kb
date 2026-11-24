@@ -78,7 +78,10 @@ db.exec(`
     output_tokens INTEGER,
     num_turns INTEGER,
     summary TEXT,
-    starts INTEGER NOT NULL DEFAULT 0
+    starts INTEGER NOT NULL DEFAULT 0,
+    backend TEXT,
+    model TEXT,
+    effort TEXT
   );
   CREATE INDEX IF NOT EXISTS jobs_kb ON jobs(kb_id, created_at);
 
@@ -150,6 +153,7 @@ ensureColumn("chat_messages", "model", "TEXT");
 ensureColumn("chats", "effort", "TEXT");
 ensureColumn("chat_messages", "effort", "TEXT");
 ensureColumn("jobs", "starts", "INTEGER NOT NULL DEFAULT 0");
+for (const column of ["backend", "model", "effort"]) ensureColumn("jobs", column, "TEXT");
 for (const table of ["jobs", "chat_messages"]) {
   ensureColumn(table, "input_tokens", "INTEGER");
   ensureColumn(table, "output_tokens", "INTEGER");
@@ -404,6 +408,9 @@ const toJob = (r: Row): Job => ({
   tokens: toTokens(r),
   numTurns: r.num_turns,
   summary: r.summary,
+  backend: r.backend ?? null,
+  model: r.model ?? null,
+  effort: r.effort ?? null,
 });
 
 export const jobs = {
@@ -452,6 +459,25 @@ export const jobs = {
       extra.summary ?? null,
       id,
     );
+  },
+  /** Records which agent a job runs on; a field that is left out keeps what it has. */
+  setAgent(id: string, agent: Partial<Pick<Job, "backend" | "model" | "effort">>) {
+    for (const column of ["backend", "model", "effort"] as const) {
+      if (agent[column] !== undefined) db.prepare(`UPDATE jobs SET ${column} = ? WHERE id = ?`).run(agent[column], id);
+    }
+  },
+  /**
+   * For every job without a recorded model, the lines of its log that match `pattern` (SQL LIKE),
+   * oldest first. Jobs from before the agent was recorded have it only there.
+   */
+  logLinesOfJobsWithoutModel(pattern: string): { jobId: string; message: string }[] {
+    return (
+      db
+        .prepare(
+          "SELECT e.job_id, e.message FROM job_events e JOIN jobs j ON j.id = e.job_id WHERE j.model IS NULL AND e.kind = 'info' AND e.message LIKE ? ORDER BY e.job_id, e.seq",
+        )
+        .all(pattern) as Row[]
+    ).map((r) => ({ jobId: r.job_id, message: r.message }));
   },
   addEvent(jobId: string, ev: Omit<JobEvent, "seq" | "ts">): JobEvent {
     const row = db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM job_events WHERE job_id = ?").get(jobId) as Row;

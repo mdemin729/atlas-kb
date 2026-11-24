@@ -12,7 +12,7 @@ import { claudeBackend } from "../server/agents/claude.ts";
 import { opencodeBackend } from "../server/agents/opencode.ts";
 import { KB_DIR, REPO_DIR, STAGING_DIR } from "../server/config.ts";
 import { jobs, kbs, saveSettings } from "../server/db.ts";
-import { cancel, enqueue, MAX_STARTS, resumeInterrupted } from "../server/jobs.ts";
+import { cancel, enqueue, MAX_STARTS, recordAgentOfOldJobs, resumeInterrupted } from "../server/jobs.ts";
 
 // The job pipeline from the queue to the published wiki, with everything real except the agent:
 // git clones a repository (from a folder on this machine), the pages are checked, repaired, published
@@ -193,6 +193,7 @@ test("a generation clones the repository, runs the agent in the clone and publis
     (({ status, error, costUsd, tokens, numTurns, summary }) => ({ status, error, costUsd, tokens, numTurns, summary }))(job),
     { status: "succeeded", error: null, costUsd: 0.5, tokens: { input: 1000, output: 200 }, numTurns: 7, summary: "Wrote three pages." },
   );
+  assert.deepEqual([job.backend, job.model, job.effort], ["claude", "model-a", "high"], "the job says which agent it ran on");
   const published = kb("orders");
   assert.deepEqual(
     (({ status, pageCount, commitSha, branch, description, lastError, activeJobId }) => ({ status, pageCount, commitSha, branch, description, lastError, activeJobId }))(published),
@@ -236,6 +237,7 @@ test("an update calls no model without new commits, and with them hands the agen
   assert.equal(calls.length, before, "nothing changed, so nothing is asked");
   assert.deepEqual([idle.status, idle.costUsd, idle.tokens, idle.numTurns], ["succeeded", 0, null, 0]);
   assert.match(idle.summary ?? "", /already up to date/);
+  assert.deepEqual([idle.backend, idle.model, idle.effort], [null, null, null], "and the job names no agent");
   assert.deepEqual([kb("billing").commitSha, kb("billing").generatedAt], [sha, first]);
 
   // A commit the agent answers with an edit: the wiki is a new version.
@@ -396,6 +398,53 @@ test("a diagram the agent cannot repair is published as it is after two attempts
   assert.ok(log(job).includes("Diagrams still failing after repair: 1 (index.md)"));
   assert.deepEqual([job.costUsd, job.tokens, job.numTurns], [null, { input: 20, output: 2 }, 3], "a run without a price is not a run that cost nothing");
   assert.equal(kb("stubborn").pageCount, 1);
+});
+
+test("a job records the agent it ran on: the backend, the model the backend named, and the effort as far as anyone says", async () => {
+  for (const id of ["named", "unnamed"]) makeRemote(id).commit({ "README.md": `# ${id}\n` }, "First commit");
+  // No level is chosen. A harness that names the model's own default does so when the run ends.
+  saveSettings({ effort: "" });
+  const during: (string | null)[][] = [];
+  script.push((run) => {
+    const running = jobs.list().find((job) => job.status === "running")!;
+    during.push([running.backend, running.model, running.effort]);
+    return wiki(ORDERS_API, { effort: "medium" })(run);
+  });
+  const named = await ended(enqueue(repoKb("named"), "generate"));
+  assert.deepEqual(during, [["claude", "model-a", null]], "while the job runs, its backend and model are already there");
+  assert.deepEqual([named.backend, named.model, named.effort], ["claude", "model-a", "medium"]);
+  assert.ok(log(named).includes("Agent started (model model-a)"));
+
+  // A harness that never names it leaves the level out; a level is not guessed.
+  script.push(wiki());
+  const unnamed = await ended(enqueue(repoKb("unnamed"), "generate"));
+  assert.deepEqual([unnamed.backend, unnamed.model, unnamed.effort], ["claude", "model-a", null]);
+
+  // A job that is started again shows the agent of its last start, not of the one before.
+  saveSettings({ model: "model-b", effort: "low" });
+  script.push(wiki());
+  const again = await ended(enqueue(kb("named"), "generate"));
+  assert.deepEqual([again.backend, again.model, again.effort], ["claude", "model-b", "low"]);
+
+  // Jobs from before the agent was recorded have it only in their log.
+  const old = ["Agent started (model claude-old-1, xhigh effort)", "Agent started (model provider/some model)", "Fetching repository acme/nothing"].map((line) => {
+    const job = jobs.create("named", "named", "generate");
+    jobs.addEvent(job.id, { kind: "info", message: "Job queued" });
+    jobs.addEvent(job.id, { kind: "info", message: line });
+    jobs.setStatus(job.id, "succeeded");
+    return job.id;
+  });
+  recordAgentOfOldJobs();
+  assert.deepEqual(
+    old.map((id) => (({ backend, model, effort }) => [backend, model, effort])(jobs.get(id)!)),
+    [
+      [null, "claude-old-1", "xhigh"],
+      [null, "provider/some model", null],
+      [null, null, null],
+    ],
+    "the log says the model and the level, not the backend",
+  );
+  assert.deepEqual([jobs.get(again.id)!.model, jobs.get(again.id)!.effort], ["model-b", "low"], "a job that has its agent keeps it");
 });
 
 test("jobs wait for a free slot, one job per knowledge base, and a queued or a running job can be cancelled", async () => {
