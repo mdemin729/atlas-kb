@@ -18,6 +18,13 @@ export const KEY_PATH = path.join(DATA_DIR, "secret.key");
 export const PORT = Number(process.env.ATLAS_PORT ?? 4317);
 export const HOST = process.env.ATLAS_HOST ?? "127.0.0.1";
 
+/**
+ * The secret another agent sends to the MCP endpoint as `Authorization: Bearer …`. Without one the
+ * endpoint is open, which is acceptable only while the server listens on loopback: on any other
+ * address the endpoint stays closed until a token is set.
+ */
+export const MCP_TOKEN = process.env.ATLAS_MCP_TOKEN?.trim() || undefined;
+
 /** Optional path to a specific Claude Code binary; by default the Agent SDK uses the one it ships with. */
 export const CLAUDE_PATH = process.env.ATLAS_CLAUDE_PATH || undefined;
 /** The OpenCode executable; it is not bundled, so by default it is looked up on PATH. */

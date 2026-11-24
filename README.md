@@ -30,8 +30,10 @@ npm start
 
 Then open http://127.0.0.1:4317. For development with hot reload use `npm run dev` (web on :5317, API on :4317).
 
-`npm test` runs the server tests in a few seconds without calling a model: the rule that decides where an
-agent may read and write, the file tools, and the sandbox configuration of each backend. `npm run test:live`
+`npm test` runs the server tests in under half a minute without calling a model: the rule that decides
+where an agent may read and write, the file tools, the sandbox configuration of each backend, who may call
+the MCP endpoint, and the job pipeline from the queue to the published wiki (with real git on a local
+repository and a scripted agent). `npm run test:live`
 tries the same sandbox with the real harnesses and real models, for the backends a model is named for in
 `ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TEST_OPENCODE_MODEL` and `ATLAS_TEST_ADK_MODEL`; that one costs usage.
 
@@ -162,7 +164,8 @@ flowchart LR
   rules, and the instructions for composing and for answering.
 - `server/jobs.ts` runs generate / update / compose jobs: sync the clone, run the agent into a staging
   folder, validate the interface lists and every Mermaid diagram (the agent repairs what fails to parse),
-  then swap the staging folder in.
+  then swap the staging folder in. Jobs are stored, so a server that starts again takes over the ones the
+  previous process left unfinished.
 - `server/chat.ts` answers questions with a read-only agent over the knowledge-base folder.
 - `server/mcp.ts` serves the knowledge bases to other agents over MCP, and `server/search.ts` keeps the
   full-text index and the relationship graph behind it. Neither calls the model.
@@ -237,6 +240,18 @@ agent working in some repository can consult them as if they lived on another ma
 ```bash
 claude mcp add --transport http atlas http://127.0.0.1:4317/mcp
 ```
+
+While the server listens on loopback, which is the default, the endpoint is open to every program on the
+machine and closed to web pages. Set `ATLAS_MCP_TOKEN` to make every caller present a secret, and set it
+before moving the server to another address with `ATLAS_HOST`: beyond loopback the endpoint refuses every
+request until a token exists. A client sends the token as a bearer header:
+
+```bash
+claude mcp add --transport http atlas http://atlas.internal:4317/mcp --header "Authorization: Bearer $ATLAS_MCP_TOKEN"
+```
+
+The token protects `/mcp` only. The web UI and its API have no login, so a server on a network address is
+for a network you trust.
 
 | Tool | What it returns |
 | --- | --- |
@@ -330,10 +345,14 @@ works; it says nothing about how the wikis of different models compare.
 
 ## Proof-of-concept limits
 
-- Single user, bound to `127.0.0.1`, no login. The MCP endpoint has no authentication either: it refuses
-  browser cross-origin requests and unexpected `Host` headers, which is enough only while the server
-  listens on loopback. Exposing it on a network needs a token check in front of it.
-- The job queue lives in the server process; a restart fails running jobs (they can be started again).
+- Single user, bound to `127.0.0.1`, no login for the web UI and its API. The MCP endpoint refuses browser
+  cross-origin requests and unexpected `Host` headers, and asks for a token once one is set
+  (`ATLAS_MCP_TOKEN`); a server that listens beyond loopback keeps it closed without one. The token is one
+  shared secret, not an account per agent.
+- The job queue lives in the server process, and an agent run cannot be handed to another process. After a
+  restart the queued jobs are still queued, and a job that was running starts again from the beginning,
+  which pays for its agent again. A job is started three times at most; then it fails and can be started by
+  hand. To stop a job for good, cancel it before stopping the server.
 - The token encryption key is a file next to the data; a deployment would use an OS keychain or a KMS.
 - Access is by pasted token. The multi-user version would use a GitHub App and a GitLab OAuth application,
   webhooks for automatic updates, and agents in isolated containers or a managed agent service.

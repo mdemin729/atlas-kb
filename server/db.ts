@@ -77,7 +77,8 @@ db.exec(`
     input_tokens INTEGER,
     output_tokens INTEGER,
     num_turns INTEGER,
-    summary TEXT
+    summary TEXT,
+    starts INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS jobs_kb ON jobs(kb_id, created_at);
 
@@ -148,6 +149,7 @@ ensureColumn("chats", "backend", "TEXT");
 ensureColumn("chat_messages", "model", "TEXT");
 ensureColumn("chats", "effort", "TEXT");
 ensureColumn("chat_messages", "effort", "TEXT");
+ensureColumn("jobs", "starts", "INTEGER NOT NULL DEFAULT 0");
 for (const table of ["jobs", "chat_messages"]) {
   ensureColumn(table, "input_tokens", "INTEGER");
   ensureColumn(table, "output_tokens", "INTEGER");
@@ -434,7 +436,7 @@ export const jobs = {
     extra: { error?: string | null; costUsd?: number | null; tokens?: TokenUsage | null; numTurns?: number | null; summary?: string | null } = {},
   ) {
     if (status === "running") {
-      db.prepare("UPDATE jobs SET status = ?, started_at = ? WHERE id = ?").run(status, now(), id);
+      db.prepare("UPDATE jobs SET status = ?, started_at = ?, starts = starts + 1 WHERE id = ?").run(status, now(), id);
       return;
     }
     db.prepare(
@@ -476,12 +478,19 @@ export const jobs = {
       tool: r.tool ?? undefined,
       detail: r.detail ?? undefined,
     })),
-  /** Jobs cannot survive a server restart: the agent process is gone. */
-  failInterrupted() {
-    db.prepare(
-      "UPDATE jobs SET status = 'failed', finished_at = ?, error = 'The server was restarted while the job was running' WHERE status IN ('queued', 'running')",
-    ).run(now());
-    db.prepare("UPDATE kbs SET status = CASE WHEN page_count > 0 THEN 'ready' ELSE 'failed' END WHERE status IN ('queued', 'generating')").run();
+  /**
+   * The jobs that are neither finished nor failed, oldest first, with how many times each was
+   * started. Right after a server start these are the jobs the previous process left behind.
+   */
+  unfinished(): { job: Job; starts: number }[] {
+    return (db.prepare("SELECT * FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at, rowid").all() as Row[]).map((r) => ({
+      job: toJob(r),
+      starts: r.starts ?? 0,
+    }));
+  },
+  /** Puts a job that was running back in the queue; what it was started with so far stays counted. */
+  requeue(id: string) {
+    db.prepare("UPDATE jobs SET status = 'queued', started_at = NULL WHERE id = ?").run(id);
   },
 };
 

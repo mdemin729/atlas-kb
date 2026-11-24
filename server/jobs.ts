@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { readdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_TEMPLATE, templateName } from "../shared/templates.ts";
@@ -22,16 +23,54 @@ import {
 } from "./prompts.ts";
 import { expandScope, indexKb, relationships, withoutInterfaceLists } from "./search.ts";
 
-// An in-process job queue. Jobs are persisted (status + event log) so the UI can
-// replay progress after a reload, but execution state lives in this process:
-// a restart fails whatever was running. That is the right trade for a local PoC;
-// a production version would hand jobs to a durable queue and remote agent runners.
+// An in-process job queue. Jobs are persisted (status + event log), so the UI can replay progress
+// after a reload and a new server process can pick up what the previous one left (`resumeInterrupted`).
+// The work itself lives in this process: an agent run cannot be continued by another process, so a
+// job that was running when the server stopped starts again from the beginning. That is the right
+// trade for a local PoC; a production version would hand jobs to a durable queue and remote agent runners.
 
 const bus = new EventEmitter();
 bus.setMaxListeners(0);
 
 const queue: string[] = [];
 const running = new Map<string, AbortController>();
+
+/**
+ * How many times a job is started at most. Every start after a restart pays for the agent again, so
+ * a job the server keeps stopping under (a crash it causes itself, a server that is restarted on
+ * every saved file) must come to an end.
+ */
+export const MAX_STARTS = 3;
+
+/**
+ * Takes over the jobs a previous server process left unfinished; called once, when the server starts.
+ * A queued job stays in the queue, in its old place. A job that was running goes back in the queue
+ * and starts again from the beginning, unless it has been started `MAX_STARTS` times already.
+ */
+export function resumeInterrupted(): void {
+  // Nothing is running yet, so whatever is in the staging folder belongs to a process that is gone.
+  for (const entry of readdirSync(STAGING_DIR)) {
+    rmSync(path.join(STAGING_DIR, entry), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+  for (const { job, starts } of jobs.unfinished()) {
+    if (queue.includes(job.id) || running.has(job.id)) continue;
+    if (!kbs.get(job.kbId)) {
+      finish(job.id, "failed", { error: "The knowledge base of this job no longer exists." });
+    } else if (job.status === "running" && starts >= MAX_STARTS) {
+      finish(job.id, "failed", { error: `The server was restarted while the job was running, ${starts} times in a row. It was not started again.` });
+    } else {
+      if (job.status === "running") {
+        jobs.requeue(job.id);
+        emit(job.id, { kind: "info", message: "The server was restarted while the job was running. The job is back in the queue and starts again from the beginning" });
+      } else {
+        emit(job.id, { kind: "info", message: "The server was restarted. The job is still in the queue" });
+      }
+      kbs.update(job.kbId, { status: "queued", lastError: null });
+      queue.push(job.id);
+    }
+  }
+  setImmediate(pump);
+}
 
 export function subscribe(jobId: string, listener: (event: JobEvent) => void): () => void {
   bus.on(jobId, listener);

@@ -1,9 +1,10 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { templateName } from "../shared/templates.ts";
 import type { Kb } from "../shared/types.ts";
-import { HOST } from "./config.ts";
+import { HOST, MCP_TOKEN } from "./config.ts";
 import { kbs } from "./db.ts";
 import { hierarchy, kbDir, listPages, readPage } from "./kb.ts";
 import { parseRepoUrl } from "./providers.ts";
@@ -406,7 +407,10 @@ function buildServer(): McpServer {
 // --------------------------------------------------------------- transport
 
 const rpcError = (status: number, message: string) =>
-  Response.json({ jsonrpc: "2.0", error: { code: -32000, message }, id: null }, { status });
+  Response.json(
+    { jsonrpc: "2.0", error: { code: -32000, message }, id: null },
+    { status, headers: status === 401 ? { "WWW-Authenticate": "Bearer" } : undefined },
+  );
 
 const hostnameOf = (host: string) => {
   try {
@@ -416,24 +420,50 @@ const hostnameOf = (host: string) => {
   }
 };
 
+/** Where the server listens and the secret a caller must present; the defaults are the server's own. */
+export interface McpAccess {
+  host: string;
+  token?: string;
+}
+
+/** Compares two secrets without the time it takes saying where they differ or how long the right one is. */
+const sameSecret = (given: string, expected: string) => {
+  const digest = (text: string) => createHash("sha256").update(text).digest();
+  return timingSafeEqual(digest(given), digest(expected));
+};
+
 /**
+ * Why a request is not served, or null when it is.
+ *
  * A web page must not be able to read the wikis through a visitor's browser. Browsers always send
  * Origin on cross-site requests, MCP clients do not; and while the server listens on loopback only,
  * a Host header naming anything else means the request was aimed here by DNS rebinding.
+ *
+ * Those two checks keep a browser out, not a program on the network. So a caller must also present
+ * the token when one is set, and a server that listens beyond loopback serves nobody without one.
  */
-function refusal(request: Request): string | null {
+export function mcpRefusal(request: Request, access: McpAccess = { host: HOST, token: MCP_TOKEN }): { status: 401 | 403; message: string } | null {
   const host = request.headers.get("host") ?? "";
   const origin = request.headers.get("origin");
-  if (origin && URL.parse(origin)?.host !== host) return "Cross-origin requests are not allowed.";
-  const loopbackOnly = ["127.0.0.1", "localhost", "::1"].includes(HOST);
-  if (loopbackOnly && !["127.0.0.1", "localhost", "[::1]"].includes(hostnameOf(host))) return "Unexpected Host header.";
+  if (origin && URL.parse(origin)?.host !== host) return { status: 403, message: "Cross-origin requests are not allowed." };
+  const loopbackOnly = ["127.0.0.1", "localhost", "::1"].includes(access.host);
+  if (loopbackOnly && !["127.0.0.1", "localhost", "[::1]"].includes(hostnameOf(host))) return { status: 403, message: "Unexpected Host header." };
+  if (!access.token) {
+    return loopbackOnly
+      ? null
+      : { status: 403, message: "This server listens beyond the local machine, so its MCP endpoint is closed until ATLAS_MCP_TOKEN is set." };
+  }
+  const given = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization")?.trim() ?? "")?.[1];
+  if (!given || !sameSecret(given, access.token)) {
+    return { status: 401, message: "This MCP endpoint needs its access token: send the header `Authorization: Bearer <token>`." };
+  }
   return null;
 }
 
 /** Handles one MCP request. Stateless: every request gets its own server and transport, and no session is kept. */
-export async function handleMcp(request: Request): Promise<Response> {
-  const refused = refusal(request);
-  if (refused) return rpcError(403, refused);
+export async function handleMcp(request: Request, access?: McpAccess): Promise<Response> {
+  const refused = mcpRefusal(request, access);
+  if (refused) return rpcError(refused.status, refused.message);
   // Without sessions there is no server-to-client stream to open and nothing to delete.
   if (request.method !== "POST") return rpcError(405, "Method not allowed.");
   const server = buildServer();

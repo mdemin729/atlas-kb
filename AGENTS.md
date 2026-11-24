@@ -12,7 +12,7 @@ only what you would otherwise get wrong.
 | Install | `npm install` |
 | Develop (web on :5317, API on :4317, both reload) | `npm run dev` |
 | Type-check web, server and tests | `npm run typecheck` |
-| Run the tests (no model calls, a few seconds) | `npm test` |
+| Run the tests (no model calls, under half a minute) | `npm test` |
 | Run the lock-down test with real models (costs usage) | `npm run test:live` |
 | Build the web app into `dist/` | `npm run build` |
 | Serve API plus the built web app on :4317 | `npm start` |
@@ -23,8 +23,12 @@ a server change.
 
 The tests in `test/` cover the server side that guards an agent: the path rule, the file tools, each
 backend's sandbox configuration, the Google ADK loop with a scripted model, OpenCode's event stream
-replayed from fixtures, and what Settings and chats keep per backend. They run on `node:test` with no framework, each file in its own process with a
-temporary data directory (`test/setup.ts`), and never call a model. The UI and the job pipeline have no
+replayed from fixtures, what Settings and chats keep per backend, and who may call the MCP endpoint.
+`test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
+a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
+what a restart does is tried by leaving rows in the database as a stopped server would. A change in
+`server/jobs.ts` gets a case there. The tests run on `node:test` with no framework, each file in its
+own process with a temporary data directory (`test/setup.ts`), and never call a model. The UI has no
 tests. `npm run test:live` runs one scenario per backend against the real harness and a real model, and
 only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TEST_OPENCODE_MODEL`,
 `ATLAS_TEST_ADK_MODEL`, in the environment or in `.env`); run it after changing a backend or its guard.
@@ -164,9 +168,19 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   `ensureColumn` in `server/db.ts`) or say that `data/` must be reset. The search index tables in
   `server/search.ts` are the exception: they are derived from the Markdown files, so change them freely
   and bump `SCHEMA_VERSION` there, which drops and rebuilds them.
-- **The MCP endpoint is unauthenticated and its output lands in other agents' contexts.** Keep its tools
-  read-only and free of model calls, keep the Origin and Host check in `handleMcp`, and keep tool
-  results bounded (snippets, sections, capped lists) rather than returning whole knowledge bases.
+- **The MCP endpoint is open on loopback and its output lands in other agents' contexts.** Keep its
+  tools read-only and free of model calls, and keep tool results bounded (snippets, sections, capped
+  lists) rather than returning whole knowledge bases. Who may call it is decided in `mcpRefusal`: the
+  Origin and Host check keeps a web page out, `ATLAS_MCP_TOKEN` is asked of every caller once it is
+  set, and a server that listens beyond loopback serves nobody without it. Keep all three, compare the
+  token in constant time, and never put it in a response or a log.
+- **A restart starts interrupted jobs again, and every start pays for the agent.** `resumeInterrupted`
+  in `server/jobs.ts` puts unfinished jobs back in the queue when the server starts; one that was
+  running begins from the beginning, `MAX_STARTS` times at most (`jobs.starts` counts). Under
+  `npm run dev` every saved server file is such a restart, so do not edit server code while a job
+  you care about is running, and cancel a job before stopping the server if it should not come back.
+  A job writes only into its staging folder until it publishes, which is what makes starting again
+  safe: keep it that way.
 - **Icons:** `lucide-react` has no brand icons; GitHub and GitLab marks are in `src/components/icons.tsx`.
 
 ## Running the agent costs real usage
