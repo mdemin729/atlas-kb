@@ -1,0 +1,131 @@
+{
+  "id": "m03",
+  "category": "cross-flow",
+  "question": "A roles administrator creates a new role in hmpps-manage-users, choosing a code, a name of about 60 characters, a description and the admin types 'DPS Local System Administrators (LSA)' only. Trace the request through hmpps-manage-users-api: which downstream APIs receive it, in what order and with what payload (name, admin types, flags), and what happens to the UI when the role code is already taken? Does anything undo a partial creation if the second call fails?",
+  "openQuestion": "A roles administrator creates a new role in the Manage Users admin UI, choosing a code, a name of about 60 characters, a description and the admin types 'DPS Local System Administrators (LSA)' only. Trace the request through the backend API behind the UI: which downstream APIs receive it, in what order and with what payload (name, admin types, flags), and what happens to the UI when the role code is already taken? Does anything undo a partial creation if the second call fails?",
+  "reference": "The `/create-role` page needs ROLE_ROLES_ADMIN and validates the name (4-100, limited characters), the code (2-30, `0-9A-Z_`), an optional description up to 1024 and at least one admin type (`hmpps-manage-users/server/routes/roles/createRouter.ts:25-39`, `hmpps-manage-users/server/presentation/validation/roleValidation.ts:14-39`). The service uppercases and trims the code and strips a `ROLE_` prefix before posting to `/roles` (`hmpps-manage-users/server/services/rolesService.ts:34-41`). hmpps-manage-users-api `POST /roles` (ROLE_ROLES_ADMIN, `@Valid`, name max 128 although the message says 100: `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt:39-66`, `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt:239`) calls `RolesService.createRole`: if the admin types contain DPS_ADM or DPS_LSA it first posts to nomis-user-roles-api `/roles`, then always to hmpps-external-users-api `/roles` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt:22-27`). NOMIS receives `code`, `name` cut to 30 characters and `adminRoleOnly`, which is false when DPS_LSA is selected (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt:26-35`, `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt:90-92`); NOMIS stores that as usage GENERAL rather than ADMIN (`nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt:34`). External-users-api receives the full name and the admin types with DPS_ADM added whenever DPS_LSA is present (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt:66-80`), so it stores `DPS_LSA,DPS_ADM`. A duplicate code gives 409 in either API (`nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt:26-27`, `hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt:37-38`); manage-users-api passes it through (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt:65-75`) and the UI shows 'Role code already exists' on the code field (`hmpps-manage-users/server/routes/roles/createRouter.ts:65-66`). There is no transaction or compensation in `RolesService`, so a role created in NOMIS stays there if the external call fails. On success the UI audits CREATE_ROLE and opens the role page (`hmpps-manage-users/server/routes/roles/createRouter.ts:76-83`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Because a DPS admin type (DPS_LSA or DPS_ADM) is selected, hmpps-manage-users-api first creates the role in nomis-user-roles-api and only then in hmpps-external-users-api; a role with only EXT_ADM is created in external-users-api alone.",
+      "vital": true,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt:23",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt:26"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "The role name sent to NOMIS is truncated to its first 30 characters, while hmpps-external-users-api receives the full name.",
+      "vital": true,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt:31",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt:90",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt:70"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "NOMIS gets `adminRoleOnly` = false when DPS_LSA is among the admin types (true otherwise), so the NOMIS role gets the GENERAL rather than the ADMIN usage.",
+      "vital": false,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt:32",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt:92",
+        "nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt:34",
+        "nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UsageType.kt:13"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "When DPS_LSA is selected, DPS_ADM is added to the admin types sent to hmpps-external-users-api, so the role ends up with both DPS_LSA and DPS_ADM there.",
+      "vital": true,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt:72",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt:80",
+        "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt:42"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "An existing role code gives 409 Conflict (from NOMIS or from external-users-api), which hmpps-manage-users-api passes through, and the UI shows 'Role code already exists' against the role code field.",
+      "vital": false,
+      "evidence": [
+        "nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt:27",
+        "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt:38",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt:73",
+        "hmpps-manage-users/server/routes/roles/createRouter.ts:66"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "Nothing rolls back the NOMIS role if the later hmpps-external-users-api call fails; the two calls are made one after the other with no compensation.",
+      "vital": false,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt:22"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "Before sending, the UI's roles service uppercases and trims the role code and removes a leading 'ROLE_' prefix.",
+      "vital": false,
+      "evidence": [
+        "hmpps-manage-users/server/services/rolesService.ts:38",
+        "hmpps-manage-users/server/services/rolesService.ts:40"
+      ]
+    },
+    {
+      "id": "f8",
+      "text": "The UI route and the hmpps-manage-users-api endpoint both require ROLE_ROLES_ADMIN; on success the UI audits CREATE_ROLE and redirects to the new role's details page.",
+      "vital": false,
+      "evidence": [
+        "hmpps-manage-users/server/routes/roles/createRouter.ts:39",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt:40",
+        "hmpps-manage-users/server/routes/roles/createRouter.ts:77",
+        "hmpps-manage-users/server/routes/roles/createRouter.ts:83"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "hmpps-manage-users-api creates the role in hmpps-external-users-api first and then copies it to NOMIS.",
+      "why_false": "The NOMIS call comes first in RolesService.createRole; the external call follows.",
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt:24",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt:26"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "A name longer than 30 characters is rejected with 400 because NOMIS limits role names to 30 characters.",
+      "why_false": "hmpps-manage-users-api truncates the name to 30 characters before calling NOMIS, so NOMIS never sees the longer name.",
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt:90",
+        "nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/data/CreateRoleRequest.kt:23"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "The role is stored in hmpps-external-users-api with exactly the admin types the administrator ticked, i.e. DPS_LSA only.",
+      "why_false": "DPS_ADM is added whenever DPS_LSA is present, both in the manage-users-api adapter and in external-users-api.",
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt:80",
+        "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt:159"
+      ]
+    }
+  ],
+  "repos": [
+    "hmpps-manage-users",
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api",
+    "hmpps-external-users-api"
+  ],
+  "files": [
+    ["hmpps-manage-users/server/routes/roles/createRouter.ts"],
+    ["hmpps-manage-users/server/services/rolesService.ts"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt", "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt"],
+    ["nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt"]
+  ]
+}

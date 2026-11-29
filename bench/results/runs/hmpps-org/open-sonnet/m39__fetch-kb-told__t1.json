@@ -1,0 +1,73 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m39",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:35:10.043Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0550186,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1615,
+      "output": 130,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022649999999999998
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 1876,
+      "cacheRead": 33401,
+      "cacheWrite": 8169,
+      "costUsd": 0.0547921
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 14037,
+  "durationMs": 13283,
+  "durationApiMs": 13945,
+  "numTurns": 5,
+  "modelCalls": 4,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__atlas__read_page": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 1
+  },
+  "fetched": [
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Trigger.** `AuditConsolidationController` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:17-22`) exposes `POST /internal/integration-test/{auditEventType}/consolidations?date=YYYY-MM-DD`. It needs `ROLE_AUDIT_INTEGRATION_TEST` and returns 202. I found no scheduler in the repo. I could not establish what calls this endpoint in production.\n\n**Checks before the job runs.** `AuditConsolidationService.startConsolidationJob` (`services/AuditConsolidationService.kt:25-26`) first calls `checkFeatureFlagEnabled` (`:55-62`).\n- If `hmpps.audit.consolidation.enabled` is off, it returns 503.\n- If the type is not in `enabled-types`, it returns 400.\n- At startup, `AuditConsolidationConfig.kt:19` rejects an enabled type that has no S3 bucket.\n- The wiki says the defaults are off and `STAFF`, and that dev enables `STAFF,PRISONER`. I didn't check those values in the config files.\n\n**Execution.** The work is submitted to the `auditConsolidationExecutor` bean (`config/AuditConsolidationConfig.kt:26-29`). The service injects it by `@Qualifier` (`AuditConsolidationService.kt:23`). It is a `ThreadPoolTaskExecutor` with core=1, max=1 and queue=1. The task runs asynchronously, so the caller gets 202 before it finishes. It repeats the feature check (`:42`), writes a temp file, uploads it with `auditS3Client.saveConsolidatedAuditEvents` (`:48`), and then deletes the temp file.\n\n**Which events.** `AuditConsolidationWriter.write` (`services/AuditConsolidationWriter.kt:27-28`) runs in a read-only `REPEATABLE_READ` transaction with `REQUIRES_NEW`. It streams the events of the requested type from Postgres whose `when` falls in the UTC day `[D, D+1)`. They are ordered by `when`, then `id`. It writes them to Parquet through `writeEvents` (`:48`). Per the wiki, the stream uses a fetch size of 1000 and each entity is detached after conversion.\n\n**Destination.** The file goes to the audit bucket configured for that type. The key comes from `generateFilename` (`AuditConsolidationService.kt:71`): `<type lowercase>/year=Y/month=M/day=D/audit-events.parquet`. Month and day are not zero-padded. Re-running a date overwrites the same key.\n\n**Failure and concurrency.**\n- A failure inside the task is only logged: \"…failed; resubmit to retry\" (`:32`). The caller is not told. Retrying means calling the endpoint again.\n- One job can run and one can wait. When both slots are taken, the executor throws `TaskRejectedException`, which the service catches (`:35`). The wiki says this becomes a 503 \"queue unavailable\". I did not read the catch body.\n- Nothing prevents two requests for the same date from running one after the other.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt\"]}\n```"
+}

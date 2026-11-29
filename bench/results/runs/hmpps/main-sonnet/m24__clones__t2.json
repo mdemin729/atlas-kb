@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m24",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:17:00.710Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0920536,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2031,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002141
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3504,
+      "cacheRead": 66035,
+      "cacheWrite": 12543,
+      "costUsd": 0.0918395
+    }
+  },
+  "firstCallCacheRead": 5710,
+  "wallMs": 26522,
+  "durationMs": 25857,
+  "durationApiMs": 26096,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Each authenticated page request that reaches the authentication router makes one verification call. If the token is unknown or the API fails, the user is sent to `/sign-in`.\n\n**UI middleware.** The last `router.use` in `setupAuthentication()` (`hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119`) runs after the passport session is loaded. It lets the request through only if `req.isAuthenticated()` is true and `tokenVerificationClient.verifyToken(req)` returns true. The client is a `VerificationClient` built from `config.apis.tokenVerification` (`:49`).\n\n**Library client.** `VerificationClient.verifyToken` (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:46-78`) works as follows:\n- It returns true immediately if `config.enabled` is false (`:49-52`). The UI sets `enabled` from `TOKEN_VERIFICATION_ENABLED`, which defaults to `'false'` (`hmpps-manage-users/server/config.ts:79`). I did not check whether the helm values turn it on, so I can't say whether it is enabled in deployed environments.\n- It returns true if `request.verified` is already set (`:54-56`).\n- Otherwise it sends `POST {url}/token/verify` with no body, using `asUser(user.token)` (`:60-70`).\n- If the response has `active: true`, it sets `request.verified = true` and returns true.\n\n**rest-client.** `RestClient.post` goes through the shared request method, which sends the token as a bearer header via superagent (`hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:258-260`). Retry defaults to false (`:212`, `:116-118`), so there are no retries. The timeouts are 5 s for response and 5 s for deadline (`server/config.ts:74-77`).\n\n**token-verification-api.** `TokenResource.verifyToken` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:56-62`) takes the JWT from the body or, if there is no body, from the `Authorization` header. `TokenService.verifyToken` (`.../service/TokenService.kt:15-22`) does the following:\n- It decodes the JWT with `jwtDecoder`. The `jti` and `sub` claims must be present, or it throws `ValidationException`. The resource documents a 400 for an invalid or expired JWT.\n- It then calls `tokenRepository.findById(jti)`. A stored token returns `{active: true}`. An unknown token returns `{active: false}` with HTTP 200.\n\n**Frequency.** `verified` is set on the `req` object, not the session, so a later request starts without it. As written, that means one API call per request through this middleware. I did not check the app's router ordering, so I can't say which routes bypass it. The `/sign-in`, `/sign-out` and similar routes are registered before it.\n\n**What the user sees.**\n- **Unknown token:** `active: false` makes `verifyToken` return false. The middleware stores `returnTo` and redirects to `/sign-in` (`setUpAuthentication.ts:117-118`). The user goes through the HMPPS Auth login again and is returned to the original page.\n- **Verification API failure:** the `errorHandler` in `VerificationClient.ts:64-67` logs the error and returns `{active: false}`. This covers timeouts, 5xx and 400, and the result is the same redirect. The check fails closed, so the user sees no error page.\n- **Sign-out:** `/switch-account` revokes the token with `DELETE /token/self` (`setUpAuthentication.ts:82`).\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"token-verification-api\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\",\"hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\"]}\n```"
+}

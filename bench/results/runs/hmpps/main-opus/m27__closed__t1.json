@@ -1,0 +1,46 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m27",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:51:17.931Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.06715449999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2023,
+      "output": 316,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00036030000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 2755,
+      "cacheRead": 1711,
+      "cacheWrite": 1418,
+      "costUsd": 0.0667942
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 26459,
+  "durationMs": 25894,
+  "durationApiMs": 27668,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "# Renaming the `audit` queue id to `auditqueue` in the two sender services\n\n**Short answer:** don't rename it. In hmpps-spring-boot-sqs the id `audit` is a fixed contract, not a name each service picks freely. The sender's id never has to match the id hmpps-audit-api uses.\n\nI could not open these commits, so file paths below are from memory and I have not established line numbers.\n\n## Why `audit` is fixed\n\nIn hmpps-spring-boot-sqs, `HmppsAuditService` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt`) finds its queue with `hmppsQueueService.findByQueueId(\"audit\")`. If that returns nothing, it throws `MissingQueueException`.\n\nThe auto-configuration that creates this bean is keyed on `hmpps.sqs.queues.audit.*`, in `HmppsSqsConfiguration.kt` / the audit auto-config in the same package. I believe the condition is on `hmpps.sqs.queues.audit.queue-name`, but I could not confirm the exact expression.\n\n## What the rename would break or change in each service\n\nThis applies to both hmpps-manage-users-api and hmpps-external-users-api, to whatever extent each one uses the library's `HmppsAuditService`. I could not confirm whether either service also has its own audit wrapper.\n\n- **Audit publishing stops or fails at startup.** Either the bean is not created, so injecting `HmppsAuditService` fails, or `publishEvent` throws `MissingQueueException`.\n- **The health indicator is renamed.** It changes from `audit-health` to `auditqueue-health`. Dashboards and alerts that check `/health` component names would need updating.\n- **Queue-admin and metrics names change.** Anything that uses the queue id in paths or tags would change.\n- **Tests break.** Any call to `findByQueueId(\"audit\")` in integration tests, such as the LocalStack setup, will fail. Look under `src/test/...` in each repo.\n\n## Configuration outside the YAML that would have to follow\n\n- **Helm values.** Spring relaxed binding maps environment variables to the queue id. `HMPPS_SQS_QUEUES_AUDIT_QUEUE_NAME` would have to become `HMPPS_SQS_QUEUES_AUDITQUEUE_QUEUE_NAME`. These live under `helm_deploy/<service>/values*.yaml`, mapped from the cloud-platform audit SQS secret, typically `sqs-hmpps-audit-secret`.\n- **Test and LocalStack config.** Files such as `application-test.yml` and `docker-compose-test.yml` would also need the new id.\n\n## Does the sender's id have to match hmpps-audit-api's?\n\nNo. The queue id is only a local Spring key within each service. Messages are routed by the queue name, which is resolved to a queue URL.\n\nhmpps-audit-api uses `hmpps.sqs.queues.auditqueue` and listens with `@SqsListener(\"auditqueue\", ...)`. I believe this is in `hmpps-audit-api/src/main/kotlin/.../listeners/HmppsAuditListener.kt`, but I could not establish the exact file. That id only affects audit-api's own consumer.\n\nProducers must keep `audit` so the library's hardcoded lookup works. What must match across services is the **queue name** in the Kubernetes secret, and it already does.\n\n## Recommendation\n\nKeep `audit` in both sender services. If you want consistent ids, rename audit-api's consumer id instead. That rename is purely local to hmpps-audit-api and doesn't affect any sender.\n\n```json\n{\"repos\": [\"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\", \"hmpps-manage-users-api/helm_deploy/hmpps-manage-users-api/values.yaml\", \"hmpps-external-users-api/src/main/resources/application.yml\", \"hmpps-external-users-api/helm_deploy/hmpps-external-users-api/values.yaml\", \"hmpps-audit-api/src/main/resources/application.yml\"]}\n```"
+}

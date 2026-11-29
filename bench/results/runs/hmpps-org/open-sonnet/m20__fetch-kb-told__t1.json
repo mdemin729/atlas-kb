@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m20",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:31:30.116Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2476691,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1665,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001805
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 5555,
+      "cacheRead": 161506,
+      "cacheWrite": 43939,
+      "costUsd": 0.2474886
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 39274,
+  "durationMs": 38680,
+  "durationApiMs": 38591,
+  "numTurns": 18,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Once NOMIS answers 403 on `GET /users/{username}`, enabling or disabling a prison user, and the cross-source role lookup by username, return a misleading 404. Reading a prison user returns the 403. I read the code only. I have not run it, and I have not checked `nomis-user-roles-api` itself.\n\nAll of these calls go through `nomisWebClientUtils` (`adapter/nomis/UserApiService.kt:34`). That client is built by `getWebClient` (`config/AbstractWebClientConfiguration.kt:45-67`) with the OAuth2 client-credentials registration. So they send manage-users-api's own service token, not the signed-in admin's token. The admin's token is only used by `nomisUserWebClientUtils`, for the write calls such as `/enable-user`, `/disable-user` and `/lock-user`. Any new role therefore has to go on the service client's authorities, not on the admin's.\n\n**Operations and what their callers see**\n\n- **Enable and disable a prison user:** `PUT /prisonusers/{username}/enable-user` and `/disable-user` (`resource/prison/UserController.kt:674` and `:713`).\n  - `service/prison/UserService.kt:64-76` first calls `findUserByUsername` (`adapter/nomis/UserApiService.kt:97`). That uses `getIgnoreError`, which turns any error into null (`adapter/WebClientUtils.kt:43-52`).\n  - A 403 from NOMIS therefore becomes `EntityNotFoundException(\"Prison username … not found\")`. The caller gets a 404 (`config/ManageUsersApiExceptionHandler.kt:102`), and the NOMIS enable or disable call is never made.\n  - Other callers of `findUserByUsername` behave the same way: `changeEmail` (`service/prison/UserService.kt:42`) and the email sync (`service/prison/SyncService.kt:13`).\n\n- **Read a prison user:** `GET /prisonusers/{username}` (`resource/prison/UserController.kt:434-452`).\n  - It uses `findUserByUsernameWithError`, a plain `get` (`adapter/nomis/UserApiService.kt:156`).\n  - The `WebClientResponseException` reaches the handler at `config/ManageUsersApiExceptionHandler.kt:65-76`, which passes the 4xx through. The caller sees a 403 with NOMIS's response body.\n  - `GET /prisonusers/{username}/details` (`UserController.kt:474`, via `findUserDetailsByUsername` at `UserApiService.kt:164`) behaves the same way.\n\n- **Role lookups by username:**\n  - `GET /users/{username}/roles` (`resource/UserController.kt:178`) calls `findRolesByUsername` (`service/UserService.kt:110-115`). The NOMIS step uses `getIgnoreError`, so a 403 is swallowed. The lookup then tries Azure and Delius. If neither has the user, the caller gets a 404 (\"Account for username … not found\", `UserController.kt:207`). A NOMIS-only user looks nonexistent, and a user who also exists in Azure or Delius gets that source's roles.\n  - `POST /users/has-role` (`UserController.kt:209`) calls `findRolesByUsernameIfPresent` (`service/UserService.kt:118`). It uses `getIfPresent`, which only swallows a 404 (`WebClientUtils.kt:54-60`). A 403 therefore fails the whole request, and the caller sees a 403.\n\n**Other callers of the endpoint**\n\n- `GET /users/{username}` is also used by `findMasterUser` (`service/UserService.kt:70`), which feeds `findUserEmail` at `UserService.kt:79-87`. Its `getIgnoreError` hides a 403 the same way.\n- `GET /prisonusers/{username}/roles` and the cross-source `GET /users/{username}` use other NOMIS endpoints (`/users/{username}/roles`, `/users/basic/{username}`). They are not affected.\n\nI did not check the Manage Users UI (`hmpps-manage-users`) or how it renders these errors.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\"]}\n```"
+}

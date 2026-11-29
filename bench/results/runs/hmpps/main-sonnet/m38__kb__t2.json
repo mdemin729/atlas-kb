@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m38",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:20:12.904Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.04784,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1965,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020850000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 6,
+      "output": 2005,
+      "cacheRead": 23175,
+      "cacheWrite": 6313,
+      "costUsd": 0.0476315
+    }
+  },
+  "firstCallCacheRead": 7505,
+  "wallMs": 14602,
+  "durationMs": 13828,
+  "durationApiMs": 14205,
+  "numTurns": 6,
+  "modelCalls": 3,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Token-verification-api records each token as a Redis hash, keyed by the token's `jti`. A verify call for a token it doesn't know returns `{\"active\": false}`.\n\n**Storage and lifetime**\n- `Token` is a `@RedisHash(\"token\", timeToLive = 86400)`. Entries expire after 24 hours (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15`).\n- The `@Id` is `jwtId`, which is the token's `jti` claim. `authJwtId` and `subject` (the `sub` claim) are both `@Indexed` (`TokenRepository.kt:16-23`).\n- I did not look at the Redis configuration, so I can't say which Redis instance holds the hashes.\n\n**How a token is identified**\n- `validateJwt` decodes the JWT with the `JwtDecoder`. It requires a non-blank `jti` and `sub`, and throws `ValidationException` otherwise (`.../service/TokenService.kt:59-75`).\n- Your repo's exception handler probably turns that exception, and an undecodable JWT, into the documented HTTP 400. I did not read `TokenVerificationExceptionHandler`, so that is unconfirmed.\n\n**Recording tokens**\n- `POST /token?authJwtId=…` with the JWT as the body calls `addToken`. It saves `Token(jti, authJwtId, sub)` (`TokenService.kt:24-30`, `TokenResource.kt:66-69`).\n- `POST /token/refresh?accessJwtId=…` calls `addRefreshToken`. It looks up the access token by `jti` and saves the refresh token under the same `authJwtId` as the access token (`TokenService.kt:32-40`).\n- If the access token isn't found, nothing is saved and the call still returns success silently.\n- Both endpoints convert spaces in the ID parameter to `+` (`TokenResource.kt:95`).\n\n**Verify**\n- `POST /token/verify` takes the JWT from the request body. If the body is null, it uses the `Authorization` header with `Bearer ` stripped (`TokenResource.kt:56-62`).\n- The service decodes the JWT and then looks up its `jti` with `findById`. It returns `TokenDto(active=true)` if the `jti` is present and `active=false` if not (`TokenService.kt:15-22`).\n- The response is HTTP 200 either way, so the caller has to check the `active` flag.\n\n**Revoke**\n- `DELETE /token?authJwtId=…` calls `revokeTokens`. It finds every token with that `authJwtId`, which covers the access token and its refresh tokens, and deletes them (`TokenService.kt:42-47`).\n- `DELETE /token/self` revokes only the caller's own token. It deletes by the `jti` of the already-validated bearer JWT, and returns a validation error if the `jti` is blank (`TokenResource.kt:88-93`, `TokenService.kt:49-57`).\n\n**Roles**\n- `POST /token`, `POST /token/refresh` and `DELETE /token` need `ROLE_AUTH_TOKEN_VERIFICATION`, via `@PreAuthorize(\"hasRole('AUTH_TOKEN_VERIFICATION')\")` (`TokenResource.kt:65,72,82`).\n- `/token/verify` and `DELETE /token/self` carry no `@PreAuthorize`. The filter chain only requires an authenticated caller for everything outside the health and swagger paths (`.../config/ResourceServerConfiguration.kt:30-39`).\n- Roles come from the JWT's `authorities` claim, plus the standard scope authorities (`ResourceServerConfiguration.kt:45-63`).\n\n**Not established:** which repositories call these endpoints. I only read token-verification-api.\n\n```json\n{\"repos\": [\"token-verification-api\"], \"files\": [\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\"]}\n```"
+}

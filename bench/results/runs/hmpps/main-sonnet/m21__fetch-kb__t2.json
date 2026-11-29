@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m21",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:39:42.545Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1556556,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2046,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021710000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4775,
+      "cacheRead": 81565,
+      "cacheWrite": 24877,
+      "costUsd": 0.1554385
+    }
+  },
+  "firstCallCacheRead": 6965,
+  "wallMs": 29867,
+  "durationMs": 29300,
+  "durationApiMs": 29245,
+  "numTurns": 20,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 4,
+    "Glob": 2,
+    "Read": 10
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-typescript-lib",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Status: I've traced the whole path and am now writing it up.\n\n**1. Route handler (hmpps-manage-users)**\n- `selectRolesPostHandler` first runs `rolesAdder`. It then calls `auditService.logAuditEvent` (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84-92`).\n- The event is `what: EventType.ADD_USER_ROLES`, `who: username` from `res.locals.user`, `subjectId: userId`, `subjectType: 'USER_ID'` and `details: { roles }`.\n- It passes no `correlationId`, no `activityId` and no `MessageOptions`.\n- Because the audit call comes after `rolesAdder`, a failed audit send does not undo the role change. The audit failure surfaces after the roles are already added.\n\n**2. Client configuration (hmpps-manage-users)**\n- `server/services/index.ts:20` calls `AuditServiceFactory.createInstance<string, SubjectType>(config.sqs.audit, logger)`.\n- `auditConfig()` in `server/config.ts:18-30` sets these values:\n  - `enabled` is true only if `AUDIT_ENABLED === 'true'`, and defaults to false.\n  - `queueUrl` is `AUDIT_SQS_QUEUE_URL`, defaulting to `http://localhost:4566/000000000000/mainQueue`.\n  - `serviceName` is `AUDIT_SERVICE_NAME`, defaulting to `UNASSIGNED`.\n  - `region` is `AUDIT_SQS_REGION`, defaulting to `eu-west-2`.\n- `queueUrl` and `serviceName` are required in production only when auditing is enabled.\n- The factory's own `configureFromEnv` defaults `enabled` to true, but manage-users doesn't use it.\n\n**3. Client library (hmpps-typescript-lib)**\n- `AuditService.logAuditEvent` forwards to `AuditClient.sendMessage` with default options `{}` (`packages/audit-client/src/main/AuditService.ts:86-88`).\n- When `enabled` is false, `sendMessage` returns null and sends nothing (`AuditClient.ts:142`).\n- The defaults are `logOnError = false` and `throwOnError = true` (`AuditClient.ts:144`). A send failure is therefore thrown, not logged.\n- The caller supplies `what`, `who`, `subjectId`, `subjectType`, `correlationId`, `activityId` and `details`. `details` is `JSON.stringify`'d.\n- The client fills in `service` from the configured `serviceName` and `when` from `new Date().toISOString()` (`AuditClient.ts:148-158`).\n- `activityId` is dropped if it looks like a signed session cookie (`AuditClient.ts:178-183`).\n- The message shape is `SqsMessage` (`types/SqsMessage.ts:9-28`). It is sent as the `MessageBody` of a `SendMessageCommand` to `queueUrl`.\n\n**4. hmpps-audit-api**\n- `HMPPSAuditListener.onAuditEvent` listens on `@SqsListener(\"auditqueue\")` (`listeners/HMPPSAuditListener.kt:21-30`).\n- It adds `subjectType = \"NOT_APPLICABLE\"` if that field is missing or null.\n- It deserialises the message into `AuditEvent`, then normalises `details`. Non-JSON text is wrapped as `{\"details\": ...}`, and blank text becomes null.\n- It calls `auditServiceFactory.getAuditService(AuditEventType.STAFF).saveAuditEvent`.\n- `StaffAuditService.saveAuditEvent` (`services/StaffAuditService.kt:38-55`) does these steps:\n  - If `saveToS3Bucket` is set, it assigns a random UUID, writes the event to S3 and adds an Athena partition.\n  - It saves `auditEvent.toStaffAuditEvent()` through `staffAuditRepository`. The entity maps to table `staff.audit_event`, and `when` maps to the `occurred` column (`jpa/model/StaffAuditEvent.kt:14-32`).\n  - It sends an Application Insights `trackEvent`, including `details` only if `auditEventDetails` is true.\n- The API's `AuditEvent` has no `activityId` field (`listeners/model/AuditEvent.kt:18-42`), and `StaffAuditEvent` has none either. I did not check whether Jackson ignores unknown properties here, so I can't say whether `activityId` is silently dropped or rejects the message. manage-users never sets it, so this doesn't affect `ADD_USER_ROLES`.\n- I did not check how the queue is provisioned (`auditqueue`, any DLQ or retry settings) or the database schema.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"hmpps-audit-api\"], \"files\": [\"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\"]}\n```"
+}

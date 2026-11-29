@@ -1,0 +1,75 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m02",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:38:08.642Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.24631039999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1614,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017090000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 6342,
+      "cacheRead": 216435,
+      "cacheWrite": 40259,
+      "costUsd": 0.24613949999999998
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 44450,
+  "durationMs": 43785,
+  "durationApiMs": 43156,
+  "numTurns": 29,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 16,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Creating a DPS general user is one UI post that makes two downstream calls in sequence: an email-domain check, then the NOMIS account creation. I did not trace what the UI's generic error page renders for the unknown-caseload case. I also did not check which service answers `/validate/email-domain`.\n\n**Flow**\n1. **Form (`hmpps-manage-users`).** The router in `createDpsUserRouter.ts` is guarded by the `CREATE_USER` role (`hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts:50`). On POST it checks the username, email format, names, and that a caseload was chosen (`:29-45`). Failures are flashed back to the form. The caseload dropdown is filled by `dpsUserService.getCaseloads` (`:58`), so a normal user can't pick an unknown caseload.\n2. **UI to backend.** `createDpsUser` calls `POST /prisonusers` on `hmpps-manage-users-api` with the user's token (`hmpps-manage-users/server/data/manageUsersApiClient.ts:257-258`). The endpoint needs `ROLE_CREATE_USER` (`hmpps-manage-users-api/.../resource/prison/UserController.kt:405-432`).\n3. **Email check.** `UserService.createUser` runs this first, before any NOMIS call. It takes the part of the email after `@` and calls `VerifyEmailDomainService.isValidEmailDomain` (`hmpps-manage-users-api/.../service/prison/UserService.kt:80`). That does `GET /validate/email-domain?emailDomain=…` through `userWebClientUtils` in the `adapter/external` package (`.../adapter/external/VerifyEmailDomainApiService.kt:9`). That package also holds the external-users call, so the target is probably `hmpps-external-users-api`, but I didn't confirm it. The allowed list lives behind that endpoint.\n4. **NOMIS account.** For a `DPS_GEN` user the backend calls `POST /users/general-account` on `nomis-user-roles-api` (`.../adapter/nomis/UserApiService.kt:58-72`). That API runs `UserService.createGeneralUser`. It checks the username isn't taken, builds the staff record, then adds the DPS caseload and the default caseload. It saves the user and creates the schema user (`nomis-user-roles-api/.../service/UserService.kt:199-212, 677-714`). The resource then re-reads the user with `findByUsername` (`.../resource/UserAccountResource.kt:74-79`).\n5. **After creation.** The backend sends the `DPSUserCreate` notification (`UserService.kt:89`). The UI writes an audit event and renders `createSuccess` (`createDpsUserRouter.ts:98-108`).\n\n**Error cases**\n- **Username taken.** `nomis-user-roles-api` returns 409 (`UserAlreadyExistsException`). The backend's `postWithResponse` turns a 409 into `UserExistsException` (`WebClientUtils.kt:137-146`). `ManageUsersApiExceptionHandler.kt:78-89` maps it to 409 with code 601. The UI shows \"Username already exists\" against `#username` (`createDpsUserRouter.ts:85-86`).\n- **Email domain not allowed.** `HmppsValidationException` is mapped to 409 with code 602 (`ManageUsersApiExceptionHandler.kt:202-212, 254`). The UI shows \"Invalid Email domain\" against `#email` (`createDpsUserRouter.ts:87-88`).\n- **Unknown caseload.** `nomis-user-roles-api` throws `CaseloadNotFoundException` (`UserService.kt:708-709`) and returns 404 \"Caseload not found\" (`.../config/NomisUserRolesApiExceptionHandler.kt:205-217`). The backend passes the 404 through unchanged (`ManageUsersApiExceptionHandler.kt:65-76`). The UI router handles only 400, 601 and 602, so it rethrows the 404 (`createDpsUserRouter.ts:91-93`). The user gets the generic error page, not a field error.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\"],\"files\":[\"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\",\"hmpps-manage-users/server/data/manageUsersApiClient.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\"]}\n```"
+}

@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m38",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:23:26.695Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1572265,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2021,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021409999999999997
+    },
+    "claude-opus-5-5": {
+      "input": 12,
+      "output": 2604,
+      "cacheRead": 64382,
+      "cacheWrite": 11501,
+      "costUsd": 0.1570124
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 29521,
+  "durationMs": 28900,
+  "durationApiMs": 29091,
+  "numTurns": 9,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 5,
+    "Grep": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "token-verification-api keeps each active token as a row in Redis, keyed by its `jti`, for at most one day. A verify call for a token it has no row for returns `{\"active\": false}` with HTTP 200.\n\n**Storage and lifetime.** Tokens are saved as `Token(jwtId, authJwtId, subject)` entities, with `@RedisHash(value = \"token\", timeToLive = 86400)` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15`). So every entry expires 24 hours after it is saved, whatever the JWT's own `exp` says. `jwtId` is the `@Id`. `authJwtId` and `subject` are `@Indexed`, which supports `findByAuthJwtId` and `findBySubject` (`TokenRepository.kt:11-12`); `findBySubject` is not called from the main code. The `application-local-redis.yml` profile turns on keyspace notifications `'Ex'`, with a note that ElastiCache doesn't support them. I could not confirm the production Redis connection settings.\n\n**How a token is identified.** `TokenService.validateJwt` (`TokenService.kt:59-75`) decodes the JWT with the Spring `JwtDecoder`, which uses the hmpps-auth JWKS URI set in `helm_deploy/values-*.yaml`. It takes the `jti` as the key and requires a `sub`. If either is blank it throws `ValidationException`. That exception and `BadJwtException` both become HTTP 400 `ErrorResponse`s (`TokenVerificationExceptionHandler.kt:13-39`).\n\n**Endpoints and roles** (`TokenResource.kt`, base path `/token`). Every endpoint needs an authenticated bearer token (`ResourceServerConfiguration.kt:38`). Roles are read from `scope` and the `authorities` claim (`ResourceServerConfiguration.kt:52-63`).\n- `POST /token?authJwtId=…` with the JWT as the body records an access token. It saves `Token(jti, authJwtId, sub)`. Needs `ROLE_AUTH_TOKEN_VERIFICATION` (`TokenResource.kt:65-69`, `TokenService.kt:24-30`).\n- `POST /token/refresh?accessJwtId=…` records a refresh token. It looks up the access token by its `jti`. If found, it saves the refresh token under the access token's `authJwtId`. If not found, nothing is saved and there is no error (`TokenService.kt:32-40`). Same role.\n- `DELETE /token?authJwtId=…` deletes every entry with that `authJwtId`, so the access and refresh tokens go together (`TokenService.kt:42-47`). Same role.\n- `DELETE /token/self` deletes only the caller's own token, by its `jti` (`TokenService.kt:49-57`). No role needed.\n- `POST /token/verify` checks the JWT in the request body. With no body it checks the caller's own bearer token (`TokenResource.kt:56-62`). No role needed.\n\nThe three role-protected endpoints replace spaces in the ID parameter with `+`, to undo URL decoding of base64 IDs (`TokenResource.kt:95`).\n\n**Verify result.** A JWT that decodes and has a `jti` and `sub` gets HTTP 200. The body is `{\"active\": true}` if there is an entry for that `jti`. Otherwise it is `{\"active\": false}`: an unknown, revoked or more-than-a-day-old token is not an error (`TokenService.kt:15-22`). Callers must check the `active` flag, not the status code.\n\nNone of the other eight repositories call these endpoints. The add and revoke calls are presumably made by hmpps-auth, but that repository isn't one of the nine, so I couldn't confirm it.\n\n```json\n{\"repos\": [\"token-verification-api\"], \"files\": [\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt\", \"token-verification-api/src/main/resources/application-local-redis.yml\", \"token-verification-api/helm_deploy/values-prod.yaml\"]}\n```"
+}

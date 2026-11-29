@@ -1,0 +1,76 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m16",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:21:55.431Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2026045,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1653,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001778
+    },
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 5265,
+      "cacheRead": 202687,
+      "cacheWrite": 32367,
+      "costUsd": 0.2024267
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 40775,
+  "durationMs": 40150,
+  "durationApiMs": 39548,
+  "numTurns": 22,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__atlas__search": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 9,
+    "Read": 7
+  },
+  "fetched": [
+    "nomis-user-roles-api",
+    "hmpps-manage-users-api",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Changing `UserAlreadyExistsException` in nomis-user-roles-api from 409 to 400 breaks both manage-users-api's UserExists mapping on the create calls and manage-users's \"Username already exists\" handling. I did not check manage-users-api's tests or any consumers other than the manage-users UI.\n\n**Source of the error**\n- `nomis-user-roles-api/.../service/UserService.kt:677-680` throws `UserAlreadyExistsException(\"User $username already exists\")` for the create variants.\n- The link variants throw \"General user already exists for this staff member\" (`:206`, `:233`) or \"Admin user already exists for this staff member\" (`:260`, `:288`, `:316`, `:346`).\n- `nomis-user-roles-api/.../config/NomisUserRolesApiExceptionHandler.kt:135-147` maps it to 409 with `userMessage = \"User already exists: ${e.message}\"`. This is the single place to change the status and wording.\n\n**Callers and what they would see after the change**\n1. **manage-users-api, create calls** (`hmpps-manage-users-api/.../adapter/nomis/UserApiService.kt:53,70,87`). The three create methods pass `HttpStatus.CONFLICT` to `WebClientUtils.postWithResponse` (`adapter/WebClientUtils.kt:137-146`). That call swaps a 409 for `UserExistsException`, which `ManageUsersApiExceptionHandler.kt:78-91` returns as 409 with `errorCode` `USER_EXISTS` (601) and the message \"User already exists\".\n   - After the change, the NOMIS 400 no longer matches, so it passes through unchanged via `handleWebClientResponseException` (`:65-76`). The caller gets a 400 carrying the new NOMIS wording and no 601.\n   - To keep 601, change the status argument to `BAD_REQUEST`. That would also turn every other NOMIS 400 on these calls into `UserExistsException`, so I'd avoid it.\n2. **manage-users-api, link calls** (`UserApiService.kt:190-217`). These have no translation, so they pass NOMIS's body and status straight through. The caller gets a 400 with the new wording.\n3. **Manage Users UI, create** (`hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts:83-89`). It tests for a 409 with `errorCode === 601` to show \"Username already exists\" on `#username`. After the change the 400 hits the generic first branch instead. The user sees the API's `userMessage` as a form-level error with no field link.\n4. **Manage Users UI, link** (`createLinkedDpsUserRouter.ts:93-101`). The 409 branch checks whether `userMessage` contains `already exists for this staff member`. That picks \"Username already linked to another account\" on `#existingUsername`, otherwise \"Username already exists\" on `#username`. After the change the 400 branch shows the raw `userMessage` with no href, and the distinction is lost. Any rewording that drops that phrase would also break the check.\n\n**Not affected**\n- `RoleService.kt:27` and `UserRoleAlreadyExistsException` (Role already exists, 409).\n- `CaseloadAlreadyExistsException` (handler `:221-227`).\n- manage-users-api `HmppsValidationException` (409, code `BASIC_VALIDATION_FAILURE`, `:202-216`). The UI reads code 602 as \"Invalid Email domain\", but I did not trace where 602 is produced.\n- manage-users-api's group, role, email-domain and external-user 409s. The UI handles these in `groups/createRouters.ts`, `roles/createRouter.ts`, `emailDomains/createRouter.ts` and `externalUser/createRouter.ts`.\n- `userAllowList/addUserRouter.ts`, whose \"Username already exists\" message is built in the UI itself.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\", \"hmpps-manage-users\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\", \"hmpps-manage-users/server/routes/dpsUser/create/createLinkedDpsUserRouter.ts\"]}\n```"
+}

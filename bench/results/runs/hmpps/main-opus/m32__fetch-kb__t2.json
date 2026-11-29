@@ -1,0 +1,73 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m32",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:45:35.147Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2773696,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2041,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002186
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 4245,
+      "cacheRead": 190175,
+      "cacheWrite": 19266,
+      "costUsd": 0.27715100000000004
+    }
+  },
+  "firstCallCacheRead": 7036,
+  "wallMs": 49969,
+  "durationMs": 49288,
+  "durationApiMs": 48676,
+  "numTurns": 19,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Glob": 1,
+    "Grep": 9,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-typescript-lib",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What happens today when a send fails.** `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). So when `sqsClient.send` rejects, the error is rethrown without being logged (`:168-171`). `AuditService.logAuditEvent` just awaits that call and passes `messageOptions` through (`AuditService.ts:86-88`). `logPageView` takes no options at all, so it always uses the default and always throws (`AuditService.ts:111-115`).\n\nIn the UI, the service comes from `AuditServiceFactory.createInstance` with no options (`hmpps-manage-users/server/services/index.ts:20`). Handlers call the API first and audit afterwards. For example, `activateHandler` calls `userEnabler` and then `logAuditEvent` (`hmpps-manage-users/server/routes/userCommon/activationHandlers.ts:15-21`). So the change is saved, and only then does the audit call reject. Express 5 (`package.json:50`) passes the rejected promise to `createErrorHandler`. That handler reads `error.status ?? error.responseStatus`. AWS SDK or network errors normally have neither, so it renders `pages/error` with **HTTP 500**: \"Something went wrong…\" in production, the raw message otherwise (`hmpps-manage-users/server/errorHandler.ts:13-28`). I haven't confirmed that no SQS error ever carries a `status` field (a 401/403 would sign the user out instead), but in the usual case it's a 500.\n\nPage views fail the same way, but before any data is loaded (`userDetailsHandlers.ts:33-37`). The detail page itself errors with 500.\n\n**Changes needed**\n\n1. **UI, ordinary events.** Pass `{ logOnError: true, throwOnError: false }` to every `logAuditEvent` call. That includes `activationHandlers.ts`, `selectRolesHandlers.ts`, `roleRemovalHandlers.ts`, `changeEmailHandlers.ts`, `groups/createRouters.ts`, `dpsUser/searchDpsUserRouter.ts`, `middleware/auditSearchRequest.ts` and `middleware/route/downloadMiddleware.ts`. A cleaner option is one wrapper in `services/index.ts` that sets these defaults, so new call sites can't forget them.\n2. **Page views.** `logPageView` has no way to take options, so there are two options:\n   - **Library change (preferred):** add `messageOptions: MessageOptions = {}` to `AuditService.logPageView`, forward it to `sendMessage`, add tests in `AuditService.test.ts`, and bump the package version. Possibly also add a service-wide default option in `AuditClientConfig` or the factory.\n   - **UI-only workaround:** wrap it as `logPageView(...).catch(err => logger.error(...))`, or call `logAuditEvent({ ...details, what: 'PAGE_VIEW_' + page }, opts)` directly.\n3. **Dependency version.** The UI pins `@ministryofjustice/hmpps-audit-client` at `2.1.0` (`package.json:37`), but the cloned library is `2.2.0`. From the changelog, 2.2.0 only adds `activityId` and `REPORT_ID`. I couldn't check the published 2.1.0 code against this clone, so verify that `MessageOptions` behaves the same there. Any library fix means bumping the UI dependency.\n4. **Tests.** Update the `createAuditServiceMock` expectations (`server/routes/testutils/routerTestHelpers.ts:29`) and add cases where a rejected audit call still redirects or renders.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/routes/userCommon/activationHandlers.ts\", \"hmpps-manage-users/server/routes/userCommon/userDetailsHandlers.ts\", \"hmpps-manage-users/package.json\"]}\n```"
+}

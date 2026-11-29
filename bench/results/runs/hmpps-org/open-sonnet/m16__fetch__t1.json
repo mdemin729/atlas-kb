@@ -1,0 +1,66 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m16",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:19:52.360Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.17342069999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1598,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001753
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 5115,
+      "cacheRead": 130194,
+      "cacheWrite": 27261,
+      "costUsd": 0.1732454
+    }
+  },
+  "firstCallCacheRead": 4451,
+  "wallMs": 35437,
+  "durationMs": 34845,
+  "durationApiMs": 34589,
+  "numTurns": 19,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [
+    "nomis-user-roles-api",
+    "hmpps-manage-users-api",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The change would break the create flow for an existing username in `hmpps-manage-users-api`. It would only partly break the link flow in the UI. I did not find an existing test or consumer of these NOMIS responses outside the three repos I read (`nomis-user-roles-api`, `hmpps-manage-users-api`, `hmpps-manage-users`).\n\n**What changes in `nomis-user-roles-api`**\n- `UserAlreadyExistsException` is thrown at `nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt:200-346`.\n- It is thrown by `checkIfAccountAlreadyExists`, which gives \"User X already exists\", and by the \"General/Admin user already exists for this staff member\" checks.\n- The handler maps it to 409 with `\"User already exists: <msg>\"` (`nomis-user-roles-api/.../config/NomisUserRolesApiExceptionHandler.kt:135-147`).\n- Changing that handler to 400 with new wording is the whole upstream change.\n\n**Dependent 1: `hmpps-manage-users-api`, create (breaks)**\n- `createCentralAdminUser`, `createGeneralUser` and `createLocalAdminUser` pass `HttpStatus.CONFLICT` to `postWithResponse` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:42-90`).\n- `postWithResponse` (`hmpps-manage-users-api/.../adapter/WebClientUtils.kt:137-146`) turns a 409 into `UserExistsException`.\n- That exception is returned as 409 with `errorCode` USER_EXISTS and `userMessage` \"User already exists\" (`hmpps-manage-users-api/.../config/ManageUsersApiExceptionHandler.kt:78-91`).\n- After the change NOMIS sends 400, so no conversion happens. The raw `WebClientResponseException` is relayed with status 400 and the NOMIS body (`ManageUsersApiExceptionHandler.kt:65-76`).\n- The USER_EXISTS error code and the 409 are lost. The fix is to match on 400 in those three calls.\n- Matching 400 would also catch other NOMIS validation errors, so you would need to check the message or add an error code.\n\n**Dependent 1b: `hmpps-manage-users-api`, link**\n- `linkCentralAdminUser`, `linkLocalAdminUser` and `linkGeneralUser` do no translation (`UserApiService.kt:190-217`).\n- The NOMIS status and body are relayed as-is, so the UI gets 400 with the new wording instead of 409.\n\n**Dependent 2: `hmpps-manage-users` UI**\n- Create: `hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts:83-89`.\n  - It sees 409 with `errorCode` 601 today and shows \"Username already exists\" on `#username`.\n  - After the change it gets 400 with no 601 code. The 400 branch runs first and shows the API `userMessage` as a generic error with no `href`.\n  - This only works if `manage-users-api` stops converting to 400, or keeps its own 409/601 mapping.\n- Link: `hmpps-manage-users/server/routes/dpsUser/create/createLinkedDpsUserRouter.ts:93-101`.\n  - Today a 409 whose message contains \"already exists for this staff member\" shows \"Username already linked to another account\" on `#existingUsername`. Any other 409 shows \"Username already exists\" on `#username`.\n  - After the change the 400 branch shows the new `userMessage` verbatim with no field link. Both 409 branches become dead code.\n  - Rewording would also break the substring check even if the status stayed 409.\n- Tests that assert the current behaviour: `createLinkedDpsUserRouter.test.ts:210-218` and `createDpsUserRouter.test.ts:157`.\n\n**Not affected (similar 409s)**\n- The role-exists and caseload-exists handlers in NOMIS (`NomisUserRolesApiExceptionHandler.kt:191-227`) use different exceptions.\n- `HmppsValidationException` in `manage-users-api` (`ManageUsersApiExceptionHandler.kt:202-216`) is a separate 409.\n- The UI's 409 handling for groups, roles, email domains, external-user email and group membership uses different endpoints.\n\n**Not established**\n- I did not check the bulk-job `Conflict` catch in `BulkUserJobItemRoleAssignmentService.kt:77`, which is on the role-assignment path.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\", \"hmpps-manage-users\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\", \"hmpps-manage-users/server/routes/dpsUser/create/createLinkedDpsUserRouter.ts\"]}\n```"
+}

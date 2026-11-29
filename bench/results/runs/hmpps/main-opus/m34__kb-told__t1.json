@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m34",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:10:22.562Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2312403,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2023,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002123
+    },
+    "claude-opus-5-5": {
+      "input": 10,
+      "output": 3227,
+      "cacheRead": 62920,
+      "cacheWrite": 19233,
+      "costUsd": 0.231028
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 32632,
+  "durationMs": 31976,
+  "durationApiMs": 32502,
+  "numTurns": 11,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "All of this is in **hmpps-manage-users-api**. The endpoint is `POST /bulk-jobs/user-role-additions`, a multipart request (`BulkJobsController.kt:42-58`). The caller needs `ROLE_MANAGE_USER_BULK_JOBS`, and an accepted job returns **202** with the job `id`.\n\n**Checks before the job is accepted** (each failure gives 400, via `ManageUsersApiExceptionHandler.kt:131`):\n- **Job details** (`bulkJobDetails`, `BulkJobsController.kt:143-153`), checked in order by `ValidationOrder` (`:266`):\n  - `jiraReference` must not be blank, and must be 4–266 characters.\n  - `roles` must not be empty.\n- **The file** (`userCsv`, `validateCsvFile`, `:121-128`):\n  - It must not be empty.\n  - Its original filename must end in `.csv` (case-insensitive).\n- **The CSV contents** (`BulkUserJobService.parseFileForUsers`, `BulkUserJobService.kt:165-187`):\n  - Values are trimmed, and every row must have exactly 1 column.\n  - If the first row is `userId` (any case), it is treated as a header and dropped.\n  - At least one user must remain.\n- **Size**: the multipart limits are `max-file-size`/`max-request-size: 5MB` (`application.yml:45-46`). That is the only hard limit. There is no row-count cap.\n\nUpload does not deduplicate users or roles, and it does not check that the users or role codes exist.\n\n**Work items per job:** one `BulkUserJobItem` for every (user, role) pair, so users × roles. `createAndPersistJob` builds them in nested loops (`BulkUserJobService.kt:115-128`, `BulkUserJob.addItem` at `BulkUserJob.kt:30-38`). The job and its items are saved together in one transaction.\n\n**Very large jobs:** if the item count is above `large-batch-warning-threshold` (5000, `application.yml:126`), a `BulkRoleAssignmentLargeBatch` telemetry event and a warning log are emitted after commit (`BulkUserJobService.kt:130-163`). The job is still processed normally. The threshold must be positive or the service fails at startup (`:38-40`).\n\n**If the job can't be queued straight away:** `BulkJobPublisher.publishBulkUserJobEvent` sends `{jobId}` to the `bulkuserjobqueue` SQS queue (`BulkJobPublisher.kt:28-37`). This only happens after the transaction commits (`BulkUserJobService.kt:60-79`). If that send throws, the error is logged and swallowed, and the caller still gets the job id. Recovery is left to `BulkUserJobReconciler.reconcileIncompleteJobs`, which runs every `reconciliation-interval` (PT5M, `application.yml:117`; `BulkUserJobReconciler.kt:18-34`). For each incomplete job, `BulkUserJobReconciliationService` (`:26-112`):\n- processes items still `CREATED` once the job is older than `stale-claimed-threshold` (PT1H) — in practice up to about an hour after upload;\n- republishes stale `CLAIMED` and `PUBLISHED` items;\n- marks the job `COMPLETE` once all items have finished.\n\nI didn't trace the downstream worker that processes each item message (`BulkUserJobListener`/`BulkUserJobItemListener`).\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/repository/model/BulkUserJob.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/scheduled/BulkUserJobReconciler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

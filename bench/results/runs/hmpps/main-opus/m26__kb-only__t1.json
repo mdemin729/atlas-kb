@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m26",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:12:08.625Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2912149,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2029,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002159
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 4024,
+      "cacheRead": 83035,
+      "cacheWrite": 24232,
+      "costUsd": 0.290999
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 41038,
+  "durationMs": 40502,
+  "durationApiMs": 40931,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 5,
+    "mcp__atlas__read_page": 7,
+    "mcp__atlas__find_knowledge_base": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced this through the three libraries' code at the pinned commits. Line numbers inside hmpps-audit-api's `ResourceServerConfiguration.kt` and its listener files are not given below because I could not pin them down.\n\n**1. From `hmpps.sqs` to `@SqsListener`.** The library starts from one class, `HmppsSqsConfiguration` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:58-128`). It binds `HmppsSqsProperties` and imports Spring Cloud AWS's `SqsBootstrapConfiguration`. When `HmppsQueueService` is built, `HmppsQueueFactory` registers three beans for each queue id: `<id>-sqs-client`, `<id>-sqs-dlq-client` and `<id>-sqs-listener-factory`. The queue ids are `auditqueue`, `prisonerauditqueue`, `persononprobationauditqueue` and `auditusersqueue`. If a bean with one of those names already exists, the library uses it instead of creating its own (`HmppsQueueFactory.kt:62-65`). Each listener factory gets the queue's client, a `TraceExtractingMessageInterceptor` and an error handler (`HmppsQueueFactory.kt:71-85`). The listeners in `HMPPSAuditListener` and `HMPPSUserListener` name `factory = \"hmppsQueueContainerFactoryProxy\"`. That proxy picks the factory whose queue id matches the listener's id, and swaps the id for `hmpps.sqs.queues.<id>.queueName` (`HmppsQueueSqsListenerContainerFactory.kt:22-35`).\n\nOne mismatch: `hmpps-audit-api/src/main/resources/application.yml:118-126` sets `asyncQueueClient` under `persononprobationqueue`, but the listener uses `persononprobationauditqueue`. So the deployed person-on-probation queue does not get that setting. I could not establish whether this changes its behaviour.\n\n**2. When processing throws.** The error handler calls `HmppsErrorVisibilityHandler.setErrorVisibilityTimeout` and then rethrows, so the message is not acknowledged (`HmppsErrorVisibilityHandler.kt:20-56`). The handler sets the message's visibility timeout from the first list it finds, in this order:\n- `eventErrorVisibilityTimeout[eventType]`\n- `errorVisibilityTimeout`\n- `defaultErrorVisibilityTimeout`\n\nOn the last retry (receive count equals `maxReceiveCount` from the queue's redrive policy) it uses 0. It also logs and records `<eventType>-sent-to-dlq` telemetry, and SQS then moves the message to the DLQ. A Helm CronJob calls `PUT /queue-admin/retry-all-dlqs` every 10 minutes to put DLQ messages back on their queues.\n\n**3. Queue health.** Each queue gets a `<queueId>-health` contributor, `HmppsQueueHealth` (`HmppsQueueHealth.kt`). It reports `queueName`, `messagesOnQueue`, `messagesInFlight`, `dlqName`, `messagesOnDlq` and `dlqStatus`. It reports `DOWN` if any `GetQueueAttributes` call fails, or if a DLQ is configured but the main queue has no `RedrivePolicy`.\n\n**4. Queue-admin protection.** `HmppsQueueResource` is created because the service has queues whose id is not `audit`.\n- **Other endpoints:** every endpoint except `retry-all-dlqs` has `@PreAuthorize(\"hasRole(@environment.getProperty('hmpps.sqs.queueAdminRole', 'ROLE_QUEUE_ADMIN'))\")` (`HmppsQueueResource.kt:20`). The audit service sets the role to `ROLE_AUDIT_API_QUEUE_ADMIN` (`application.yml:117`).\n- **JWT checks:** hmpps-kotlin-lib's `HmppsResourceServerConfiguration` validates the JWT and turns on `@EnableMethodSecurity`, which makes those `@PreAuthorize` checks work (`HmppsResourceServerConfiguration.kt:36`).\n- **`retry-all-dlqs`:** the library leaves it open unless `hmpps.sqs.protectRetryAll` is set. The audit service's `config/ResourceServerConfiguration.kt` also adds it to the unauthenticated paths. Outside the namespace, the nginx ingress blocks it (`helm_deploy` `values.yaml:17-22`).\n\n```json\n{\"repos\": [\"hmpps-audit-api\", \"hmpps-spring-boot-sqs\", \"hmpps-kotlin-lib\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt\", \"hmpps-audit-api/src/main/resources/application.yml\", \"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\"]}\n```"
+}

@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m24",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:05:15.942Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0913326,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2031,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002141
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3450,
+      "cacheRead": 48985,
+      "cacheWrite": 12925,
+      "costUsd": 0.0911185
+    }
+  },
+  "firstCallCacheRead": 5710,
+  "wallMs": 23628,
+  "durationMs": 23083,
+  "durationApiMs": 23565,
+  "numTurns": 13,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "On a later request, the UI sends one `POST /token/verify` to token-verification-api. A \"not active\" answer, an API failure and a timeout all end in a redirect to `/sign-in`.\n\n**UI middleware**\n- `hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119` is a router-wide `router.use`. It runs after the `/sign-in`, `/sign-out` and similar routes.\n- It calls `req.isAuthenticated()` (the passport session), then `tokenVerificationClient.verifyToken(req)`. The client is a `VerificationClient` built at line 49 from `config.apis.tokenVerification`.\n- If either check fails, it stores `req.session.returnTo = toSameOriginPath(req.originalUrl)` and redirects to `/sign-in`. The user is sent back through the HMPPS Auth login and returned to the page they wanted. No error page is shown.\n\n**Library**\n- `hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:46-78` returns `true` straight away if `config.enabled` is false (lines 49-52) or if `request.verified` is already set (lines 54-56).\n- Otherwise it sends `POST {url}/token/verify` with no body, using `asUser(user.token)` (line 69). `RestClient` turns that into an `Authorization: Bearer <token>` header (`hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:258-260, 440-463`).\n- `post` defaults to `retry = false` (`RestClient.ts:212`), so there is no retry. The timeouts are 5000 ms for response and deadline (`hmpps-manage-users/server/config.ts:74-77`).\n- The `errorHandler` at `VerificationClient.ts:64-67` logs the error and returns `{active: false}`. This covers 4xx, 5xx and timeouts, so an API failure is treated as an invalid token and the user is redirected to sign in. It is fail-closed.\n- On `active: true` it sets `request.verified = true`. That flag lives on the request object, not the session.\n\n**API**\n- `token-verification-api/.../resource/TokenResource.kt:56-62` takes the body JWT if one is given. Otherwise it takes the bearer token.\n- `TokenService.kt:15-22` decodes the JWT with `jwtDecoder` and requires `jti` and `sub` claims (lines 59-75). It then calls `tokenRepository.findById(jti)` and returns `TokenDto(active = true)` if a record exists, or `active = false` if not.\n- `TokenRepository.kt:15` is a Redis hash `token` with a TTL of 86400 s, so tokens expire after a day.\n- A token that fails decoding, or has no `jti` or `sub`, throws. I did not trace the HTTP status. The UI treats any error as inactive.\n\n**Frequency**\n- The check runs on every request that reaches this middleware. `verified` is not stored in the session, so nothing is cached between requests.\n\n**Not established**\n- The `enabled` flag defaults to false (`config.ts:79`). It is only true if `TOKEN_VERIFICATION_ENABLED=true`. I did not check whether the helm values set it, so I can't say whether the check is active in deployed environments.\n- If `user.token` is missing, `resolveToken` throws outside the `try`. I did not follow how that surfaces.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"token-verification-api\"], \"files\": [\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\", \"hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\"]}\n```"
+}

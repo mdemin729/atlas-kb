@@ -1,0 +1,75 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m39",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:34:50.477Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.07944230000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1560,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000169
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2603,
+      "cacheRead": 67913,
+      "cacheWrite": 11607,
+      "costUsd": 0.0792733
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 19526,
+  "durationMs": 18832,
+  "durationApiMs": 18967,
+  "numTurns": 9,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__atlas__search": 1,
+    "mcp__atlas__read_page": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 1,
+    "Read": 3
+  },
+  "fetched": [
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Start.** A consolidation starts only when someone calls `POST /internal/integration-test/{auditEventType}/consolidations?date=YYYY-MM-DD`. The caller needs `ROLE_AUDIT_INTEGRATION_TEST`, and the endpoint returns 202 (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:17-27`). I found no scheduler in the repository. I could not establish what calls this endpoint in production, if anything.\n\n**Checks before it runs.** `AuditConsolidationService.checkFeatureFlagEnabled` (`.../services/AuditConsolidationService.kt:55-64`) runs in the request thread:\n- If the feature flag is off, the request gets 503.\n- If the type isn't in `enabledAuditEventTypes`, it gets 400.\n\nThe same check runs again inside the task (line 42). At startup, `AuditConsolidationConfig.kt:16-22` also rejects any enabled type whose S3 bucket is blank.\n\nI did not check the property names or per-environment defaults against the code. The wiki gives `hmpps.audit.consolidation.enabled`, default false, and `enabled-types`, default `STAFF`. It says dev enables both flags with `STAFF,PRISONER`, and preprod and prod leave it off.\n\n**Execution.** The work runs asynchronously on `auditConsolidationExecutor`, a `ThreadPoolTaskExecutor` with core=1, max=1 and queue=1 (`.../config/AuditConsolidationConfig.kt:25-31`). The task:\n1. Creates a temp file.\n2. Calls `AuditConsolidationWriter.write`.\n3. Calls `auditS3Client.saveConsolidatedAuditEvents`.\n4. Deletes the temp file in a `finally` block (`AuditConsolidationService.kt:41-53`).\n\n**Which events.** The writer reads Postgres inside a `REQUIRES_NEW`, read-only, `REPEATABLE_READ` transaction (`.../services/AuditConsolidationWriter.kt:27`). It selects events for the requested type whose timestamp falls in the UTC day `[date 00:00Z, date+1 00:00Z)` (lines 29-30). The wiki says they are streamed ordered by `when` then `id`, with a fetch size of 1000. I did not re-check the repository query or the type filter.\n\n**Where it is written.** The file goes to the type's audit S3 bucket, taken from `athenaPropertiesFactory.getProperties(type).s3BucketName` (service line 47). The key is `<type lowercase>/year=Y/month=M/day=D/audit-events.parquet`, built by `generateFilename` (line 71). Month and day are not zero-padded. A rerun for the same date overwrites the same key.\n\n**Failures and concurrent requests.**\n- **Failed job:** the exception is only logged, as \"failed; resubmit to retry\" (lines 31-33). The caller already has its 202 and gets no status. The only way to retry is to submit the request again.\n- **Concurrent requests:** one job runs and one waits in the queue. A third request makes the executor throw `TaskRejectedException`, which becomes a 503, \"Audit consolidation queue is unavailable\" (lines 35-38). The queue is per instance, so I did not establish how multiple pods behave.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt\"]}\n```"
+}

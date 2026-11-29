@@ -1,0 +1,73 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m23",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:04:44.565Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.29643200000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2031,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002146
+    },
+    "claude-opus-5-5": {
+      "input": 20,
+      "output": 4539,
+      "cacheRead": 146427,
+      "cacheWrite": 22009,
+      "costUsd": 0.2962174
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 49406,
+  "durationMs": 48739,
+  "durationApiMs": 48109,
+  "numTurns": 20,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 9,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Summary:** adding roles creates two audit events, one from the UI and one from hmpps-external-users-api. Removing a role creates only one, from the UI. hmpps-manage-users-api publishes nothing for either action: its external `UserRolesService` just passes the calls on (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserRolesService.kt:12-13`).\n\n**1. Adding roles**\n\n- **UI (hmpps-manage-users).** The external-user route uses `selectRolesPostHandler` (`hmpps-manage-users/server/routes/externalUser/manage/selectRolesRouter.ts:49-51`). It publishes only after `addRoles` succeeds (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84-92`):\n  - what: `ADD_USER_ROLES`\n  - who: the admin's username\n  - subject: `subjectId` = user UUID, `subjectType` = `USER_ID`\n  - details: `{\"roles\":[...]}`, the role codes as the form submitted them\n  - service name: `AUDIT_SERVICE_NAME` (`hmpps-manage-users/server/config.ts:27`). It defaults to `UNASSIGNED` and Helm sets it to `hmpps-manage-users` (`hmpps-manage-users/helm_deploy/hmpps-manage-users/values.yaml:77`).\n- **hmpps-external-users-api.** `UserRoleService.addRolesByUserId` inserts each role, then calls `publishAuditEvent` (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:111-130`, `:201-210`):\n  - what: `ADD_ROLE`\n  - who: `authenticationFacade.getUsername()`\n  - subject: user UUID, `USER_ID`\n  - service: hard-coded `hmpps-external-users-api`\n  - correlationId: `null`\n  - details: `{\"addedRoles\":[...]}`\n\n**2. Removing a role**\n\n- **UI.** The shared handler (`hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts:16-23`) publishes:\n  - what: `REMOVE_USER_ROLE`\n  - who / subject: same as above\n  - details: `{\"role\":\"<code from the URL>\"}`\n- **hmpps-external-users-api.** `removeRoleByUserId` deletes the row and records only an App Insights event, `ExternalUserRoleRemoveSuccess`. It publishes no audit event (`UserRoleService.kt:171-182`).\n\n**Where the audit trail differs from what changed**\n\n- **Removals have one source only.** The only audit record of a removal comes from the UI. If anything other than this UI calls `DELETE /users/{userId}/roles/{role}`, nothing is audited.\n- **A failed removal can leave no record.** If the API returns 400 (for example role missing or invalid), the UI catches it, skips the audit and redirects as if it worked (`roleRemovalHandlers.ts:24-29`).\n- **Role codes may not match.** The API trims the codes, uppercases them and strips any `ROLE_` prefix before saving (`UserRoleService.kt:93`, `:195`). Its `ADD_ROLE` details carry the raw `roleCodes`, not the saved codes, and so does the UI event. The audited codes can therefore differ from the stored ones. App Insights telemetry uses the normalised codes.\n- **No correlation ID.** The two add events are linked only by subject, admin and time.\n- **Timing.** The `ADD_ROLE` event is published inside the `@Transactional` method, before the commit. I could not establish whether a later rollback could leave an event for roles that were never saved.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\",\"hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts\",\"hmpps-manage-users/server/routes/audit.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-manage-users/helm_deploy/hmpps-manage-users/values.yaml\",\"hmpps-manage-users/server/routes/externalUser/manage/selectRolesRouter.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserRolesService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\"]}\n```"
+}

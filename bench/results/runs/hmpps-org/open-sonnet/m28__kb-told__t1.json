@@ -1,0 +1,68 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m28",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:35:32.286Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13503790000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1675,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001815
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4283,
+      "cacheRead": 95544,
+      "cacheWrite": 20611,
+      "costUsd": 0.13485640000000002
+    }
+  },
+  "firstCallCacheRead": 5784,
+  "wallMs": 28441,
+  "durationMs": 27709,
+  "durationApiMs": 27721,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A bulk role-additions job runs entirely inside `hmpps-manage-users-api` and uses two queues. The shared library is `hmpps-sqs-spring-boot-starter:7.6.0` (`hmpps-manage-users-api/build.gradle.kts:28`). I did not find the library's source among the checkouts, so its internals are not checked here. I could not confirm which status the NOMIS roles API returns for a role the user already has. The code treats a 409 as \"already has the role\", but no NOMIS repository was checked.\n\n**Queues** (`hmpps-manage-users-api/src/main/resources/application.yml:186-189`, both with `asyncQueueClient: true`):\n- **`bulkuserjobqueue`** carries `BulkUserJobEvent(jobId)`. `BulkJobPublisher.publishBulkUserJobEvent` sends it (`event/BulkJobPublisher.kt:28-37`).\n- **`bulkuserjobitemqueue`** carries `BulkUserJobItemMessage` with jobId, jobItemId, username, rolename, jiraReference and requestedBy (`event/BulkUserJobItemPublisher.kt:47-54`).\n\n**Fan-out.**\n1. `BulkUserJobListener` (`event/BulkUserJobListener.kt:20-28`) loads the job with its items and calls `BulkUserJobItemService.processJobItem` for each.\n2. `processJobItem` moves the item CREATED → CLAIMED, then CLAIMED → PUBLISHED, and only then publishes to the item queue (`service/bulkjob/BulkUserJobItemService.kt:22-34,87-106`). If the publish fails, the item stays PUBLISHED.\n3. `BulkUserJobReconciliationService` re-publishes PUBLISHED items (`:92-106`). `BulkUserJobItemService.republishStaleClaimedItem` handles items stuck in CLAIMED (`:51-85`). The reconciler runs every 5 minutes, and the stale-CLAIMED threshold is 1 hour (`application.yml:116-117`).\n\n**Item processing** (`BulkUserJobItemListener.kt:11-19` → `BulkUserJobItemRoleAssignmentService.processRoleAssignmentMessage`, `:37-89`):\n- The service claims the item PUBLISHED → STARTED (`:125-140`). It skips the message if the item is missing or already finished. An item already STARTED is processed again, as a recovery.\n- If the message doesn't match the stored item, the item becomes ERROR with \"System issue\" (`:52-56`).\n\n**Throttling:**\n- The listener runs at most 3 messages concurrently, with at most 3 per poll (`application.yml:122-124`).\n- A Guava `RateLimiter` allows 5 role calls per second. It is built in `config/BulkJobThrottlingConfiguration.kt:16-18`, and `acquire()` blocks before each call (`:118-123`).\n\n**NOMIS call.** `userRolesService.addRolesToUserAsSystem(username, [role], DPS_CASELOAD)` ends in `RolesApiService.addRolesToUserAsSystem`, a POST to `/users/{username}/roles?caseloadId=` (`adapter/nomis/RolesApiService.kt:74-80`).\n\n**Outcome:**\n\n| NOMIS response | Audit event | Item result |\n|---|---|---|\n| Success | `BULK_USER_ROLES_ASSIGN_ROLE_SUCCESS` | SUCCESS |\n| 404 Not Found | `..._FAILURE` | ERROR, \"User not found\" |\n| 409 Conflict (user already has the role) | `..._REDUNDANT` | SUCCESS |\n| Any other exception | `..._FAILURE` | ERROR, \"System issue\" |\n\nAn `..._ATTEMPT` audit event is published before each call. After every outcome the service calls `reconcileBulkJob` (`:66-88`).\n\n**Sending.** Both publishers look up the queue with `HmppsQueueService.findByQueueId`. They serialise the payload with Jackson and send a `SendMessageRequest` through the queue's async `sqsClient`, blocking on `.join()`. Both listeners use `factory = \"hmppsQueueContainerFactoryProxy\"`.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobListener.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\"]}\n```"
+}

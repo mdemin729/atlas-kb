@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m07",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:13:50.169Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2948249,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2141,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022510000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 5055,
+      "cacheRead": 178379,
+      "cacheWrite": 19717,
+      "costUsd": 0.2945998
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 56539,
+  "durationMs": 55922,
+  "durationApiMs": 55165,
+  "numTurns": 18,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 7,
+    "Read": 5,
+    "Glob": 2
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** no, the 4–100 limit is not enforced in either API today. The UI's only rule is \"at least 3 non-space characters\", so adding `@Valid` would start rejecting 3-character reasons, and the administrator would get the generic error page.\n\n**Neither API enforces it today**\n- In hmpps-manage-users-api, `DeactivateReason` carries `@field:Size(min = 4, max = 100, ...)` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt:228`). But `disableUserByUserId` takes it as a plain `@RequestBody` with no `@Valid` (`:125-126`). It is passed unchanged to `PUT /users/{userId}/disable` (`.../adapter/external/UserApiService.kt:36`).\n- hmpps-external-users-api has the same class (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt:677-682`), also without `@Valid` (`:500-501`). By contrast, `createUserByEmail` in the same file does use `@Valid` (`:569`).\n- In both copies `@NotBlank` has no `field:` target, so I expect it would not apply even with `@Valid`; I have not tested that.\n- The only hard limit is the database column `inactive_reason varchar(100)` (`hmpps-external-users-api/src/main/resources/db/migration/auth/V1_0__create_tables.sql:61`). So reasons over 100 characters probably already fail as a database error. I could not confirm how that error reaches the UI.\n\n**What the UI allows today**\n- `validate` in `hmpps-manage-users/server/routes/externalUser/manage/deactivateReasonRouter.ts:20-25` only requires `reason.trim().length >= 3`. There is no maximum.\n- The form hint says \"Must be 3 characters or more\" and the input has no `maxlength` (`hmpps-manage-users/server/views/pages/externalUser/deactivateReason.njk:42-44`).\n- The reason is sent untrimmed (`deactivateReasonRouter.ts:61`, then `server/data/manageUsersApiClient.ts:165-166`).\n\n**What would start failing**\n- Any reason exactly 3 characters long, such as \"n/a\" or \"IT1\".\n- A 2–3 character reason padded with spaces still reaches 4 raw characters, so it would keep passing.\n\n**What the administrator would see**\n- `@Valid` makes manage-users-api return a 400 with \"Validation failure: reason Reason must be between 4 and 100 characters\" (`.../config/ManageUsersApiExceptionHandler.kt:169-184`).\n- The router only turns a 403 into a form error and rethrows anything else (`deactivateReasonRouter.ts:63-70`).\n- `server/errorHandler.ts:20-28` then shows `pages/error` with status 400. In production that page says \"Something went wrong. The error has been logged. Please try again\", not a message on the field. The user is not deactivated and no `DEACTIVATE_USER` audit event is written (`deactivateReasonRouter.ts:79`).\n\n**UI changes needed alongside, in hmpps-manage-users**\n1. In `validate`, require at least 4 and at most 100 characters, and decide whether to trim before checking and sending so the UI and API count the same way. Update the error text to match.\n2. Change the hint in `deactivateReason.njk` and consider adding `maxlength`.\n3. Catch a 400 in the router and show it as a form error on `#reason`.\n4. Update `deactivateReasonRouter.test.ts` and `integration_tests/specs/externalUser/manage.spec.ts`.\n\nReleasing the UI first avoids a period where admins can submit reasons the API rejects. Adding `@Valid` in hmpps-external-users-api as well would protect other callers.\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"hmpps-external-users-api\",\"hmpps-manage-users\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserApiService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\",\"hmpps-external-users-api/src/main/resources/db/migration/auth/V1_0__create_tables.sql\",\"hmpps-manage-users/server/routes/externalUser/manage/deactivateReasonRouter.ts\",\"hmpps-manage-users/server/views/pages/externalUser/deactivateReason.njk\",\"hmpps-manage-users/server/errorHandler.ts\"]}\n```"
+}

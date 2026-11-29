@@ -1,0 +1,73 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m04",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:41:11.265Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1468874,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4122,
+      "cacheRead": 103217,
+      "cacheWrite": 23736,
+      "costUsd": 0.1465137
+    },
+    "claude-haiku-5-5": {
+      "input": 2067,
+      "output": 334,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003737
+    }
+  },
+  "firstCallCacheRead": 5832,
+  "wallMs": 29961,
+  "durationMs": 29310,
+  "durationApiMs": 30225,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** hmpps-manage-users-api decides whether to call nomis-user-roles-api, and it always calls hmpps-external-users-api. Nothing in manage-users-api stops a role losing EXT_ADM or DPS_ADM. hmpps-external-users-api enforces that when it stores the change. I did not open the nomis-user-roles-api code, so what it does with each call is unverified.\n\n**Flow**\n- The UI submits `PUT /roles/{roleCode}/admintype` (`hmpps-manage-users-api/.../resource/RolesController.kt:218`). The role needs ROLE_ROLES_ADMIN, and the body only has to be a non-empty `Set<AdminType>` (`RolesController.kt:331`).\n- `RolesService.updateRoleAdminType` (`hmpps-manage-users-api/.../service/RolesService.kt:54-69`) reads the current role from external-users-api, then decides on the nomis call.\n- It then always calls external-users-api, `PUT /roles/{roleCode}/admintype` (`adapter/external/RolesApiService.kt:61-63`). If DPS_LSA is in the request it adds DPS_ADM first (`RolesApiService.kt:80`).\n\n**Case A: EXT_ADM only, DPS Central Admin ticked**\n- The request is `[EXT_ADM, DPS_ADM]`. The role isn't a DPS role yet, so `isDpsRoleAdminTypeChanging` is false.\n- The `else if` branch (`RolesService.kt:58`) fires, and manage-users-api creates the role in nomis. It sends `POST /roles` with code, name (cut to 30 characters) and `adminRoleOnly=true`, because DPS_LSA is absent (`adapter/nomis/RolesApiService.kt:26-36,92`).\n- external-users-api stores `EXT_ADM,DPS_ADM` in `Authority.adminType`.\n\n**Case B: DPS LSA unticked**\n- The role holds `EXT_ADM, DPS_ADM, DPS_LSA`. If the submitted set still contains DPS_ADM, `isDpsRoleAdminTypeChanging` is true (`RolesService.kt:77-79`).\n- manage-users-api sends nomis `PUT /roles/{roleCode}` with `adminRoleOnly=true` (`adapter/nomis/RolesApiService.kt:49-58`).\n- external-users-api then stores `EXT_ADM,DPS_ADM`.\n- The sketch assumes the UI submits DPS_ADM. I didn't confirm that, because the template may leave out disabled checkboxes. If DPS_ADM is missing from the request, there is no nomis call and the nomis role keeps its old `adminRoleOnly` value. The external store still ends up the same, as described below.\n\n**Can an administrator remove EXT_ADM or DPS_ADM?**\n- No, not through this flow. `RoleService.updateRoleAdminType` (`hmpps-external-users-api/.../service/RoleService.kt:143-148`) stores the request set plus every type already in the database except DPS_LSA (`immutableTypes`, line 163).\n- That means a request that omits EXT_ADM or DPS_ADM is silently ignored for those two types. No error is returned. DPS_LSA is the only type that can be removed.\n- The UI mirrors this with disabled checkboxes (`hmpps-manage-users/server/presentation/roles.ts:44-57`, used at `server/routes/roles/changeAdminTypeRouter.ts:51`). That is cosmetic, and the real enforcement is in external-users-api.\n\n**Gaps**\n- The nomis-user-roles-api handlers were not checked.\n- The two calls are sequential with no rollback. If the external call fails after the nomis call succeeds, the two stores can disagree.\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"hmpps-external-users-api\",\"hmpps-manage-users\",\"nomis-user-roles-api\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt\",\"hmpps-manage-users/server/presentation/roles.ts\",\"hmpps-manage-users/server/routes/roles/changeAdminTypeRouter.ts\"]}\n```"
+}

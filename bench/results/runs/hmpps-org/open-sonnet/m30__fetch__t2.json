@@ -1,0 +1,69 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m30",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:57:06.753Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.292743,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1652,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001752
+    },
+    "claude-sonnet-5-5": {
+      "input": 26,
+      "output": 7438,
+      "cacheRead": 328678,
+      "cacheWrite": 46317,
+      "costUsd": 0.2925678
+    }
+  },
+  "firstCallCacheRead": 5190,
+  "wallMs": 51263,
+  "durationMs": 50661,
+  "durationApiMs": 50279,
+  "numTurns": 33,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 5,
+    "Grep": 11,
+    "Glob": 1,
+    "Read": 14
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-typescript-lib",
+    "hmpps-manage-users-api",
+    "hmpps-kotlin-lib",
+    "hmpps-spring-boot-sqs"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** the UI's `/health` calls `/health/ping` on three services: HMPPS Auth, token verification (off by default) and the Manage Users API. A ping only shows that each service is reachable. It tells operations nothing about the API's own downstream APIs, database or queues. Those are only reported by the API's own `/health`, which the UI never calls.\n\n**UI (hmpps-manage-users, with the monitoring package in hmpps-typescript-lib)**\n- `hmpps-manage-users/server/middleware/setUpHealthChecks.ts:11-18` creates one `endpointHealthComponent` for each entry in `config.apis` and mounts `middleware.health` on `/health`.\n- `hmpps-manage-users/server/config.ts:56-90` defines three components. All use `healthPath: '/health/ping'`.\n  - `hmppsAuth`: the URL is `HMPPS_AUTH_URL`, which includes `/auth`. Timeouts are 10000/10000 ms.\n  - `tokenVerification`: timeouts are 5000/5000 ms. It is `enabled` only when `TOKEN_VERIFICATION_ENABLED=true`, and the default is false. A disabled component is skipped.\n  - `manageUsersApi`: the URL is `MANAGE_USERS_API_URL` and timeouts are 5000/5000 ms.\n- `hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:41-48` defaults to a 1500 ms response timeout, a 2000 ms deadline and 2 retries. The UI config doesn't set `retries`, so the 2 retries apply. It does set `timeout`, so those values replace the defaults.\n- The config passes `agent`, but the component reads `agentConfig` (`EndpointHealthComponentOptions.ts:20`). The configured agent is therefore ignored.\n- Retries (`EndpointHealthComponent.ts:16-27, 92-118`) happen only for these cases:\n  - the network error codes in `RETRYABLE_ERROR_CODES`;\n  - a timeout abort (`ECONNABORTED`);\n  - statuses 408, 413, 429, 500, 502, 503, 504, 521, 522 and 524.\n- A 2xx response is `UP`. Anything else, or exhausted retries, is `DOWN` with `attempts` in the details (`:125-181`).\n- `HealthCheck.ts:9-24` runs the enabled components in parallel. The overall status is `DOWN` if any component is `DOWN`.\n- `MonitoringMiddleware.ts:40` returns 200 for `UP` and 500 for `DOWN`. A thrown error goes to `next(e)`.\n\n**API (hmpps-manage-users-api, hmpps-kotlin-lib, hmpps-spring-boot-sqs)**\n- `application.yml:72-85` exposes Spring Boot `health` and `info` at the root path, with details and probes enabled. `HealthCheckTest.kt:38-69` expects `/health/ping`, `/health/readiness` and `/health/liveness` to return 200.\n- I could not establish where `/health/ping` is defined. I found no ping handler or health group in the API or in the Kotlin library.\n- The API's own `/health` has four indicators in `manageusersapi/health/`: `authHealthCheck`, `deliusApiHealthCheck`, `externalUsersApiHealthCheck` and `nomisApiHealthCheck`. Each extends `HealthPingCheck` (`hmpps-kotlin-lib/.../health/HealthCheckHelpers.kt:10-28`), which GETs `/health/ping` on that service. It is `UP` on 2xx and `DOWN` otherwise, with the status and body as details.\n- The health WebClient timeout is 1s for each service (`application.yml:145,156,169,179`, `AbstractWebClientConfiguration.kt:106-121`). There are no retries.\n- The API also gets `HmppsQueueHealth` from hmpps-spring-boot-sqs (`HmppsQueueFactory.kt:57`, registered as `<id>-health`). The queue ids are `bulkuserjobqueue`, `bulkuserjobitemqueue` and `audit`.\n  - It is `DOWN` if reading the queue or DLQ attributes fails, or if the DLQ has no redrive policy (`HmppsQueueHealth.kt:37, 74-76`).\n  - Message counts are shown as details only.\n  - Topic health (`HmppsTopicHealth`) is registered only for configured topics. None are configured here.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"hmpps-manage-users-api\",\"hmpps-kotlin-lib\",\"hmpps-spring-boot-sqs\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/MonitoringMiddleware.ts\",\"hmpps-manage-users-api/src/main/resources/application.yml\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\",\"hmpps-manage-users-api/src/test/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/integration/health/HealthCheckTest.kt\"]}\n```"
+}

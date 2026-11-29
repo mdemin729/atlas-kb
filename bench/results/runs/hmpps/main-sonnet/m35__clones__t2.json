@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m35",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:31:59.293Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1145754,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1965,
+      "output": 16,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020450000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2835,
+      "cacheRead": 55609,
+      "cacheWrite": 20110,
+      "costUsd": 0.1143709
+    }
+  },
+  "firstCallCacheRead": 5644,
+  "wallMs": 19578,
+  "durationMs": 19002,
+  "durationApiMs": 19290,
+  "numTurns": 8,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both endpoints are in `hmpps-external-users-api`. They are `PUT` and `DELETE` on `/users/{userId}/groups/{group}`, in `UserGroupController.kt:84-86` and `:141-143`. Both require `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER`. I read the code only and did not run it.\n\n**Add** (`UserGroupService.addGroupByUserId`, `UserGroupService.kt:82-127`). Checks run in this order for a group manager:\n1. If `findById` returns nothing, the method does nothing and the call returns 204. The code comment says the user's existence was \"already checked\", but I did not find where.\n2. The group code is trimmed and upper-cased. If the group doesn't exist, it throws `UserGroupException` (\"notfound\"), which maps to **400** (`HmppsExternalUsersApiExceptionHandler.kt:414`).\n3. If the user already has the group, `UserGroupException` (\"exists\") also gives **400**. The controller's OpenAPI annotation says 409, but the handler returns 400.\n4. `checkGroupModifier` (`:195`) requires the group to be one of the manager's own groups, because only `ROLE_MAINTAIN_OAUTH_USERS` bypasses it. If not, `UserGroupManagerException` (\"managerNotMember\") gives **400** (`:428`).\n5. `MaintainUserCheck.ensureUserLoggedInUserRelationship` (`MaintainUserCheck.kt:40-52`) requires the manager and the target user to share at least one group. Otherwise `UserGroupRelationshipException` gives **403** (handler `:260`).\n\n**Remove** (`removeGroupByUserId`, `UserGroupService.kt:131-163`):\n1. A missing user is handled the same silent way as in add.\n2. If the user isn't in the group, `UserGroupException` (\"missing\") gives **400**.\n3. The same `checkGroupModifier` check gives **400** (`UserGroupManagerException`).\n4. If it is the user's only group and the caller lacks `ROLE_MAINTAIN_OAUTH_USERS`, `UserLastGroupException` gives **403** (`:146`, handler `:302`).\n\nRemove does not run the shared-group check from add step 5. Step 3 already requires the group being removed to be one of the manager's own groups, which may be why.\n\n**Changes besides group membership**\n- **Add:** a row is inserted through `userGroupRepository.insertUserGroup`.\n  - It then reads the group's automatic roles (`roleRepository.findAutomaticGroupRolesByGroupCode`). Roles the user doesn't already have are added via `userRoleService.addRolesByUserId` (`:112-119`, `UserRoleService.kt:80`).\n  - That call re-checks role validity and the shared-group relationship. It can throw `UserRoleException` or `UserRoleExistsException`, and I didn't check their status codes.\n  - It also sends a `ExternalUserRoleAddSuccess` telemetry event.\n  - Finally it sends the `ExternalUserGroupAddSuccess` telemetry event.\n- **Remove:** it only deletes the membership row via `userGroupRepository.deleteUserGroup`, then sends the `UserGroupRemoveSuccess` event. Roles that came from the group are not removed.\n\nI found no update to the user's own record in either path.\n\n```json\n{\"repos\": [\"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/security/MaintainUserCheck.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\"]}\n```"
+}

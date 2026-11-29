@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m29",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:19:43.739Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.45979689999999995,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2120,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002265
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 5949,
+      "cacheRead": 271512,
+      "cacheWrite": 35775,
+      "costUsd": 0.45957039999999993
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 63297,
+  "durationMs": 62697,
+  "durationApiMs": 62714,
+  "numTurns": 19,
+  "modelCalls": 11,
+  "toolCalls": {
+    "Grep": 11,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Three services would pick up both changes: **hmpps-manage-users-api, nomis-user-roles-api and hmpps-audit-api**. Two would not: **hmpps-external-users-api and token-verification-api**.\n\n**Why.** The library as cloned is version 3.1.0 (`hmpps-kotlin-lib/build.gradle.kts:14`). Its auto-configured filter chain, `hmppsSecurityFilterChain`, is only created when the service has not defined its own chain (`@ConditionalOnMissingFilterBean`). It permits the default open paths and uses `oauth2Customizer.tokenConverter`, which falls back to the library's `AuthAwareTokenConverter` (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt:37-60`, `.../auth/dsl/Oauth2CustomizerDsl.kt:57`). Today that converter copies the `authorities` claim into granted authorities (`.../auth/AuthAwareTokenConverter.kt:46-50`), and `/info` is in `defaultUnauthorizedRequestPaths()` (`.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:55-59`).\n\n- **Pick up the changes:** manage-users-api (`build.gradle.kts:18`), nomis-user-roles-api (`build.gradle.kts:16`) and audit-api (`build.gradle.kts:35`) all depend on `hmpps-kotlin-spring-boot-starter:3.1.0` and define no filter chain of their own. audit-api's only customisation is `addPaths` with `includeDefaults` left on (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt:11-15`), so it still gets the library defaults. They would only be affected once they move off 3.1.0.\n- **Not affected:** neither of the other two depends on the library. external-users-api has its own WebFlux chain, which lists `/info` itself, and its own `authorities`-reading converter (`hmpps-external-users-api/.../config/ResourceServerConfiguration.kt:17-36`, `.../config/AuthAwareTokenConverter.kt:31-38`). token-verification-api does the same for servlet (`token-verification-api/.../config/ResourceServerConfiguration.kt:24-63`).\n\n**What would break in the three that pick it up**\n\n1. **Role checks.** Only Spring's `JwtGrantedAuthoritiesConverter` would be left, and it produces `SCOPE_*` authorities only. Every `@PreAuthorize(\"hasRole(...)\")` would then return 403. That covers 73 matches across 16 manage-users-api controllers, 45 across nomis-user-roles-api resources, and every audit-api endpoint (e.g. `hmpps-audit-api/.../resource/StaffAuditResource.kt:41`). `hasAuthority('SCOPE_write')` would keep working, but the `hasRole` part of the same expression would fail. Role checks through `HmppsAuthenticationHolder` (`.../auth/HmppsAuthenticationHolder.kt:86`) would also return false. Integration tests would fail the same way, because the library's `JwtAuthorisationHelper` puts roles into the `authorities` claim (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-test-autoconfigure/.../JwtAuthorisationHelper.kt:83`).\n2. **`/info`.** Requests without a token would get 401. Each of the three has an `integration/health/InfoTest.kt` that calls `/info`, which would fail unless `/info` is added back through `unauthorizedRequestPaths { addPaths = ... }`. Probes or dashboards that call `/info` without a token would also break.\n\nI could not establish two things from these repositories: whether production tokens carry roles anywhere other than the `authorities` claim, and which external callers hit `/info` without a token.\n\n```json\n{\"repos\":[\"hmpps-kotlin-lib\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-audit-api\",\"hmpps-external-users-api\",\"token-verification-api\"],\"files\":[\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-manage-users-api/build.gradle.kts\",\"nomis-user-roles-api/build.gradle.kts\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\"]}\n```"
+}

@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m27",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:27:17.328Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.25869299999999995,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2049,
+      "output": 459,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00043440000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 3734,
+      "cacheRead": 80773,
+      "cacheWrite": 20921,
+      "costUsd": 0.2582586
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 39029,
+  "durationMs": 38431,
+  "durationApiMs": 40565,
+  "numTurns": 11,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 5,
+    "mcp__atlas__read_page": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Don't make this rename.** In hmpps-spring-boot-sqs the id `audit` is a reserved name that the library checks for, not just a label. Renaming it turns the audit publisher off in both services.\n\n**What the library does with the id `audit`** (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:130-148`):\n- The `hmppsAuditService` bean is only created when a queue with id `audit` exists.\n- The queue-admin resources are only created when a queue other than `audit` exists.\n- The `audit` queue can never be purged through `purge-queue` (`HmppsQueueService.kt:299`).\n\n**hmpps-manage-users-api**\n- `HmppsAuditService` would no longer be created. `BulkUserJobItemRoleAssignmentService` publishes `BULK_USER_ROLES_ASSIGN_ROLE_*` events through it (`hmpps-manage-users-api/src/main/kotlin/.../service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:91`). I expect startup to fail on the missing bean, but I couldn't confirm how the service is injected, so I can't rule out an optional injection.\n- The admin endpoints already exist because of `bulkuserjobqueue` and `bulkuserjobitemqueue`. After the rename the audit queue is treated as an ordinary queue, so `PUT /queue-admin/purge-queue/{name}` could purge it.\n\n**hmpps-external-users-api**\n- `audit` is its only queue. `UserRoleService` depends on `HmppsAuditService` for `ADD_ROLE` events (`hmpps-external-users-api/src/main/kotlin/.../service/UserRoleService.kt:201`), so the same missing-bean problem applies.\n- It is a WebFlux app. Renaming means a non-audit queue now exists, so `HmppsReactiveQueueResource` would start serving `/queue-admin/*` endpoints that weren't there before. Retry-all is `permitAll()` unless `hmpps.sqs.protectRetryAll` is set.\n\n**Other changes in both services**\n- Beans and the health contributor are named by queue id: `audit-sqs-client` becomes `auditqueue-sqs-client`, and `audit-health` becomes `auditqueue-health` on `/health`.\n- Tests that refer to the id would need updating.\n\n**Configuration outside the YAML that would have to follow**\n- Relaxed binding renames the environment variable from `HMPPS_SQS_QUEUES_AUDIT_QUEUE_NAME` to `HMPPS_SQS_QUEUES_AUDITQUEUE_QUEUE_NAME`.\n- So the `namespace_secrets` mapping for secret `sqs-hmpps-audit-secret` must change in `helm_deploy/hmpps-external-users-api/values.yaml`, and in the manage-users-api chart under `helm_deploy/hmpps-manage-users-api`.\n- Any `application-dev.yml` / LocalStack settings that use the id would also need changing.\n\n**Does the sender's id have to match hmpps-audit-api's `auditqueue`?** No. A queue id is local to each service; only the AWS queue name it resolves to matters.\n- hmpps-audit-api uses `auditqueue` for its listener (`hmpps-audit-api/src/main/kotlin/.../listeners/HMPPSAuditListener.kt:21`) and for its own self-audit publisher (`services/AuditQueueService.kt:21-61`). It reads the name from `sqs-audit-queue-secret`.\n- The two senders read theirs from `sqs-hmpps-audit-secret`.\n- I couldn't confirm that both secrets name the same queue (`Digital-Prison-Services-<env>-hmpps_audit_queue`). That is the thing to check, not whether the ids match.\n\n```json\n{\"repos\": [\"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\", \"hmpps-external-users-api/src/main/resources/application.yml\", \"hmpps-external-users-api/helm_deploy/hmpps-external-users-api/values.yaml\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/helm_deploy/hmpps-audit-api/values.yaml\"]}\n```"
+}

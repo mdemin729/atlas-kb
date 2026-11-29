@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m02",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:17:53.547Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.43804600000000005,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2017,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021320000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 28,
+      "output": 6262,
+      "cacheRead": 241044,
+      "cacheWrite": 33034,
+      "costUsd": 0.4378328
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 71463,
+  "durationMs": 70886,
+  "durationApiMs": 70921,
+  "numTurns": 25,
+  "modelCalls": 14,
+  "toolCalls": {
+    "Grep": 15,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A form post triggers three backend calls in a row. First the email domain is checked in hmpps-external-users-api. Then the NOMIS account is created through nomis-user-roles-api. Then a welcome email is sent through HMPPS Auth. Taken usernames and bad domains get their own field errors on the form; an unknown caseload does not and ends on the generic error page.\n\n**Flow**\n\n1. **Form post.** The route is `POST` on `paths.dpsUser.createDpsUser` and is guarded by `AuthRole.CREATE_USER` (`hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts:50`).\n   - It strips forward apostrophes from the names, then runs local checks (`createDpsUserRouter.ts:29-45`).\n   - For email, `validateEmail` only checks the format, allowed characters and a 240-character limit (`hmpps-manage-users/server/presentation/validation/userValidation.ts:4-26`). The domain is not checked here.\n   - It then calls `dpsUserService.createDpsUser` → `ManageUsersApiClient.createUser`, which posts to `POST /prisonusers` as the logged-in user (`hmpps-manage-users/server/data/manageUsersApiClient.ts:257`).\n2. **hmpps-manage-users-api.** `POST /prisonusers` requires `ROLE_CREATE_USER` (`resource/prison/UserController.kt:405-432`) and calls `service/prison/UserService.createUser` (`UserService.kt:79-91`). That method does three things in order:\n   - **Domain check.** It sends the part after `@` to `GET /validate/email-domain?emailDomain=` on hmpps-external-users-api (`adapter/external/VerifyEmailDomainApiService.kt:9`). That API looks it up in its `email_domain` table: `SELECT COUNT(*) FROM email_domain WHERE :domainName like name`, using the lower-cased domain (`hmpps-external-users-api/.../repository/EmailDomainRepository.kt:13`, `service/VerifyEmailDomainService.kt:12`). If nothing matches, it throws `HmppsValidationException`.\n   - **Account creation.** For a general user (`DPS_GEN`) it posts to `POST /users/general-account` on nomis-user-roles-api, mapping a 409 to `UserExistsException` (`adapter/nomis/UserApiService.kt:58-73`). nomis-user-roles-api checks whether the username exists, creates the staff record (which stores the email), creates the user account with the DPS caseload plus the default caseload, and creates the Oracle schema user (`nomis-user-roles-api/.../service/UserService.kt:199-224`, `:677-716`).\n   - **Welcome email.** `notificationService.newPrisonUserNotification` creates an Auth token and sends a link to set the initial password.\n3. **Success.** The UI logs a `CREATE_DPS_USER` audit event and renders `createSuccess` (`createDpsUserRouter.ts:98-108`). I did not follow where the audit event goes after that.\n\n**How each error reaches the screen** (`createDpsUserRouter.ts:81-96`)\n\n| Case | Origin | What manage-users-api returns | What the user sees |\n|---|---|---|---|\n| Username taken | `UserAlreadyExistsException` → 409 (`NomisUserRolesApiExceptionHandler.kt:135`) | `UserExistsException` → 409 with `errorCode` 601 (`USER_EXISTS`, `ManageUsersApiExceptionHandler.kt:78-91,253`) | Form error \"Username already exists\", linked to `#username` |\n| Domain not allowed | Domain check in manage-users-api | `HmppsValidationException` → 409 with `errorCode` 602 (`BASIC_VALIDATION_FAILURE`, `ManageUsersApiExceptionHandler.kt:202-216`) | Form error \"Invalid Email domain\", linked to `#email`. Nothing is sent to NOMIS |\n| Unknown caseload | `CaseloadNotFoundException` → 404 (`NomisUserRolesApiExceptionHandler.kt:205`) | The 404 body is passed through unchanged (`handleWebClientResponseException`, `ManageUsersApiExceptionHandler.kt:65-76`) | The router only handles 400 and 409, so it re-throws and the generic error page is shown |\n\nAny 400 from manage-users-api (for example a failed `@Valid` check) appears as a banner showing its `userMessage`.\n\nThe caseload dropdown is filled from `getCaseloads`, so normally only a direct post can send an unknown caseload. I did not establish whether the NOMIS steps run in one transaction, so a staff record may or may not be left behind when the caseload lookup fails.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/EmailDomainRepository.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\"]}\n```"
+}

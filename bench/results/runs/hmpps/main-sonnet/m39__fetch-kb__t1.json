@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m39",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:46:39.215Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.057653899999999994,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2079,
+      "cacheRead": 34278,
+      "cacheWrite": 8275,
+      "costUsd": 0.0573338
+    },
+    "claude-haiku-5-5": {
+      "input": 1986,
+      "output": 243,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00032010000000000003
+    }
+  },
+  "firstCallCacheRead": 5832,
+  "wallMs": 14641,
+  "durationMs": 13965,
+  "durationApiMs": 15552,
+  "numTurns": 5,
+  "modelCalls": 4,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "mcp__atlas__search": 1,
+    "mcp__atlas__read_page": 1,
+    "Grep": 1
+  },
+  "fetched": [
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Everything below is in hmpps-audit-api. I didn't need the other repositories.\n\n**Start.** `POST /internal/integration-test/{auditEventType}/consolidations?date=YYYY-MM-DD` is handled by `AuditConsolidationController` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:17`). It needs `ROLE_AUDIT_INTEGRATION_TEST` and returns 202. I found no scheduler. I couldn't establish whether anything calls the endpoint in production.\n\n**Checks before it runs.** `AuditConsolidationService.startConsolidationJob` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:25-26`) calls `checkFeatureFlagEnabled` (`:55-62`):\n- If `hmpps.audit.consolidation.enabled` is false, it returns 503.\n- If the type isn't in `enabled-types`, it returns 400.\n- The same check runs again inside the task (`:42`).\n- At startup, `AuditConsolidationConfig` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:19`) rejects an enabled type whose S3 bucket is blank. `PERSON_ON_PROBATION` is such a type.\n- The defaults are disabled, with `STAFF` as the only enabled type. dev enables `STAFF,PRISONER`. preprod and prod don't set either variable in Helm, so it is off there.\n\n**Execution.** The work is submitted to `auditConsolidationExecutor`, a `ThreadPoolTaskExecutor` with core pool 1, max pool 1 and queue 1 (`AuditConsolidationConfig.kt:27-29`). The request returns 202 straight away. The task:\n1. Calls `AuditConsolidationWriter.write` to write a temp file.\n2. Uploads it with `auditS3Client.saveConsolidatedAuditEvents` (`AuditConsolidationService.kt:48`).\n3. Deletes the temp file.\n\n**Which events.** `AuditConsolidationWriter.write` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:27-30`) selects events of the given type whose `occurred` time falls in the UTC day `[date, date+1)`, ordered by `when` then `id`. It streams them from Postgres in a read-only, `REPEATABLE_READ`, `REQUIRES_NEW` transaction. According to the wiki, the fetch size is 1000. I didn't check that in code. Rows are written through `AuditParquetWriter` using the Avro schema `audit_event.avsc`.\n\n**Where it is written.** The bucket is the one configured for that audit type. The key comes from `generateFilename` (`AuditConsolidationService.kt:71`): `<type lowercase>/year=Y/month=M/day=D/audit-events.parquet`. Month and day aren't zero-padded. Re-running a date overwrites the same key.\n\n**Failure and concurrency.**\n- A failure inside the task is only logged, with the message \"…failed; resubmit to retry\" (`:32`). The caller isn't told, so you have to resubmit manually. Nothing retries it.\n- One job can run and one can wait. If the pool and queue are both full, `TaskRejectedException` is caught (`:35`). The wiki says this returns 503. I didn't read the handler body.\n- Requests for the same date queue up and run one after another. They don't run in parallel, and the last one to finish overwrites the file.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt\"]}\n```"
+}

@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m25",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:19:34.871Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.14496199999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1609,
+      "output": 37,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001794
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 3973,
+      "cacheRead": 115686,
+      "cacheWrite": 23363,
+      "costUsd": 0.14478259999999998
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 32520,
+  "durationMs": 31956,
+  "durationApiMs": 31864,
+  "numTurns": 17,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Grep": 8,
+    "mcp__workspace__list_repositories": 1,
+    "Read": 6,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Turning `TOKEN_VERIFICATION_ENABLED=true` on for hmpps-manage-users adds the per-request check and one other behaviour change. `/health` doesn't change.\n\n**What changes in the UI**\n- The flag is read at `hmpps-manage-users/server/config.ts:79` and passed into `VerificationClient`. The only code that branches on it is `VerificationClient.verifyToken` (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49`). With the flag off it returns `true` without a network call.\n- With the flag on, the guard at `hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119` does three things:\n  - It POSTs `/token/verify` with the user's token.\n  - It caches `request.verified = true` after the first success (`VerificationClient.ts:54,72-74`). Treat the cache as per request object. I did not trace whether it persists in the session.\n  - If the result is inactive, it sets `returnTo` and redirects to `/sign-in`.\n- Any verification error is logged and treated as `{active:false}` (`VerificationClient.ts:64-67`). An outage of the verification service therefore sends users back to sign-in.\n- Nothing else in the UI reads the flag. `/health` has no conditional on it.\n\n**`/health`**\n- The `/health` endpoint is unchanged. `setUpHealthChecks.ts:11-15` builds a health component for every entry in `config.apis`, including `tokenVerification`, whatever the flag says. It pings `${url}/health/ping`.\n- So `tokenVerification` already appears in `/health` while the flag is off. If the service is down, `/health` reports `tokenVerification` DOWN today (see `integration_tests/specs/health.spec.ts:42-51`).\n\n**Parts that already talk to the service with the flag off**\n- The `/health` ping, as above.\n- The switch-account route. It calls `DELETE /token/self` to revoke the token (`setUpAuthentication.ts:49,82`). It is gated by `SWITCH_ACCOUNT_ENABLED` (`config.ts:103-105`), not by the verification flag. It is best-effort: failures are logged and ignored.\n\n**What must already be true of token-verification-api**\n- `TOKEN_VERIFICATION_API_URL` must point at a reachable instance. It is required in production (`config.ts:72`). The timeout is 5s (`config.ts:74-78`).\n- `/token/verify` returns `active:true` only if the token's JWT id already exists in its token store (`token-verification-api/.../service/TokenService.kt:15-21`). Tokens are added through `POST /token`, which needs the `AUTH_TOKEN_VERIFICATION` role (`TokenResource.kt:64-69`). Every token must therefore already be registered by HMPPS Auth, which is not part of this checkout.\n- Tokens issued while the flag was off may never have been registered. Registration depends on Auth's configuration, which I couldn't establish. If those tokens aren't registered, existing sessions will be bounced to sign-in once.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"token-verification-api\"],\"files\":[\"hmpps-manage-users/server/config.ts\",\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\",\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-manage-users/integration_tests/specs/health.spec.ts\",\"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\"]}\n```"
+}

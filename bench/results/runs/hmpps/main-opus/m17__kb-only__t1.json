@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m17",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:16:45.785Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.26898679999999997,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2008,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002108
+    },
+    "claude-opus-5-5": {
+      "input": 20,
+      "output": 3400,
+      "cacheRead": 128280,
+      "cacheWrite": 21880,
+      "costUsd": 0.268776
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 42826,
+  "durationMs": 42115,
+  "durationApiMs": 42375,
+  "numTurns": 13,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__atlas__search": 5,
+    "mcp__atlas__read_page": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A role check failure would surface as a **403** that the external-users API sends and manage-users-api passes straight through. A domain that is not allowed is handled differently: manage-users-api turns it into its own validation error, **409** for DPS users and **400** for external users. One fact decides who needs the new role, and I could not establish it: which token the call is sent with.\n\n**Which operations call it**\n\nThe client is `VerifyEmailDomainApiService` in `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/`. It calls `GET /validate/email-domain`. On the external-users side, `VerifyEmailDomainService.isValidEmailDomain` serves it, with no `@PreAuthorize` today (`hmpps-external-users-api/.../config/ResourceServerConfiguration.kt`).\n\n1. **`POST /prisonusers`** (DPS user create, needs `ROLE_CREATE_USER`). `service/prison/UserService.kt` checks the domain first. A `false` result throws `HmppsValidationException`, before anything is created in NOMIS.\n2. **External user create.** `service/external/VerifyEmailService.validateEmailAddress` rejects with reason code `domain`, which surfaces as `ValidEmailException`. Amend email (`ExternalUserAmend`) probably runs the same check, but I couldn't confirm that.\n\n**Whose token: not established**\n\nThe adapter could use either client in `config/ExternalUsersWebClientConfiguration.kt`:\n- `externalUsersWebClient`: manage-users-api's own client-credentials (service) token.\n- `externalUsersUserWebClient`: the caller's token, forwarded.\n\nThis decides who needs the new role. With the service token, only the manage-users-api client registration needs it. With the forwarded token, every UI user who creates DPS or external users would need it. Check the adapter before choosing the role.\n\n**What callers see**\n\n`config/ManageUsersApiExceptionHandler.kt` maps the errors as follows:\n\n| Situation | Caller sees |\n|---|---|\n| Today, domain not allowed, DPS create | `HmppsValidationException` → **409** (\"Invalid Email domain\"); no NOMIS account is created |\n| Today, domain not allowed, external create | `ValidEmailException` with reason `domain` → **400** |\n| After the change, role check fails | external-users returns **403**. `WebClientResponseException` is passed through with the upstream status and body unchanged, so the caller gets a **403** with external-users' error body. It is not a validation error and tells them nothing about the domain |\n\nSo callers who branch on 409 or 400 would instead get a 403 that looks like a missing `ROLE_CREATE_USER` or `ROLE_MAINTAIN_OAUTH_USERS`.\n\nTwo caveats:\n- If the adapter uses `WebClientUtils.getIgnoreError`, the 403 would become `null` instead. Depending on how that is read, it would either look like \"domain not allowed\" (409/400) or cause an error. I couldn't confirm which helper it uses.\n- In the DPS flow the check comes first, so a 403 there also stops the NOMIS account from being created. It does not leave a half-created user.\n\n```json\n{\"repos\": [\"hmpps-external-users-api\", \"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ExternalUsersWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\"]}\n```"
+}

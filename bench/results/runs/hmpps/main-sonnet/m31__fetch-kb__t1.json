@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m31",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:54:59.825Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1654822,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2087,
+      "output": 17,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002172
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4477,
+      "cacheRead": 107830,
+      "cacheWrite": 27421,
+      "costUsd": 0.165265
+    }
+  },
+  "firstCallCacheRead": 5832,
+  "wallMs": 31931,
+  "durationMs": 31312,
+  "durationApiMs": 31315,
+  "numTurns": 16,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 4,
+    "Glob": 1,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-typescript-lib",
+    "hmpps-audit-api",
+    "hmpps-spring-boot-sqs"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Client.** In `AuditClient.sendMessage`, `activityId` goes into the SQS body as a plain string field alongside `correlationId`. It is not renamed or put inside `details` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:146-158`).\n- `safeActivityId` drops it, with a warning, if it matches `SIGNED_SESSION_ID`. That is `/^s(?::|%3A).+\\..+$/i`, a signed Express session cookie (`AuditClient.ts:14`, `:178-184`).\n- The event is still sent without the field. If you pass `undefined`, `JSON.stringify` omits the key.\n- The type is declared in `types/SqsMessage.ts:25` and `types/AuditEvent.ts:63`.\n- manage-users sets it by passing a non-session value in the event. I did not fetch `hmpps-manage-users`, so I can't say whether it does this today.\n\n**Audit-api today.** The three `@SqsListener` methods in `HMPPSAuditListener.kt:21-54` deserialize the body into `listeners/model/AuditEvent.kt:18-42`, which has no `activityId` field.\n- Whether the extra key is ignored or rejected depends on the injected `ObjectMapper`'s `FAIL_ON_UNKNOWN_PROPERTIES` setting. I didn't find where it is configured, so I couldn't confirm which. Check this first.\n- If it is ignored, `activityId` is silently discarded.\n- No store receives it.\n\n**Changes needed in `hmpps-audit-api`:**\n1. Add `activityId: String?` to `AuditEvent.kt`, and to the three `toXxxAuditEvent()` mappers (`:56-92`) and `toMap` (`:44`).\n2. Postgres: add `activityId` to `StaffAuditEvent`, `PrisonerAuditEvent` and `PersonOnProbationAuditEvent` (`jpa/model/*`).\n   - Add a Flyway migration under `db/audit_postgresql/` and `db/audit_h2/` for each of the three tables. `correlation_id varchar(80)` is the existing pattern.\n   - Add an index like the one in `V1_7`.\n3. Parquet/S3: add `{\"name\":\"activityId\",\"type\":[\"null\",\"string\"],\"default\":null}` to `resources/audit_event.avsc`, and a `put(\"activityId\", …)` in `AuditParquetWriter.toRecord` (`:33-44`).\n4. Athena: the table definition needs a new column.\n   - The Athena table definition isn't in this repo. I couldn't establish where it lives, so I haven't located it. Likely it is in infrastructure config.\n   - Read it back in `AuditAthenaClient.kt:203`, next to `resultMap[\"correlationid\"]`. Athena result keys are lower-case.\n5. Search API: add it to `AuditFilterDto`, `AuditDto`, the repository queries and the services if it should be filterable. Those carry `correlationId` today.\n\n**Kotlin services.** `hmpps-spring-boot-sqs` can't send it as it is. `HmppsAuditEvent` (`HmppsAuditService.kt:78-87`) has no `activityId`. Neither does the `publishEvent(...)` overload (`:51-71`). The library needs a new nullable field and parameter, with a default of null to stay source-compatible. Then `hmpps-manage-users-api` and `hmpps-external-users-api` need a version bump and must pass the value. I didn't fetch those two repos, so I haven't checked how they call it.\n\n```json\n{\"repos\":[\"hmpps-typescript-lib\",\"hmpps-audit-api\",\"hmpps-spring-boot-sqs\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\",\"hmpps-manage-users\"],\"files\":[\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditParquetWriter.kt\",\"hmpps-audit-api/src/main/resources/audit_event.avsc\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditAthenaClient.kt\",\"hmpps-audit-api/src/main/resources/db/audit_postgresql/V1_1__create_staff_audit_event_table.sql\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\"]}\n```"
+}

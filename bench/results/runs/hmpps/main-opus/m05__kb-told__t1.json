@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m05",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:16:55.952Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.35510369999999997,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2097,
+      "output": 16,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002177
+    },
+    "claude-opus-5-5": {
+      "input": 16,
+      "output": 4524,
+      "cacheRead": 154070,
+      "cacheWrite": 29191,
+      "costUsd": 0.354886
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 46220,
+  "durationMs": 45580,
+  "durationApiMs": 45665,
+  "numTurns": 19,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "Grep": 7,
+    "Read": 9,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Summary.** The UI does a role check, manage-users-api does a role check and forwards the call, and the real rules run in hmpps-external-users-api in four steps. Only the \"last group\" rule actually differs between the two roles. The UI handles a 403 by showing a message. Any other error goes to a generic error page. A user id that doesn't exist is not reported at all: the call returns 204 and nothing changes.\n\n**Path and checks, in order**\n\n1. **UI (hmpps-manage-users).** The Remove link only shows if `showRemove` is set. That is true for every group when the admin has MAINTAIN_OAUTH_USERS, and only for groups the manager can assign otherwise (`manage/detailsRouter.ts`). The POST to `…/groups/{group}/remove` goes through `authRoleGuardMiddleware([MAINTAIN_OAUTH_USERS, AUTH_GROUP_MANAGER])`. If neither role is held, the admin is redirected to `/authError` (`hmpps-manage-users/server/routes/externalUser/index.ts:35-39`). The handler then calls `DELETE /externalusers/{userId}/groups/{group}` (`server/data/manageUsersApiClient.ts:185`).\n2. **manage-users-api.** `@PreAuthorize` requires either role (`hmpps-manage-users-api/.../resource/external/UserGroupController.kt:40`). The request is forwarded with the user's token to `DELETE /users/{userId}/groups/{group}` (`adapter/external/UserGroupApiService.kt:22`). Client errors (4xx) from downstream are passed back unchanged, with the same status and body (`config/ManageUsersApiExceptionHandler.kt:65-76`).\n3. **external-users-api.** The same `@PreAuthorize` check runs (`resource/UserGroupController.kt:86`). Then `UserGroupService.removeGroupByUserId` (`service/UserGroupService.kt:131-163`) runs these checks in order:\n   1. **User lookup** with `findById`, which is wrapped in `?.let`.\n   2. **Group not on the user** → `UserGroupException` → **400** for both roles (`:138-141`, handler `config/HmppsExternalUsersApiExceptionHandler.kt:414`).\n   3. **`checkGroupModifier`.** It always passes for MAINTAIN_OAUTH_USERS. A group manager must have the group among their own groups, otherwise `UserGroupManagerException` → **400** (`:142-144`, `:195-206`, handler `:428`).\n   4. **Last group.** If it is the user's only group and the admin lacks MAINTAIN_OAUTH_USERS, `UserLastGroupException` → **403** (`:146-148`, handler `:302`). Admins with MAINTAIN_OAUTH_USERS may remove the last group.\n\n   On success the group is deleted and a `UserGroupRemoveSuccess` event is recorded.\n\nUnlike `addGroupByUserId` (`:104`), this path never calls `maintainUserCheck.ensureUserLoggedInUserRelationship`.\n\n**What the administrator sees** (`hmpps-manage-users/server/routes/externalUser/manage/groupRemovalHandlers.ts:25-36`)\n\n- **Success:** a `REMOVE_USER_GROUP` audit event is logged and the admin is sent back to the details page.\n- **403:** the error message \"You are not allowed to remove the last group from this user, please deactivate their account instead\" is shown on the details page. This applies to *any* 403, including a `@PreAuthorize` denial, so the message can be wrong.\n- **400 and anything else:** the error is rethrown. `server/errorHandler.ts:20-28` renders `pages/error` with that status. In production it shows \"Something went wrong. The error has been logged. Please try again\". The 400 response's message is not shown.\n- **401 or 403 reaching the error handler** would redirect to `/sign-out`, but in this flow 403s are caught first.\n\n**User id does not exist.** `findById` returns null, so the whole `?.let` block is skipped. Nothing is thrown, and the controller returns **204**. Both the 404 documented in Swagger and the `log.info(\"Remove group succeeded…\")` in each controller are misleading here. The UI treats this as success: it records a `REMOVE_USER_GROUP` audit event and redirects to the details page. That page will then probably fail when it loads the missing user, but I did not trace that.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/externalUser/manage/groupRemovalHandlers.ts\", \"hmpps-manage-users/server/routes/externalUser/index.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserGroupController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\"]}\n```"
+}

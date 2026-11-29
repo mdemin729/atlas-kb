@@ -1,0 +1,130 @@
+{
+  "id": "m39",
+  "category": "single-how",
+  "question": "hmpps-audit-api can consolidate a day's audit events into a single Parquet file in S3. How is a consolidation started, what is checked before it runs, how is the work executed, which events go into the file, and where is the file written? What happens when a consolidation fails or several are requested at once?",
+  "openQuestion": "The central HMPPS audit service can consolidate a day's audit events into a single Parquet file in S3. How is a consolidation started, what is checked before it runs, how is the work executed, which events go into the file, and where is the file written? What happens when a consolidation fails or several are requested at once?",
+  "reference": "A consolidation is started with `POST /internal/integration-test/{auditEventType}/consolidations?date=YYYY-MM-DD`, which needs `ROLE_AUDIT_INTEGRATION_TEST` and answers 202 Accepted (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:17`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:18`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:21`). There is no schedule. Before queueing, the feature flag `hmpps.audit.consolidation.enabled` (default false) must be on, else 503, and the type must be in `enabled-types` (default `STAFF`), else 400 (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:55`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:11`). At startup, with the flag on, every enabled type must have a bucket configured (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:18`). The job runs on a dedicated executor with one thread and a queue of one; a rejected submission gives 503 (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:27`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:35`). The writer reads that type's rows from the database for the UTC day, `when >= start` and `< next day`, ordered by `when` then `id`. It does this in a read-only REPEATABLE_READ transaction of its own, streaming and detaching each entity (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:27`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:29`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:51`). It writes them to a temporary Parquet file, which is uploaded with a Content-MD5 to the type's bucket as `<type>/year=<y>/month=<m>/day=<d>/audit-events.parquet` and then deleted (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:44`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:71`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditS3Client.kt:41`). A failure inside the job is only logged with 'resubmit to retry'; nothing retries it (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:32`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "A consolidation is started on demand by POST /internal/integration-test/{auditEventType}/consolidations with a date parameter, needs ROLE_AUDIT_INTEGRATION_TEST, and answers 202 Accepted; it is not scheduled.",
+      "vital": false,
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:17",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:18",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:21"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "If consolidation is disabled (hmpps.audit.consolidation.enabled, default false) the request gets 503; if the event type is not among the enabled types (default only STAFF) it gets 400.",
+      "vital": true,
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:56",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:58",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:62",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:11",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:12"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "The work runs asynchronously on a dedicated executor with one thread and a queue capacity of one; when it cannot accept another job the request gets 503.",
+      "vital": true,
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:27",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:29",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:35",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:37"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "The events come from that type's database table for the UTC day (from midnight inclusive to the next midnight exclusive), ordered by when and then id.",
+      "vital": true,
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:29",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:30",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:34"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "They are read in a separate read-only REPEATABLE_READ transaction as a stream, each entity detached after conversion, and written to a temporary Parquet file.",
+      "vital": false,
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:27",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:51",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:44"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "The file is uploaded with a Content-MD5 header to the event type's audit bucket under <type in lower case>/year=<y>/month=<m>/day=<d>/audit-events.parquet, and the temporary file is deleted afterwards.",
+      "vital": false,
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:47",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:48",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:71",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditS3Client.kt:49"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "A failure during the background job is only logged ('resubmit to retry'); there is no automatic retry.",
+      "vital": false,
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:31",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:32"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Consolidation runs automatically every night from a @Scheduled job.",
+      "why_false": "It is only started by the controller; the only @Scheduled jobs in the service are the monthly Athena partition repairs.",
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:20",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:26",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AthenaPartitionRepairService.kt:40"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "The consolidation merges the per-event Parquet files already in S3 (or queries Athena) for that day.",
+      "why_false": "The writer reads the events from the database repositories, not from S3 or Athena.",
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:34",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:38"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "Consolidations can run in parallel, one per requested day, on a thread pool.",
+      "why_false": "The executor has corePoolSize 1, maxPoolSize 1 and queueCapacity 1, so at most one runs and one waits.",
+      "evidence": [
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:27",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:28",
+        "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:29"
+      ]
+    }
+  ],
+  "repos": [
+    "hmpps-audit-api"
+  ],
+  "files": [
+    [
+      "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt"
+    ],
+    [
+      "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt"
+    ],
+    [
+      "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt"
+    ],
+    [
+      "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt"
+    ]
+  ]
+}

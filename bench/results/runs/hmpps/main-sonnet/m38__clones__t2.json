@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m38",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:19:56.833Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0521243,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1965,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020850000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 6,
+      "output": 2426,
+      "cacheRead": 17598,
+      "cacheWrite": 6471,
+      "costUsd": 0.0519158
+    }
+  },
+  "firstCallCacheRead": 5644,
+  "wallMs": 16070,
+  "durationMs": 15473,
+  "durationApiMs": 15955,
+  "numTurns": 6,
+  "modelCalls": 3,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "token-verification-api stores each active JWT as a Redis hash entry, keyed by its `jti`. An unknown token is not an error: verify returns `{\"active\": false}`.\n\n**Storage and lifetime**\n- `Token(jwtId, authJwtId, subject)` is a `@RedisHash(\"token\")` with `timeToLive = 86400`, so every entry expires after one day (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15-23`).\n- `jwtId` is the `@Id`. `authJwtId` and `subject` are `@Indexed`.\n- `TokenRepository` adds `findByAuthJwtId` and `findBySubject` (`TokenRepository.kt:10-13`).\n- I did not check the Redis configuration or whether the one-day TTL is overridden elsewhere.\n\n**How a token is identified**\n- `validateJwt` decodes the JWT with the injected `JwtDecoder`. It requires non-blank `jti` and `sub` claims and throws `ValidationException` otherwise (`.../service/TokenService.kt:59-75`).\n- The `jti` is the record key. The `authJwtId` is a separate id supplied by the caller, and it groups an access token with its refresh tokens.\n\n**Recording tokens**\n- `POST /token?authJwtId=…` with the JWT as the body calls `addToken`. It saves `Token(jti, authJwtId, sub)` (`.../resource/TokenResource.kt:65-69`, `TokenService.kt:24-30`).\n- `POST /token/refresh?accessJwtId=…` with the refresh JWT as the body calls `addRefreshToken`. It looks up the access token by `accessJwtId`. It then saves the refresh token under the same `authJwtId` (`TokenResource.kt:72-79`, `TokenService.kt:32-40`).\n- If the access token isn't found, nothing is saved and no error is raised.\n- Both endpoints replace spaces in the id parameter with `+` (`TokenResource.kt:95`).\n\n**Verify**\n- `POST /token/verify` takes the JWT from the request body. If the body is null, it falls back to the `Authorization` header with `Bearer ` removed (`TokenResource.kt:56-62`).\n- The service looks the `jti` up with `findById`. It returns `TokenDto(active=true)` if found and `active=false` if not (`TokenService.kt:15-22`).\n- An invalid or expired JWT, or one missing `jti` or `sub`, fails before the lookup. The OpenAPI annotation documents this as a 400 (`TokenResource.kt:44-46`). I didn't read `TokenVerificationExceptionHandler` to confirm the mapping.\n\n**Revoke**\n- `DELETE /token?authJwtId=…` calls `revokeTokens`. It deletes every token with that `authJwtId`, so the access token and its refresh tokens go together (`TokenResource.kt:82-86`, `TokenService.kt:42-47`).\n- `DELETE /token/self` calls `revokeToken` with the caller's own already-authenticated JWT. It deletes by that token's `jti` and throws `ValidationException` if the `jti` is blank (`TokenResource.kt:89-93`, `TokenService.kt:49-57`).\n\n**Roles**\n- `addToken`, `addRefreshToken` and `revokeTokens` need `ROLE_AUTH_TOKEN_VERIFICATION` through `@PreAuthorize(\"hasRole('AUTH_TOKEN_VERIFICATION')\")`.\n- `verify` and `DELETE /token/self` have no role check. Any request outside the health, info and swagger paths must still carry a valid bearer token (`.../config/ResourceServerConfiguration.kt:30-39`).\n- Authorities come from the default scope converter plus the token's `authorities` claim (`ResourceServerConfiguration.kt:45-64`).\n\n```json\n{\"repos\": [\"token-verification-api\"], \"files\": [\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\"]}\n```"
+}

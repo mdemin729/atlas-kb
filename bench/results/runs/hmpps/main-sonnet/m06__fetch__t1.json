@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m06",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:42:48.966Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.23191950000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2047,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021420000000000006
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 6175,
+      "cacheRead": 157513,
+      "cacheWrite": 38542,
+      "costUsd": 0.23170529999999998
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 41532,
+  "durationMs": 40963,
+  "durationApiMs": 40504,
+  "numTurns": 24,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 11,
+    "Read": 9
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "For a `ROLE_MAINTAIN_ACCESS_ROLES` administrator, the UI and the API each check whether the target is a GENERAL user in their authority. The API does it again with the caller's own username. The new address is not written in any of the repositories I checked. I did not read the Auth service that stores it, the email-domain validation adapter, or the UI form validator `validateEmail`.\n\n**UI checks (hmpps-manage-users)**\n- The \"Change email\" link is shown when `staff.canChangeEmail` is true. That value comes from `canChangeDpsUserEmail` (`hmpps-manage-users/server/routes/dpsUser/manage/detailsRouter.ts:36`).\n- `changeEmailAccessGuard` repeats the same check on the change-email route and redirects to `/authError` if it fails (`hmpps-manage-users/server/routes/dpsUser/manage/changeEmailAccess.ts:30-43`).\n- The rule is in `changeEmailAccess.ts:14-27`. `_ADMIN` always passes. Otherwise the caller needs `MAINTAIN_ACCESS_ROLES`, the target's `accountType` must be `GENERAL`, and `dpsUserService.isAdministeredBy` must return true. Any error from that call counts as false.\n- `isAdministeredBy` calls `GET /prisonusers/{username}/administered-by` on manage-users-api (`hmpps-manage-users/server/data/manageUsersApiClient.ts:353`).\n- The `accountType` comes from the user fetched in the UI by `getDpsUser`. I did not trace where manage-users-api gets it.\n\n**API checks (hmpps-manage-users-api)**\n- The `administered-by` endpoint requires `ROLE_MAINTAIN_ACCESS_ROLES` and uses the username from the caller's token (`hmpps-manage-users-api/.../resource/prison/UserController.kt:352-365`). It calls nomis-user-roles-api `GET /users/{username}/administered-by/{localAdministratorUsername}` (`adapter/nomis/UserApiService.kt:108-110`).\n- `POST /prisonusers/{username}/email` accepts either role (`UserController.kt:367-400`). For a non-admin caller it passes the caller's username into `UserService.changeEmail` (`service/prison/UserService.kt:41-62`).\n- `checkLocalAdministratorCanManageUser` throws `AccessDeniedException` (403) unless `findUserDetailsByUsername` returns `accountType == GENERAL`. It also throws unless `findUserAdministeredBy(...).administered` is true.\n- The `accountType` check uses the user-details lookup in `prisonUserApiService`. I did not read its URL.\n\n**What nomis-user-roles-api answers**\n- `UserResource.kt:125-156` requires `ROLE_MAINTAIN_ACCESS_ROLES`. It returns `administered` from `UserPersonDetailRepository.isAdministeredBy` (`jpa/repository/UserPersonDetailRepository.kt:102-118`).\n- That query is true when an active `UserGroupMember` of the target shares a user-group code with an active `UserGroupAdministrator` row for the caller.\n\n**Where the address is written and how it is validated**\n- After the access check, `changeEmail` calls `authApiService.confirmRecognised`, then `verifyEmailService.requestVerification`, then `authApiService.updateEmail`.\n- `updateEmail` sends `PUT /api/prisonuser/{username}/email` to Auth (`adapter/auth/AuthApiService.kt:95`). The write happens in that service, which is not among the repositories I checked.\n- `requestVerification` lowercases and trims the address, then runs `validateEmailAddress` (`service/external/VerifyEmailService.kt:21-86`). The checks are:\n  - blank\n  - longer than 240 characters (`maxlength`)\n  - format\n  - leading or trailing `.` or `@` (`firstlast`)\n  - `.@` or `@.` together\n  - more than one `@`\n  - whitespace\n  - characters outside `[0-9A-Za-z@.'_\\-+]`\n  - domain, via `verifyEmailDomainService.isValidEmailDomain`\n  - `.gsi.gov.uk` addresses\n- It then sends the verification notification.\n- The UI form also validates first with `validateEmail`, which I did not read.\n\n**What the administrator sees for a disallowed domain**\n- `ValidEmailException(\"domain\")` becomes a 400 with `developerMessage` \"Validation failure: … failed with reason: domain\" (`config/ManageUsersApiExceptionHandler.kt:117-122`).\n- The UI shows \"The email domain is not allowed. Enter a work email address\" as an error on `#email` and redirects back to the form (`hmpps-manage-users/server/presentation/errors.ts:6-8`, `server/routes/userCommon/changeEmailHandlers.ts:77-87`).\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\"],\"files\":[\"hmpps-manage-users/server/routes/dpsUser/manage/changeEmailAccess.ts\",\"hmpps-manage-users/server/routes/userCommon/changeEmailHandlers.ts\",\"hmpps-manage-users/server/presentation/errors.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/auth/AuthApiService.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\"]}\n```"
+}

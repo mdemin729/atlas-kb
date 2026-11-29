@@ -1,0 +1,54 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m23",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:02:58.547Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3603845,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2006,
+      "output": 397,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003991
+    },
+    "claude-opus-5-5": {
+      "input": 18,
+      "output": 5899,
+      "cacheRead": 147507,
+      "cacheWrite": 26554,
+      "costUsd": 0.3599854
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 61341,
+  "durationMs": 60719,
+  "durationApiMs": 62340,
+  "numTurns": 23,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 12,
+    "Read": 9,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both actions go through the same path: UI → hmpps-manage-users-api (no audit) → hmpps-external-users-api. Adding roles produces two audit events, one from each end. Removing a role produces only one, from the UI.\n\n**hmpps-manage-users-api** only passes calls through. `UserRolesController.addRolesByUserId` and `removeRoleByUserId` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserRolesController.kt:141`, `:91`) call `UserRolesService` (`.../service/external/UserRolesService.kt:12-13`), which POSTs to or DELETEs `/users/{userId}/roles` (`.../adapter/external/UserRolesApiService.kt:21-28`). Nothing in that path publishes an audit event.\n\n**Add roles**\n1. hmpps-manage-users, `selectRolesPostHandler` (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84-92`), after the API call succeeds:\n   - what: `ADD_USER_ROLES` (`server/routes/audit.ts:29`)\n   - who: admin username\n   - subject: `subjectId=userId`, `subjectType=USER_ID`\n   - details: `{\"roles\":[…]}` as the form submitted them, stringified at `hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:155`\n   - service: `AUDIT_SERVICE_NAME`, which is `hmpps-manage-users` in `helm_deploy/hmpps-manage-users/values.yaml:77` and defaults to `UNASSIGNED` (`server/config.ts:27`)\n2. hmpps-external-users-api, `UserRoleService.addRolesByUserId` → `publishAuditEvent` (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:130`, `:201-211`):\n   - what: `ADD_ROLE`\n   - who: `authenticationFacade.getUsername()`\n   - subject: the userId, `subjectType=USER_ID`\n   - service: `hmpps-external-users-api`\n   - details: `{\"addedRoles\":[…]}`\n   - correlationId: null\n\n**Remove role**\n- hmpps-manage-users, `roleRemovalHandlers.ts:16-23` sends what `REMOVE_USER_ROLE` (`audit.ts:33`) with the same who/subject/service as above and details `{\"role\":\"<URL param>\"}`.\n- hmpps-external-users-api `removeRoleByUserId` (`UserRoleService.kt:141-184`) deletes the row but only sends the App Insights event `ExternalUserRoleRemoveSuccess`. It publishes no audit event.\n\n**Where the audit differs from the change**\n- **Remove is only audited by the UI.** A removal made by calling either API directly leaves no audit record.\n- **Role codes are logged as submitted, not as stored.** The DB uses `formatRole` (trimmed, upper-cased, `ROLE_` prefix removed, `UserRoleService.kt:93,195`). The API audit uses the raw `roleCodes` (`:130`), and both UI events use the raw form/URL values. So `role_x` could be audited while `X` is stored.\n- **Failed removals leave no event.** A 400 on remove (role missing or invalid) is swallowed and nothing is audited (`roleRemovalHandlers.ts:24-29`).\n- **The API add event is sent before the database commit.** It is published inside the `@Transactional` method (`UserRoleService.kt:79`). If the commit fails afterwards, the event has already been sent.\n- **One add, two records.** The two add events use different `what` and service names, and no correlationId links them.\n\nI could not establish two things: whether the external API's `getUsername()` resolves to the admin (that depends on token propagation through manage-users-api), and what the deployed `AUDIT_ENABLED` and queue settings are.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\",\"hmpps-typescript-lib\",\"hmpps-spring-boot-sqs\"],\"files\":[\"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\",\"hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts\",\"hmpps-manage-users/server/routes/audit.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\",\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\"]}\n```"
+}

@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m34",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:02:37.224Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0996476,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1967,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002067
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2524,
+      "cacheRead": 56529,
+      "cacheWrite": 17132,
+      "costUsd": 0.09944090000000001
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 17471,
+  "durationMs": 16829,
+  "durationApiMs": 17091,
+  "numTurns": 8,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The upload is checked in two layers, and each job gets one work item per user per role. A very large job is accepted and only produces a warning. If the publish fails, the job is kept and a scheduled reconciler picks it up later. I did not read the listener that consumes the job event, so how items are claimed and processed after publication isn't covered here.\n\n**Upload rules**\n- `POST /bulk-jobs/user-role-additions` is multipart with parts `userCsv` and `bulkJobDetails`. It needs `ROLE_MANAGE_USER_BULK_JOBS` and returns 202 with the job id (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt:42-58`).\n- `bulkJobDetails` is validated in two stages (`Required`, then `Format`):\n  - `jiraReference` must not be blank and must be 4–266 characters.\n  - `roles` must not be empty (`BulkJobsController.kt:143-154`).\n- `validateCsvFile` rejects an empty file and any filename that doesn't end in `.csv`, ignoring case (`BulkJobsController.kt:121-128`).\n- `BulkUserJobService.parseFileForUsers` then applies these rules (`.../service/bulkjob/BulkUserJobService.kt:165-181`):\n  - Every row must have exactly one column.\n  - Values are trimmed.\n  - A first row equal to `userId` (case-insensitive) is dropped as a header.\n  - The file must have at least one user row left.\n  - A violation throws `ValidationException`.\n- I found no cap on rows, roles or file size in this code. Any such limit would come from Spring's multipart config, which I didn't check.\n\n**Work items**\n`createAndPersistJob` adds one item per user per role (`BulkUserJobService.kt:115-128`). A job therefore has users × roles items. The job and all its items are saved in one `@Transactional` call.\n\n**Very large jobs**\nSize doesn't cause a rejection. If the item count exceeds `application.bulk-jobs.throttling.large-batch-warning-threshold` (5000 in `application.yml:126`), the service emits a `BulkRoleAssignmentLargeBatch` telemetry event and a warning log after commit (`BulkUserJobService.kt:130-163`). The threshold must be positive or the service won't start (`:38-40`).\n\n**Publish failure**\n- After commit, `BulkJobPublisher.publishBulkUserJobEvent` sends a `BulkUserJobEvent(jobId)` to the SQS queue `bulkuserjobqueue` (`.../event/BulkJobPublisher.kt:28-37`).\n- If the publish throws, the service logs the error and does not rethrow, so the caller still gets the job id (`BulkUserJobService.kt:60-79`).\n- `BulkUserJobReconciler` runs on a schedule set by `application.bulk-jobs.reconciliation-interval` (`.../scheduled/BulkUserJobReconciler.kt:18-34`). For each incomplete job, `BulkUserJobReconciliationService.reconcileBulkJob` does the following (`.../service/bulkjob/BulkUserJobReconciliationService.kt:26-34`):\n  - It republishes stale `CLAIMED` items.\n  - It processes `CREATED` items older than `stale-claimed-threshold`.\n  - It republishes stale `PUBLISHED` items.\n  - It marks the job `COMPLETE` once every item is terminal.\n- I did not establish the default interval or stale threshold values.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/scheduled/BulkUserJobReconciler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\"]}\n```"
+}

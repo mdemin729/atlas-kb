@@ -1,0 +1,76 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m29",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:52:53.099Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1430901,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2089,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022040000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 5255,
+      "cacheRead": 82157,
+      "cacheWrite": 20519,
+      "costUsd": 0.1428697
+    }
+  },
+  "firstCallCacheRead": 5832,
+  "wallMs": 33505,
+  "durationMs": 32907,
+  "durationApiMs": 32748,
+  "numTurns": 20,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 6,
+    "Grep": 8,
+    "Read": 5
+  },
+  "fetched": [
+    "hmpps-kotlin-lib",
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api",
+    "hmpps-audit-api",
+    "hmpps-external-users-api",
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Three of the five services use the library and would pick up both changes. The other two don't use it, so neither change reaches them. I checked this against the lib source as cloned and each service's `build.gradle.kts` and security config. I did not run any of the services.\n\n**Would pick up the changes: hmpps-manage-users-api, nomis-user-roles-api, hmpps-audit-api**\n- All three depend on `hmpps-kotlin-spring-boot-starter:3.1.0`: `hmpps-manage-users-api/build.gradle.kts:18`, `nomis-user-roles-api/build.gradle.kts:16`, `hmpps-audit-api/build.gradle.kts:35`.\n- None of them defines its own filter chain or token converter. The lib therefore supplies the default `AuthAwareTokenConverter()` (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/Oauth2CustomizerDsl.kt:57`). It also supplies the default unauthenticated paths, which include `/info` (`.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:57`).\n- hmpps-audit-api only calls `unauthorizedRequestPaths { addPaths = ... }` in `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt:11`. `includeDefaults` stays true, so it still inherits the defaults (`UnauthorizedRequestPathsCustomizerDsl.kt:44,50`).\n\n**What breaks for those three**\n- **Authorities claim:** the lib adds the JWT `authorities` claim as `SimpleGrantedAuthority` in `extractAuthorities` (`hmpps-kotlin-lib/.../auth/AuthAwareTokenConverter.kt:46-49`). The only other source is Spring's `JwtGrantedAuthoritiesConverter`, which reads the `scope` claim. If the claim stops being converted, every `@PreAuthorize(\"hasRole('ROLE_…')\")` check fails with 403 for client-credentials and user tokens that carry roles only in `authorities`.\n  - nomis-user-roles-api: `resource/UserResource.kt:49,81`.\n  - hmpps-manage-users-api: `resource/prison/UserController.kt:62,146`.\n  - hmpps-audit-api: its resources, e.g. `StaffAuditResource.kt`. I did not check its role expressions.\n  - `HmppsAuthenticationHolder` role checks read `authentication.authorities` (`HmppsAuthenticationHolder.kt:65,86`), so they would break too.\n- **`/info`:** it would start returning 401 unless the service adds it back through `addPaths`. This matters for anything that calls it unauthenticated, such as monitoring or deployment-version checks. I did not check the helm or monitoring config, so I can't say who calls it.\n- **Fix:** each service can add a custom `tokenConverter` through the `Oauth2CustomizerDsl`, add `\"/info\"` via `addPaths`, or move its roles into granted authorities.\n\n**Would not pick up the changes**\n- **hmpps-external-users-api:** it has no kotlin-lib starter (only `hmpps-sqs-spring-boot-starter`, `build.gradle.kts:25`). It has its own reactive config with a hard-coded `permitAll` list that includes `/info` (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt:25`). It also has its own `AuthAwareTokenConverter` (`.../config/AuthAwareTokenConverter.kt`, which I didn't open). It would keep the old behaviour until it migrates to the lib.\n- **token-verification-api:** it has no starter. It defines its own `/info` permitAll and its own `AuthAwareTokenConverter` that reads the `authorities` claim (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt:33,40,54`). It is unaffected.\n\n```json\n{\"repos\":[\"hmpps-kotlin-lib\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-audit-api\",\"hmpps-external-users-api\",\"token-verification-api\"],\"files\":[\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/Oauth2CustomizerDsl.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\"]}\n```"
+}

@@ -1,0 +1,46 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m31",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:48:35.897Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0608247,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2050,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002145
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 2435,
+      "cacheRead": 1711,
+      "cacheWrite": 1445,
+      "costUsd": 0.0606102
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 24043,
+  "durationMs": 23427,
+  "durationApiMs": 23979,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I could not inspect these commits, so the file paths below are from memory of these repositories and should be checked. I cannot give line numbers or quote the new client code.\n\n**What the client does with `activityId`**\n\nIn `hmpps-typescript-lib`, the audit-client's `AuditService.sendAuditMessage` builds one JSON body and sends it to the audit SQS queue with `SendMessageCommand`. The body carries `what`, `when`, `who`, `subjectId`, `subjectType`, `correlationId`, `service` and `details`. The new optional `activityId` should be added as a top-level property of that body, probably only when it is supplied. Confirm two things in `packages/audit-client`:\n\n- whether `activityId` is top-level or nested inside `details`;\n- whether `hmpps-manage-users` passes it at all.\n\n**What `hmpps-audit-api` does with such a message today**\n\n`HMPPSAuditListener` (`listeners/HMPPSAuditListener.kt`) deserialises the body into the `AuditEvent` data class. That class has `id`, `what`, `when`, `operationId`, `subjectId`, `subjectType`, `correlationId`, `who`, `service` and `details`, but no `activityId`.\n\nThe app uses Spring Boot's default Jackson mapper, which ignores unknown properties. So a top-level `activityId` is silently dropped, and the message is still saved. If the client puts it inside `details`, it survives only as part of the opaque `details` string and cannot be searched.\n\n**What has to change in `hmpps-audit-api`**\n\n1. Add `activityId` to the listener/DTO `AuditEvent`, so it is deserialised.\n2. Postgres store: add a column (and an index for search) with a Flyway migration under `src/main/resources/db/migration`. Map it in the JPA entity and its repository, then expose it in the query filter and the `AuditDto` returned by the search endpoint.\n3. S3/Athena store (prisoner and staff audit): add the field to the record written by the S3 writer, and to the Glue/Athena table schema and the Athena query builder. Otherwise the column will be absent from the files or not queryable.\n4. Optionally, add it to the Application Insights custom event properties.\n\n**Can `hmpps-manage-users-api` and `hmpps-external-users-api` send it through `hmpps-spring-boot-sqs`?**\n\nNot as it is. `hmpps-spring-boot-sqs` provides `HmppsAuditService.publishEvent(...)` and `HmppsAuditEvent` (package `uk.gov.justice.hmpps.sqs.audit`). Their fields are `what`, `subjectId`, `subjectType`, `correlationId`, `when`, `who`, `service` and `details`, with no `activityId`.\n\nThere are two options:\n\n- add a field and parameter to the library (with a default, so existing callers still compile), release it, and bump both services;\n- have the services build their own message and send it directly with `HmppsQueueService`.\n\nI could not confirm whether both services call `HmppsAuditService` or their own audit wrappers. In either case, the value would also have to be carried from the incoming request into the call.\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-manage-users\", \"hmpps-audit-api\", \"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/auditService.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/jpa/model/AuditEvent.kt\", \"hmpps-audit-api/src/main/resources/db/migration\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\"]}\n```"
+}

@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m32",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:34:18.708Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1277884,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2016,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021610000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4368,
+      "cacheRead": 114443,
+      "cacheWrite": 18105,
+      "costUsd": 0.1275723
+    }
+  },
+  "firstCallCacheRead": 7556,
+  "wallMs": 28344,
+  "durationMs": 27752,
+  "durationApiMs": 27931,
+  "numTurns": 20,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 12,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What a failed send does today**\n\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). A failed `sqsClient.send` is therefore rethrown without being logged (`:168-170`). If the client is disabled, it returns `null` before any send (`:142`).\n- `AuditService.logAuditEvent` forwards its `messageOptions` unchanged (`AuditService.ts:86-88`).\n- `AuditService.logPageView` accepts no options and calls `sendMessage` with none (`AuditService.ts:111-116`). It always throws on failure and cannot be made best-effort from the UI.\n- In the UI, `hmpps-manage-users/server/services/index.ts:20` builds the service with `AuditServiceFactory.createInstance(config.sqs.audit, logger)`. No call site I checked passes `messageOptions`.\n\n**What the user sees**\n\n- **Mutations.** In `routes/groups/createRouters.ts:125-132`, `logAuditEvent` runs after the group has been created. Its rejection propagates out of the async handler. I did not find a try/catch around it or an async wrapper, and Express 5 (`package.json`) forwards the rejection to the error handler.\n- **Error page.** `server/errorHandler.ts:13-28` takes `error.status ?? error.responseStatus`. An AWS SDK error has neither, so the status is undefined and the handler calls `res.status(500)` and renders `pages/error`. It uses the message \"Something went wrong…\" in production. The change has already been made, which matches the reported symptom.\n- **Page views.** `routes/groups/listRouter.ts:37-52` calls `logPageView` inside a try/catch. The catch logs at info level and redirects to `/`, so the user is bounced to the home page with no error page. Page-view calls outside a try/catch would get the 500 instead. I did not check every one of the roughly 40 call sites.\n- **Other audit callers.** `middleware/auditSearchRequest.ts:17-24` awaits `logAuditEvent` before `next()`. A failed send there also becomes a 500 on search. `changeEmailHandlers.ts:61-72` is another awaited caller.\n\n**What to change**\n\n1. **Ordinary events (UI only).** Pass `{ logOnError: true, throwOnError: false }` at every `logAuditEvent` call. A single wrapper around `services.auditService` would avoid editing every call site. The library already supports this (`AuditClient.ts:141-172`).\n2. **Page views (library change).** Add an optional `messageOptions` parameter to `logPageView` and forward it to `sendMessage`. The library is at 2.2.0, and the UI pins `@ministryofjustice/hmpps-audit-client` 2.1.0. Release the library change and bump the UI's dependency. Until then, the UI can wrap each `logPageView` in try/catch and log the error.\n3. **Tests.** Update the UI tests that mock `auditService` and assert call arguments, for example `routerTestHelpers.ts`.\n\n**Not established:** whether every call site is awaited or inside a try/catch, and whether `config.sqs.audit` sets `enabled`.\n\n```json\n{\"repos\":[\"hmpps-typescript-lib\",\"hmpps-manage-users\"],\"files\":[\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\",\"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\",\"hmpps-manage-users/server/services/index.ts\",\"hmpps-manage-users/server/errorHandler.ts\",\"hmpps-manage-users/server/routes/groups/createRouters.ts\",\"hmpps-manage-users/server/routes/groups/listRouter.ts\",\"hmpps-manage-users/server/middleware/auditSearchRequest.ts\",\"hmpps-manage-users/server/routes/userCommon/changeEmailHandlers.ts\"]}\n```"
+}

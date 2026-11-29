@@ -1,0 +1,59 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m03",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:26:39.432Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1452174,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1594,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001699
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4079,
+      "cacheRead": 101135,
+      "cacheWrite": 23529,
+      "costUsd": 0.1450475
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 29016,
+  "durationMs": 28454,
+  "durationApiMs": 28414,
+  "numTurns": 17,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 10
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced the create-role request through the UI, `hmpps-manage-users-api` and the two downstream APIs. I read the code only and ran nothing.\n\n**Flow**\n1. In `hmpps-manage-users`, the POST handler (`hmpps-manage-users/server/routes/roles/createRouter.ts:54-63`) validates the form. It requires an admin type and a name of at least 4 characters. It then calls `rolesService.createRole`.\n2. `hmpps-manage-users/server/services/rolesService.ts:34-42` upper-cases and trims `roleCode`, strips a leading `ROLE_`, and turns `adminType` into an array. Here that is `[\"DPS_LSA\"]`.\n3. `hmpps-manage-users/server/data/manageUsersApiClient.ts:376` sends `POST /roles` to `hmpps-manage-users-api` with the user's token.\n4. `RolesController.createRole` (`hmpps-manage-users-api/.../resource/RolesController.kt:60-66`) calls `RolesService.createRole`. The DTO allows a name of 4–128 characters (`RolesController.kt:239`, whose message says 100), so a 60-character name passes.\n5. `RolesService.createRole` (`hmpps-manage-users-api/.../service/RolesService.kt:22-27`) makes two calls in sequence:\n   - **First call, `nomis-user-roles-api` `POST /roles`**, made because `DPS_LSA` counts as a DPS admin type. The payload is built at `hmpps-manage-users-api/.../adapter/nomis/RolesApiService.kt:26-35`:\n     - `code` is the role code.\n     - `name` is the role name cut to its first 30 characters (`nomisRoleName()`, line 90), so a 60-character name is truncated here.\n     - `adminRoleOnly` is `false`, because `DPS_LSA` is present (line 92).\n     - The description is not sent.\n   - **Second call, `hmpps-external-users-api` `POST /roles`**, built at `hmpps-manage-users-api/.../adapter/external/RolesApiService.kt:66-77`. The payload is:\n     - `roleCode`\n     - `roleName` in full\n     - `roleDescription`\n     - `adminType` as `[\"DPS_LSA\",\"DPS_ADM\"]`, because `DPS_ADM` is added whenever `DPS_LSA` is present (line 80).\n   - The external API trims and upper-cases the code, then stores the role (`hmpps-external-users-api/.../service/RoleService.kt:35-46`).\n\n**Role code already taken**\n- Both downstream APIs reject a duplicate. The nomis API throws `UserRoleAlreadyExistsException` (`nomis-user-roles-api/.../service/RoleService.kt:26-27`). The external API throws `RoleExistsException` (`RoleService.kt:37-38`).\n- `ManageUsersApiExceptionHandler.kt:65-76` passes any downstream 4xx status and body straight back to the UI.\n- I did not open the two exception handlers that map those exceptions to a status. I'm assuming they return 409.\n- The UI shows \"Role code already exists\" against `#roleCode`, re-flashes the form and redirects back to it (`createRouter.ts:65-74`). This happens only for a 409 with a response body. Any other error is rethrown.\n- If the nomis API rejects the duplicate, the external call is never made. If the nomis API accepts it and the external API returns 409, the nomis role is left behind (see below).\n\n**Rollback**\nNothing undoes a partial creation. There is no try/catch or compensating delete in `RolesService.createRole`. The external API's `@Transactional` covers only its own database. If the first call succeeds and the second fails, the role exists in NOMIS only. Re-submitting then hits \"already exists\" from NOMIS, so the user sees the duplicate-code error, and I found no code that repairs this.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users/server/routes/roles/createRouter.ts\",\"hmpps-manage-users/server/services/rolesService.ts\",\"hmpps-manage-users/server/data/manageUsersApiClient.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt\"]}\n```"
+}

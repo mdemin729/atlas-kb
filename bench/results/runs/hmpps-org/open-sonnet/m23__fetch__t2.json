@@ -1,0 +1,66 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m23",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:55:52.730Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1561921,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1603,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017180000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4552,
+      "cacheRead": 110043,
+      "cacheWrite": 24866,
+      "costUsd": 0.1560203
+    }
+  },
+  "firstCallCacheRead": 5141,
+  "wallMs": 33369,
+  "durationMs": 32802,
+  "durationApiMs": 32454,
+  "numTurns": 18,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 9,
+    "Read": 4
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Two of the three services publish audit events, and only the add-roles action is audited at all three levels. The removal is audited only by the UI. I did not read the UI's external-user wiring that supplies `rolesAdder` and `roleRemover`, so the route from the UI to the backend rests on the manage-users-api adapter code.\n\n**Request path:** the UI (`hmpps-manage-users`) calls `hmpps-manage-users-api`. That calls `hmpps-external-users-api`, where the roles are changed in the database.\n\n**1. `hmpps-manage-users` (UI)**\n\nThe UI publishes after the backend call returns.\n- **Add:**\n  - `what` is `ADD_USER_ROLES`, `who` is the admin's username, and `subjectId` is the userId. `subjectType` is `USER_ID`.\n  - `details` is `{roles: [...]}`, the roles as submitted in the form (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:86-92`).\n- **Remove:**\n  - `what` is `REMOVE_USER_ROLE`, with the same `who`, subject and subject type. `details` is `{role}` (`hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts:17-23`).\n  - If the backend returns 400, the UI swallows the error. It treats the role as already removed, skips the audit call and redirects (`roleRemovalHandlers.ts:24-29`).\n- **Service name:** it comes from `AUDIT_SERVICE_NAME`, set to `hmpps-manage-users` in the helm values (`hmpps-manage-users/helm_deploy/hmpps-manage-users/values.yaml:77`). The event-type enum is at `hmpps-manage-users/server/routes/audit.ts:29,33`.\n- **Config caveat:** the code default is `UNASSIGNED` and auditing is off unless `AUDIT_ENABLED=true` (`server/config.ts:19-27`). I did not check which environments enable it.\n\n**2. `hmpps-manage-users-api`**\n\nThis service only forwards the calls. `UserRolesApiService.kt:21-29` in `adapter/external` makes a POST and a DELETE on `/users/{userId}/roles`. I found no audit publishing on this external-user path. Its only audit publisher is the bulk role-assignment job, which is a different flow (`service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:99`).\n\n**3. `hmpps-external-users-api`**\n\nThis is where the change is made, in `service/UserRoleService.kt`.\n- **Add:**\n  - `addRolesByUserId` inserts the roles and then publishes `what` = `ADD_ROLE`. `who` is the maintainer's username, `subjectId` is the userId, `subjectType` is `USER_ID`, and `service` is `hmpps-external-users-api`.\n  - `details` is `{\"addedRoles\":[...]}` (`UserRoleService.kt:130,201-210`).\n- **Remove:**\n  - `removeRoleByUserId` deletes the role (`UserRoleService.kt:171`) and sends only the telemetry event `ExternalUserRoleRemoveSuccess` (`:173-182`).\n  - It does not call `auditService.publishEvent`, so no audit event comes from the service that makes the change.\n\n**Differences between what is audited and what changed**\n- **Event names differ across layers:** an add produces `ADD_USER_ROLES` from the UI and `ADD_ROLE` from external-users-api. The two have different `details` shapes, and the UI's `details` key is `roles`, not `addedRoles`.\n- **Role codes:**\n  - The UI records the raw submitted role strings.\n  - External-users-api audits `roleCodes` as received, not the normalised `formattedRoles` that were stored. The normalisation uppercases, trims and strips the `ROLE_` prefix (`UserRoleService.kt:93,195`).\n  - The audited codes can therefore differ from what is stored.\n- **Add atomicity:**\n  - Roles are inserted one by one in a `@Transactional` method, and a single audit event is published at the end for the whole batch.\n  - If the audit publish fails after the inserts, the exception may roll the transaction back. I did not verify that.\n- **Removal is audited only by the UI:** the backend audit trail has no entry for the removal.\n- **UI audit failures:** the UI audits after the backend call succeeds. If the UI audit call fails, the change has still been made.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\", \"hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-manage-users/helm_deploy/hmpps-manage-users/values.yaml\", \"hmpps-manage-users/server/routes/audit.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserRoleController.kt\"]}\n```"
+}

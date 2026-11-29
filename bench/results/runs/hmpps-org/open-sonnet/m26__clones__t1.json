@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m26",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:22:59.584Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2927853,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1604,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001719
+    },
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 6109,
+      "cacheRead": 264474,
+      "cacheWrite": 51259,
+      "costUsd": 0.2926134
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 41551,
+  "durationMs": 40916,
+  "durationApiMs": 41132,
+  "numTurns": 23,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "Grep": 7,
+    "Read": 13,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The audit service gets its queue consumers from `hmpps-sqs-spring-boot-starter` 7.6.0 and its security from `hmpps-kotlin-spring-boot-starter` 3.1.0 (`hmpps-audit-api/build.gradle.kts:35,43`). I read the code but did not run any of it.\n\n**Queue entry to listener**\n- `hmpps.sqs.queues` defines `auditqueue`, `prisonerauditqueue`, `auditusersqueue` and `persononprobationqueue`, each with `asyncQueueClient: true` (`hmpps-audit-api/src/main/resources/application.yml:116-126`).\n- Queue and DLQ names come from the helm secrets (`HMPPS_SQS_QUEUES_<ID>_QUEUE_NAME`), or from `application-localstack.yml:19-37` locally.\n- Listeners are `@SqsListener(\"<id>\", factory = \"hmppsQueueContainerFactoryProxy\")` (`hmpps-audit-api/.../listeners/HMPPSAuditListener.kt:21,32,44` and `HMPPSUserListener.kt:17`).\n- `HmppsQueueSqsListenerContainerFactory` picks the container factory whose destination matches the listener's id. It then swaps the id for the configured `queueName` (`hmpps-spring-boot-sqs/.../HmppsQueueSqsListenerContainerFactory.kt:22-35`).\n- Each queue's factory uses that queue's async SQS client and a trace-extracting interceptor (`HmppsQueueFactory.kt:67-85`).\n- The listeners take the body as a `String`, add `subjectType` if it is missing, and map it to `AuditEvent`. They then save it through `AuditServiceFactory` (`HMPPSAuditListener.kt:22-29`).\n\n**Config mismatch to check:** `application.yml:125` declares `persononprobationqueue`, but the listener uses `persononprobationauditqueue`. Only `application-localstack.yml:34` and the helm env var `..._PERSONONPROBATIONAUDITQUEUE_...` use that id. I couldn't confirm whether `application.yml` still binds in deployment.\n\n**When processing throws**\n- The container error handler calls `HmppsErrorVisibilityHandler.setErrorVisibilityTimeout` and then rethrows (`HmppsQueueFactory.kt:77-84`). The message is not acknowledged, so SQS redelivers it.\n- The handler sets the next visibility timeout from the receive count. It uses the per-event or per-queue `errorVisibilityTimeout` if set, otherwise `defaultErrorVisibilityTimeout`, which is `[0]` (`HmppsErrorVisibilityHandler.kt:25-37`, `HmppsSqsProperties.kt:13`).\n- When the receive count equals the queue's `maxReceiveCount`, the timeout becomes 0 and a `…-sent-to-dlq` telemetry event is tracked (`HmppsErrorVisibilityHandler.kt:33,43-53`). SQS's redrive policy then moves the message to the DLQ.\n- The audit service sets no timeouts in `application.yml`, so retries are immediate.\n\n**Queue health**\n- `HmppsQueueHealth` is registered as `<id>-health` for each queue (`HmppsQueueFactory.kt:57`). It reports `queueName`, `messagesOnQueue`, `messagesInFlight`, `dlqName` and `messagesOnDlq`.\n- It goes DOWN if an attribute lookup fails, the DLQ client is missing, or the main queue has no redrive policy (`HmppsQueueHealth.kt:28-76`).\n- A non-empty DLQ does not make it DOWN.\n\n**Queue-admin protection**\n- `HmppsQueueResource` serves `/queue-admin/*` and is registered because no queue id equals `audit` (`HmppsSqsConfiguration.kt:98,130-137`).\n- Every endpoint except `retry-all-dlqs` requires `hasRole(hmpps.sqs.queueAdminRole)`. In this service that is `ROLE_AUDIT_API_QUEUE_ADMIN` (`application.yml:117`, `HmppsQueueResource.kt:20,37,47,…`).\n- The security library's filter chain makes any other request `authenticated`, and the JWT converter feeds the method security (`HmppsResourceServerConfiguration.kt:35,46-61`).\n- `ResourceServerConfiguration.kt:11-15` adds `/queue-admin/retry-all-dlqs` to the permitted paths. The method then applies `permitAll()` unless `hmpps.sqs.protectRetryAll` is set (`HmppsQueueResource.kt:31`). I found no such property in the audit service's `application.yml`, so I expect that endpoint to be open. I did not check the helm values.\n\n```json\n{\"repos\":[\"hmpps-audit-api\",\"hmpps-spring-boot-sqs\",\"hmpps-kotlin-lib\"],\"files\":[\"hmpps-audit-api/src/main/resources/application.yml\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\"]}\n```"
+}

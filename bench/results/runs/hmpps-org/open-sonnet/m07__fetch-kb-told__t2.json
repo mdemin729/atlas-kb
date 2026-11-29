@@ -1,0 +1,75 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m07",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:58:30.813Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1356817,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1712,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001832
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4679,
+      "cacheRead": 105125,
+      "cacheWrite": 19541,
+      "costUsd": 0.1354985
+    }
+  },
+  "firstCallCacheRead": 6727,
+  "wallMs": 34129,
+  "durationMs": 33583,
+  "durationApiMs": 33044,
+  "numTurns": 21,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 9,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-manage-users",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've checked the controllers, the DTOs, the exception handlers and the UI route. What's left is writing up the answer.\n\n**Is the limit enforced today? No.**\n- `DeactivateReason.reason` in `hmpps-manage-users-api` carries `@field:Size(min = 4, max = 100)` and `@NotBlank` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt:226-231`).\n- The `disableUserByUserId` handler takes `@RequestBody deactivateReason: DeactivateReason` with no `@Valid`, and that controller has no class-level `@Validated` (`…/external/UserController.kt:118-130`). The annotations are never evaluated.\n- The service passes the body straight on (`…/service/external/UserService.kt:63-68`).\n- The downstream `hmpps-external-users-api` has the same pattern. Its `DeactivateReason` repeats the 4-100 constraints (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt:677-682`). Its `PUT /{userId}/disable` handler has no `@Valid` either (`:494-505`).\n- The only limit that bites is the DB column `inactive_reason varchar(100)` (`hmpps-external-users-api/src/main/resources/db/migration/auth/V1_0__create_tables.sql:61`). A reason over 100 characters would fail there, probably as a 500. I haven't confirmed that.\n- Short reasons of 1-3 characters get through the API today. The UI blocks them first.\n\n**What the UI allows**\n- `hmpps-manage-users/server/routes/externalUser/manage/deactivateReasonRouter.ts:20-25` only requires a trimmed length of at least 3. It has no maximum. The error text is \"…(minimum 3 characters)\".\n- `server/views/pages/externalUser/deactivateReason.njk:42-44` shows the hint \"Must be 3 characters or more\". The input has no `maxlength`.\n- The UI sends the untrimmed `reason` (`server/data/manageUsersApiClient.ts:165-166`).\n\n**What would start failing with `@Valid`**\n- A reason of exactly 3 characters passes the UI but fails the API's minimum of 4.\n- A reason longer than 100 characters passes the UI. It may fail at the DB today, and would fail at the API check instead.\n- A reason that is 4 or more characters after trimming but fails the API's checks, for example whitespace-padded input, depends on how `@Size` counts the untrimmed value. I haven't tested that.\n\n**What the administrator would see**\n- `ManageUsersApiExceptionHandler` turns the failure into a 400 with `\"Validation failure: reason Reason must be between 4 and 100 characters\"` (`hmpps-manage-users-api/.../config/ManageUsersApiExceptionHandler.kt:169-189`).\n- The UI route only handles 403 and rethrows everything else (`deactivateReasonRouter.ts:62-70`). The administrator would therefore get the generic error page, not an inline form error.\n\n**UI changes needed alongside**\n1. Change `validate` to require 4 to 100 characters, using the trimmed length, with matching messages.\n2. Update the hint to \"Must be between 4 and 100 characters\". Add `maxlength: 100` or a character count to the input in `deactivateReason.njk`.\n3. Handle a 400 in the route's catch block by flashing a form error on `#reason`, as the existing 403 branch does.\n4. Update the router tests and the integration page object.\n\n**Not checked**\n- Whether `hmpps-external-users-api` would also need `@Valid` for the limit to hold when other clients call it.\n- The plain `disableExternalUser` path (`externalUserService.ts:64`). It sends no body, and I didn't trace how it behaves.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-manage-users\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/resources/db/migration/auth/V1_0__create_tables.sql\", \"hmpps-manage-users/server/routes/externalUser/manage/deactivateReasonRouter.ts\", \"hmpps-manage-users/server/views/pages/externalUser/deactivateReason.njk\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\"]}\n```"
+}

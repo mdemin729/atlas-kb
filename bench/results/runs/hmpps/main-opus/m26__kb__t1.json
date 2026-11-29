@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m26",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:59:17.748Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.5693515000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2015,
+      "output": 160,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002815
+    },
+    "claude-opus-5-5": {
+      "input": 24,
+      "output": 6296,
+      "cacheRead": 333430,
+      "cacheWrite": 47046,
+      "costUsd": 0.5690700000000001
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 75929,
+  "durationMs": 75303,
+  "durationApiMs": 75921,
+  "numTurns": 23,
+  "modelCalls": 12,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 15,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've traced it end to end. One config problem may break startup for the person-on-probation queue; I couldn't confirm it.\n\n**1. From config to listener.** `hmpps.sqs.queues` in `hmpps-audit-api/src/main/resources/application.yml:115-126` is bound to `HmppsSqsProperties` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:5`). The queue and DLQ names come from Helm env vars such as `HMPPS_SQS_QUEUES_AUDITQUEUE_QUEUE_NAME` (`hmpps-audit-api/helm_deploy/hmpps-audit-api/values.yaml:61`). For each queue id, `HmppsQueueFactory.createHmppsQueues` (`.../HmppsQueueFactory.kt:31-41`) does three things:\n- builds the queue and DLQ `SqsAsyncClient`s,\n- registers a `<id>-health` indicator,\n- registers an `<id>-sqs-listener-factory` bean, with a trace interceptor and a custom error handler (`:71-85`).\n\nThe listeners use `factory = \"hmppsQueueContainerFactoryProxy\"` (`hmpps-audit-api/.../listeners/HMPPSAuditListener.kt:21,32,44`). That proxy (`.../HmppsQueueSqsListenerContainerFactory.kt:22-35`) matches the annotation value (e.g. `auditqueue`) to a factory, then swaps in the real `queueName`. Each listener method takes the message body as a `String` and parses it with Jackson.\n\n**Config problem:** `application.yml:125` declares `persononprobationqueue`, but the listener and Helm use `persononprobationauditqueue`. That yml entry has no `queueName`, which `QueueConfig` requires. I couldn't confirm whether property binding fails at startup because of this. Also, `asyncQueueClient` isn't a field of `QueueConfig` at this commit, so that setting does nothing.\n\n**2. When processing throws.** The error handler calls `HmppsErrorVisibilityHandler.setErrorVisibilityTimeout` and then rethrows, so the message is not acknowledged (`.../HmppsErrorVisibilityHandler.kt:20-56`).\n- The retry delay is set from the per-queue `errorVisibilityTimeout`, or otherwise `defaultErrorVisibilityTimeout = [0]`. The audit API sets neither, so retries happen immediately.\n- On the last attempt (`maxReceiveCount`, read from the queue's redrive policy) it emits a `<eventType>-sent-to-dlq` telemetry event. That event includes a ready-made `retry-dlq-messages` command.\n- SQS itself then moves the message to the DLQ. `dlqMaxReceiveCount` defaults to 5, but that value is only applied to queues the library creates on LocalStack.\n\n**3. Queue health.** `HmppsQueueHealth` (`.../HmppsQueueHealth.kt:20-76`) reports:\n- `queueName`, `messagesOnQueue`, `messagesInFlight`,\n- `dlqName`, `messagesOnDlq`, `dlqStatus`.\n\nIt reports DOWN if any SQS call fails or a queue with a DLQ has no `RedrivePolicy`.\n\n**4. Queue-admin protection.**\n- `hmpps-kotlin-lib`'s `HmppsResourceServerConfiguration` (`.../auth/HmppsResourceServerConfiguration.kt:35-55`) turns on method security and requires a JWT for every path outside its permit-all list.\n- The audit API adds `/queue-admin/retry-all-dlqs` to that permit-all list (`hmpps-audit-api/.../config/ResourceServerConfiguration.kt:11-14`). The library's default list is at `.../UnauthorizedRequestPathsCustomizerDsl.kt:55-59`.\n- In `HmppsQueueResource` (`.../HmppsQueueResource.kt:19-85`), every other endpoint requires `hasRole(hmpps.sqs.queueAdminRole)`, which resolves to `ROLE_AUDIT_API_QUEUE_ADMIN`.\n- `retry-all-dlqs` is `permitAll()` unless `hmpps.sqs.protectRetryAll` is set, and the audit API doesn't set it. Instead, the ingress denies that path from outside (`values.yaml:19-22`), and the in-cluster cronjob calls it.\n- I'm assuming the app runs as a servlet app, because both webmvc (via springdoc) and webflux are on the classpath. If so, the servlet `HmppsQueueResource` is the one registered.\n\n```json\n{\"repos\": [\"hmpps-audit-api\", \"hmpps-spring-boot-sqs\", \"hmpps-kotlin-lib\"], \"files\": [\"hmpps-audit-api/src/main/resources/application.yml\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt\", \"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\"]}\n```"
+}

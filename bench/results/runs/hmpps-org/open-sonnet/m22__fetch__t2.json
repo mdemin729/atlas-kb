@@ -1,0 +1,67 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m22",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:54:01.805Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2132482,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1647,
+      "output": 173,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00025120000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 6176,
+      "cacheRead": 137250,
+      "cacheWrite": 34369,
+      "costUsd": 0.212997
+    }
+  },
+  "firstCallCacheRead": 5185,
+  "wallMs": 40534,
+  "durationMs": 39996,
+  "durationApiMs": 40341,
+  "numTurns": 26,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 4,
+    "Grep": 13,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "An audit event goes from the two services to the central audit service as a JSON message on an SQS queue. The sending side is `HmppsAuditService` in the shared SQS starter, and the receiving side is a listener in `hmpps-audit-api`.\n\n**Starter configuration**\n- `HmppsAuditService` is only created if `hmpps.sqs.queues` contains a queue whose key is exactly `audit` (`AUDIT_ID`). The bean is declared at `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:117-122`, and the condition is at `:140-147`. It also needs `spring.application.name`.\n- The queue is looked up lazily by that id (`audit/HmppsAuditService.kt:27-29`).\n- The audit queue also stops the starter creating the generic queue-admin resources unless another, non-audit queue is defined (`HmppsSqsConfiguration.kt:98,104,130-137`).\n\n**What goes on the queue** (`audit/HmppsAuditService.kt:34-42`)\n- **Body:** the JSON of `HmppsAuditEvent`, with fields `what`, `subjectId`, `subjectType`, `correlationId`, `when`, `who`, `service` and `details` (`:78-87`).\n- **Defaults:** `when` defaults to `Instant.now()`. `service` defaults to `spring.application.name`, and the code throws a null-pointer error (`service!!`) if that is unset (`:51-70`).\n- **Attributes:** `eventType` = `\"hmpps-audit-event\"` (String). `noTracing` is not added because the default is false (`HmppsQueueService.kt:370-373`).\n- **Retries:** none. It is a single `sendMessage(...).await()`. The starter's 4-attempt `DEFAULT_RETRY_POLICY` (`HmppsTopic.kt:20`) belongs to the separate `HmppsQueue` publish path in `HmppsQueue.kt`, not to this method. A failure propagates to the caller.\n\n**Values each service sets**\n- **`hmpps-manage-users-api`:** `BulkUserJobItemRoleAssignmentService.kt:99-114` (`.../service/bulkjob/`).\n  - `what` is the `event` argument, whose values I did not trace.\n  - `who` is `message.requestedBy`, `subjectId` is the username, `subjectType` is `\"USERNAME\"`, and `correlationId` is null.\n  - `service` is `\"hmpps-manage-users-api\"`.\n  - `details` is JSON with the role, bulk job id, Jira reference and error.\n  - It calls the suspend function through `runBlocking`.\n  - Its queue config is `audit: asyncQueueClient: true` (`application.yml:190-191`). The `dev` profile adds `queueName: audit-queue` and `dlqName: auditDlq` (`application-dev.yml:86-89`).\n- **`hmpps-external-users-api`:** `UserRoleService.kt:201-210`.\n  - `what` is `\"ADD_ROLE\"`, `who` is the maintainer name, `subjectId` is the user UUID, and `subjectType` is `\"USER_ID\"`.\n  - `service` is `\"hmpps-external-users-api\"`.\n  - `details` is `{\"addedRoles\":[...]}`.\n  - Its `dev` profile sets `audit: queueName: audit-queue` (`application-dev.yml:20-24`).\n\n**How the central service reads it**\n- `HMPPSAuditListener.onAuditEvent` listens on the queue `auditqueue` (`hmpps-audit-api/.../listeners/HMPPSAuditListener.kt:21-30`).\n- It reads only the body and ignores the `eventType` attribute.\n- If `subjectType` is missing or null, it sets it to `NOT_APPLICABLE` (`:56-65`).\n- It parses the body into `AuditEvent`, whose fields match the producer's (`listeners/model/AuditEvent.kt:18-42`). `AuditEvent` also has an optional `operationId`, which the producer never sets.\n- It wraps non-JSON `details` as `{\"details\": ...}` (`:67-72`).\n- It saves the event through the `STAFF` audit service (`:29`).\n\n**Not established**\n- Production queue wiring: I found no `helm_deploy` or environment config for the audit queue in either service.\n- The mapping from the name `auditqueue` to the real queue in `hmpps-audit-api`.\n\n```json\n{\"repos\":[\"hmpps-spring-boot-sqs\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\",\"hmpps-audit-api\"],\"files\":[\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\",\"hmpps-manage-users-api/src/main/resources/application.yml\"]}\n```"
+}

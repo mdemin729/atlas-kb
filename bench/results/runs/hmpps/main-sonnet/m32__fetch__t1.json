@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m32",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:14:14.196Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1626592,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2041,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002161
+    },
+    "claude-sonnet-5-5": {
+      "input": 26,
+      "output": 5503,
+      "cacheRead": 218171,
+      "cacheWrite": 21386,
+      "costUsd": 0.1624431
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 38390,
+  "durationMs": 37850,
+  "durationApiMs": 37134,
+  "numTurns": 28,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 12,
+    "Glob": 5,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-typescript-lib",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today a failed audit send makes the user's request fail with a 500 error page, even when the change has already been saved. Page-view audits can't be made best-effort without a library change.\n\n**What happens today**\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). The `catch` at `:168-171` rethrows the SQS error without logging it.\n- `AuditService.logAuditEvent` accepts `messageOptions` and passes them on (`hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:86-88`).\n- `AuditService.logPageView` takes no options and calls `sendMessage` with the defaults (`AuditService.ts:111-115`). A page view therefore always throws on failure.\n- The UI builds the service with `AuditServiceFactory.createInstance(config.sqs.audit, logger)` (`hmpps-manage-users/server/services/index.ts:20`).\n- Most handlers `await auditService.logAuditEvent(...)` with no options, after the backend call has succeeded. One example is `hmpps-manage-users/server/routes/groups/createRouters.ts:125`, where the group is already created. The search middleware does the same at `hmpps-manage-users/server/middleware/auditSearchRequest.ts:17`.\n- Express `^5.3.0` (`hmpps-manage-users/package.json:50`) sends rejected async handlers to `errorHandler` (`hmpps-manage-users/server/errorHandler.ts`).\n- That handler reads `error.status ?? error.responseStatus` (`errorHandler.ts:13`). AWS SDK errors have neither field (I haven't confirmed this against the SDK source), so the status is undefined. Only a 401 or 403 would redirect to `/sign-out`, and these errors can't reach that branch. The user gets `res.status(status || 500)` and `pages/error` (`errorHandler.ts:26-28`), which is a 500.\n- Some page views are inside their own `try/catch`. For example, `hmpps-manage-users/server/routes/groups/listRouter.ts:40-52` redirects to `/` instead of showing the error page.\n\n**What to change**\n1. **Ordinary events:** pass `{ logOnError: true, throwOnError: false }` at every `logAuditEvent` call. That is about 45 call sites across 40 files under `hmpps-manage-users/server`, including `auditSearchRequest.ts` and `downloadMiddleware.ts`. A small wrapper in the UI would be cleaner than editing each one. The wrapper should also update the test helper `routerTestHelpers.ts`.\n2. **Page views:** change `logPageView` in `hmpps-typescript-lib` to take an optional `messageOptions` and forward it to `sendMessage`. Alternatively, make best-effort the default. The UI then needs a new release.\n3. **Version pin:** the UI pins `@ministryofjustice/hmpps-audit-client` at `2.1.0` (`hmpps-manage-users/package.json:37`), but the cloned library is `2.2.0`. I didn't check what changed between them. Until the UI upgrades, the UI can only get best-effort page views by wrapping `logPageView` in its own `try/catch`.\n\n**Not established:** I didn't check what error the AWS SDK throws in an outage, and I didn't check the other repositories.\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-manage-users\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/types/MessageOptions.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/routes/groups/createRouters.ts\", \"hmpps-manage-users/server/routes/groups/listRouter.ts\", \"hmpps-manage-users/server/middleware/auditSearchRequest.ts\"]}\n```"
+}

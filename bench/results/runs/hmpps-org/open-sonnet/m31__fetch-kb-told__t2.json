@@ -1,0 +1,77 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m31",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:51:53.671Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1638044,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1737,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018520000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 5289,
+      "cacheRead": 119572,
+      "cacheWrite": 24685,
+      "costUsd": 0.1636192
+    }
+  },
+  "firstCallCacheRead": 6752,
+  "wallMs": 36028,
+  "durationMs": 35437,
+  "durationApiMs": 35103,
+  "numTurns": 22,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 5,
+    "Grep": 8,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-typescript-lib",
+    "hmpps-audit-api",
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What the client does with `activityId`**\n\n- `AuditClient.sendMessage` copies `event.activityId` into the SQS body. It first runs it through `safeActivityId`, which drops the value and logs a warning if it matches `SIGNED_SESSION_ID`, the pattern for a signed session cookie (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:146-158`, `:178-184`). I did not open the regex itself.\n- `activityId` is a plain optional string on `AuditEvent` and `SqsMessage` (`.../types/AuditEvent.ts:63`, `.../types/SqsMessage.ts:25`).\n- The client does no other validation. When `activityId` is undefined, `JSON.stringify` leaves the key out of the body.\n\n**What the audit service does today**\n\n- `hmpps-audit-api` has no `activityId` anywhere. `HMPPSAuditListener` deserialises the body into `listeners/model/AuditEvent`, which has no such field (`hmpps-audit-api/src/main/kotlin/.../listeners/model/AuditEvent.kt:18-42`). The listener is at `listeners/HMPPSAuditListener.kt:24`.\n- The value is therefore never persisted or searchable.\n- The message should still be processed. I did not check the `ObjectMapper` configuration for unknown-property handling, so I can't confirm the field is silently ignored.\n\n**What has to change for each store**\n\n1. **Model and mapping**\n   - Add `activityId` to `AuditEvent`, and to `toMap` (`AuditEvent.kt:44-54`).\n   - Add it to the three `toStaffAuditEvent`, `toPrisonerAuditEvent` and `toPersonOnProbationAuditEvent` mappers (`AuditEvent.kt:56-92`).\n2. **Postgres**\n   - Add a new Flyway migration adding an `activity_id` column to the staff, prisoner and person-on-probation tables. The existing migrations are `V1_1`, `V1_2` and `V1_5` under `src/main/resources/db/audit_postgresql`. There are matching ones under `db/audit_h2`, which also need the column.\n   - Add the field to the JPA entities `StaffAuditEvent`, `PrisonerAuditEvent` and `PersonOnProbationAuditEvent`, which also gives `AuditDto` the field.\n   - Add an `activityId` filter to the three repository queries (for example `StaffAuditRepository.kt:49`), to `AuditFilterDto` and to the services and resources.\n3. **S3/Athena**\n   - Add `activityId` to `audit_event.avsc` as a nullable string.\n   - Add `put(\"activityId\", ...)` in `AuditParquetWriter.toRecord` (`services/AuditParquetWriter.kt:33-44`).\n   - Read `resultMap[\"activityid\"]` in `AuditAthenaClient` (near `:200`) and add the filter to its where-clause.\n   - The Athena/Glue table definition isn't in this repo, so I couldn't establish where it lives. It needs the new column too.\n\n**Can the two Kotlin services send it as-is? No.**\n\n- Both `hmpps-manage-users-api` and `hmpps-external-users-api` depend on `hmpps-sqs-spring-boot-starter:7.6.0` (`build.gradle.kts:28` and `:25`).\n- In `hmpps-spring-boot-sqs`, `HmppsAuditEvent` and `HmppsAuditService.publishEvent` have no `activityId` (`hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:34-71, 78-87`).\n- The library needs a new `activityId` field and parameter first. The two services then need a version bump and must pass the value.\n- Callers: `BulkUserJobItemRoleAssignmentService.kt:99` in manage-users-api and `UserRoleService.kt:202` in external-users-api.\n- `hmpps-manage-users-api` sets `correlationId = null` and has no activity concept, so it would need a source for the ID.\n\n**Not covered**\n\n- I did not look at `hmpps-manage-users`, the Manage Users admin UI. Whether it uses `audit-client` or sets `activityId` is unchecked.\n- I did not confirm that 7.6.0 is the version in the checked-out library source.\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-audit-api\", \"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditParquetWriter.kt\", \"hmpps-audit-api/src/main/resources/audit_event.avsc\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditAthenaClient.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\"]}\n```"
+}

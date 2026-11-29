@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m32",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:43:09.571Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.255913,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2016,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021360000000000001
+    },
+    "claude-opus-5-5": {
+      "input": 16,
+      "output": 3804,
+      "cacheRead": 139537,
+      "cacheWrite": 18956,
+      "costUsd": 0.2556994
+    }
+  },
+  "firstCallCacheRead": 7628,
+  "wallMs": 42805,
+  "durationMs": 42175,
+  "durationApiMs": 42311,
+  "numTurns": 19,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Glob": 2,
+    "Grep": 7,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Today a failed send throws, the request fails after the change has already been made, and the user sees an HTTP 500 error page.**\n\n**What a failed send does now**\n\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). When the SQS `send` fails, the error is not logged and is rethrown (`AuditClient.ts:168-170`).\n- `AuditService.logAuditEvent` passes on whatever `messageOptions` it is given (`AuditService.ts:86-88`). `logPageView` accepts no options and always uses the defaults (`AuditService.ts:111-116`), so it always throws on failure.\n- The UI builds the service with `AuditServiceFactory.createInstance` (`hmpps-manage-users/server/services/index.ts:20`). None of its calls pass options.\n- The handlers make the API change first and then audit it, for example `activationHandlers.ts:15-22` and `groups/createRouters.ts:112-132`. The redirect comes after the audit call, so when the audit fails the change has already happened but the redirect never runs.\n- The UI uses Express `^5.3.0`, which forwards the rejected promise to `errorHandler` (`hmpps-manage-users/server/app.ts:45`). That handler takes the status from `error.status ?? error.responseStatus` (`errorHandler.ts:13`). AWS SDK errors normally have neither field, so it responds `500` and renders `pages/error`. In production the message is \"Something went wrong…\" (`errorHandler.ts:20-28`). The same error is logged there, but as a request error, not an audit error.\n- `auditSearchRequest` fails the same way before it reaches `next()` (`middleware/auditSearchRequest.ts:17-27`), so searches are blocked too.\n\n**What has to change**\n\n1. **UI, ordinary events:** pass `{ logOnError: true, throwOnError: false }` at all of the roughly 40 `logAuditEvent` call sites. A less error-prone option is a thin wrapper in `server/services`, or wrapping the `AuditService` in `services/index.ts` so that it always applies these options.\n2. **Library, page views:** with the library as cloned, `logPageView` cannot be made best-effort through options. Either:\n   - add a `messageOptions` parameter to `logPageView` (and preferably a service-level default option in `AuditClientConfig` or the factory), release it, and bump the UI; or\n   - in the UI, wrap each of the 10 `logPageView` calls (e.g. `roles/listRouter.ts:43`, `userCommon/userDetailsHandlers.ts:33`) in try/catch that logs the error. The UI wrapper from step 1 could do this as well.\n3. Update the tests in both repositories so they expect a logged error rather than a thrown one.\n\n**Not established**\n\n- The UI pins `@ministryofjustice/hmpps-audit-client` at `2.1.0` (`hmpps-manage-users/package.json:37`), but the cloned library is `2.2.0`. I could not check whether 2.1.0 has the same defaults or the same `MessageOptions` support.\n- I did not check the exact shape of SQS errors during the outage. A throttling error could carry a status, but I did not see one.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/routes/userCommon/activationHandlers.ts\", \"hmpps-manage-users/server/middleware/auditSearchRequest.ts\", \"hmpps-manage-users/package.json\"]}\n```"
+}

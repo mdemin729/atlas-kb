@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m39",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:54:27.618Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.060437,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1615,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000174
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2173,
+      "cacheRead": 47850,
+      "cacheWrite": 8432,
+      "costUsd": 0.060263000000000004
+    }
+  },
+  "firstCallCacheRead": 6630,
+  "wallMs": 16313,
+  "durationMs": 15734,
+  "durationApiMs": 15865,
+  "numTurns": 6,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__atlas__read_page": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 1,
+    "Read": 1
+  },
+  "fetched": [
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A consolidation is started by an authenticated POST. Before it runs, the service checks the feature flag and the event type. A single-slot executor then runs it. A failure is only logged.\n\n**Start**\n- `POST /internal/integration-test/{auditEventType}/consolidations?date=YYYY-MM-DD` is the only trigger (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:17`). It needs `ROLE_AUDIT_INTEGRATION_TEST` (line 18) and returns 202. The controller calls `AuditConsolidationService.startConsolidationJob`.\n- I found no scheduler in the code. What calls this endpoint in production, if anything, isn't established.\n\n**Checks** (`hmpps-audit-api/.../services/AuditConsolidationService.kt:55-63`)\n- If the flag `hmpps.audit.consolidation.enabled` is off, the service returns 503.\n- If the type isn't in `enabled-types`, it returns 400.\n- The same check runs again inside the task (line 42).\n- At startup, `AuditConsolidationConfig.kt:19` rejects an enabled type that has no S3 bucket.\n- Per the wiki, the flag defaults to false and `enabled-types` defaults to `STAFF`. I didn't check those defaults in the config.\n\n**Execution**\n- `taskExecutor.execute` (`AuditConsolidationService.kt:28`) runs the job on `auditConsolidationExecutor`. That executor has corePoolSize 1 and queueCapacity 1 (`config/AuditConsolidationConfig.kt:27-29`).\n- The job writes the events to a temp Parquet file via `consolidationWriter.write`. It uploads the file with `auditS3Client.saveConsolidatedAuditEvents`, then deletes the temp file in a `finally` block (lines 44-52).\n\n**Which events**\n- `AuditConsolidationWriter.kt:34-42` calls a per-type repository method, `findAllByWhenGreaterThanEqualAndWhenLessThanOrderByWhenAscIdAsc(start, end)`. It covers one day from start to end, ordered by `when` then `id`.\n- The per-type repositories are staff, prisoner and person-on-probation.\n- The read runs in a read-only, `REPEATABLE_READ`, `REQUIRES_NEW` transaction (line 27).\n- The wiki says the day is a UTC day and the query streams with fetch size 1000. I didn't check either in the code.\n\n**Where it's written**\n- The bucket comes from `athenaPropertiesFactory.getProperties(eventType).s3BucketName` (line 47).\n- The key is `<type lowercase>/year=Y/month=M/day=D/audit-events.parquet` (`generateFilename`, line 71).\n- Re-running the same date overwrites the same key. That follows from the fixed key, and I didn't check the S3 client's put logic.\n\n**Failure and concurrency**\n- An exception in the job is caught and logged as \"…failed; resubmit to retry\" (line 32). The caller gets no outcome and nothing retries automatically. You have to resubmit.\n- One job runs and one waits in the queue. A third request is rejected with `TaskRejectedException`, which becomes a 503 \"queue is unavailable\" (lines 35-37).\n- The queue isn't keyed by type or date, so two requests for the same date can both run one after the other. The second overwrites the first.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt\"]}\n```"
+}

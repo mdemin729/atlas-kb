@@ -1,0 +1,70 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m30",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:43:08.962Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.19067450000000002,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 6280,
+      "cacheRead": 137289,
+      "cacheWrite": 28462,
+      "costUsd": 0.1904089
+    },
+    "claude-haiku-5-5": {
+      "input": 1686,
+      "output": 194,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002656
+    }
+  },
+  "firstCallCacheRead": 5784,
+  "wallMs": 41459,
+  "durationMs": 40846,
+  "durationApiMs": 41758,
+  "numTurns": 25,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "Grep": 11,
+    "Glob": 1,
+    "Read": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What the UI's `/health` reports**\n\n- `hmpps-manage-users/server/middleware/setUpHealthChecks.ts:11-18` builds one `endpointHealthComponent` for every entry in `config.apis`. It mounts `/health`, `/info` and `/ping` on `monitoringMiddleware`.\n- The three downstream checks are `hmppsAuth`, `tokenVerification` and `manageUsersApi` (`hmpps-manage-users/server/config.ts:56-90`). Each uses `healthPath: '/health/ping'`, so the UI calls `<url>/health/ping`. It does not call the API's full `/health`.\n- `tokenVerification` is skipped unless `TOKEN_VERIFICATION_ENABLED=true`, because `enabled` defaults to false (`config.ts:79`). The library filters on `isEnabled()` (`hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts:9`).\n- **Timeouts:**\n  - Auth defaults to 10000 ms for response and deadline.\n  - Token verification and manage-users-api default to 5000 ms.\n  - The library defaults of 1500/2000 ms (`EndpointHealthComponent.ts:41-48`) are replaced, because the configured `timeout` object overrides them.\n- **Retries:** `config.ts` sets none, so the library default of 2 applies (`EndpointHealthComponent.ts:46`). A retry happens on these conditions (`:92-118`):\n  - network error codes such as ETIMEDOUT, ECONNRESET and ECONNREFUSED;\n  - an ECONNABORTED timeout;\n  - HTTP 408, 413, 429, 500, 502, 503, 504, 521, 522 and 524.\n- The worst case for one check is therefore 3 attempts. With the 5 s default for manage-users-api that is about 15 s.\n- The component reports UP only for a 2xx response (`:131-134`). Anything else, or an exhausted retry, becomes DOWN with `attempts` in the details (`:157-181`).\n- **When the UI answers 500:** `MonitoringMiddleware.ts:40` returns 500 if any enabled component is DOWN, and 200 otherwise. If there are no enabled components, the status is UP (`HealthCheck.ts:21-23`). Errors thrown inside the handler go to `next(e)`.\n- **Possible bug:** the config passes `agent: new AgentConfig(...)`, but the library reads `options.agentConfig` (`EndpointHealthComponent.ts:149`). The configured agent is therefore probably ignored. I did not confirm how `RestClient` handles this.\n\n**What the backend does with that path**\n\n- `hmpps-manage-users-api` uses `hmpps-kotlin-spring-boot-starter` 3.1.0 and `hmpps-sqs-spring-boot-starter` 7.6.0 (`build.gradle.kts:18,28`). It exposes Spring Actuator `health` and `info` at base path `/` (`application.yml:72-77`). `show-components` and `show-details` are `always`, and the result is cached for 2 s (`:80-83`). The UI's `/health/ping` is Spring Boot's built-in ping, and probes are enabled (`:84-85`).\n- I found no explicit security rule for it in the API. The Kotlin library's default unauthenticated paths include `/health/**` and `/info` (`hmpps-kotlin-lib/.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:57`).\n- **Downstream API health:** four `HealthPingCheck` beans call `GET /health/ping` on each service (`hmpps-kotlin-lib/.../health/HealthCheckHelpers.kt:10-28`):\n  - `authHealthCheck` (HmppsAuth)\n  - `nomisApiHealthCheck`\n  - `externalUsersApiHealthCheck`\n  - `deliusApiHealthCheck`\n  - Their classes are in `hmpps-manage-users-api/src/main/kotlin/.../health/`.\n- Any failure becomes DOWN, with the status and body in the details. Each check uses a 1 s timeout (`health.timeout: 1s`, `application.yml:145,156,169,179`) through `getHealthWebClient` (`AbstractWebClientConfiguration.kt:106-121`).\n- **Queue health:** the SQS library registers `<queueId>-health` for each queue (`HmppsQueueFactory.kt:57-58`). The configured queues are `bulkuserjobqueue`, `bulkuserjobitemqueue` and `audit` (`application.yml:185-191`). `HmppsQueueHealth` reads the SQS queue attributes (`HmppsQueueHealth.kt:20-94`). It reports message counts and the DLQ name and count. It goes DOWN on any attribute-read failure or a missing redrive policy. SNS topics get `<topicId>-health` checks (`HmppsTopicFactory.kt:28`).\n\n**Not established**\n\n- The UI only reads `/health/ping`, so API queue or downstream failures do not reach the UI check. I did not confirm whether `/health/ping` stays UP when a queue or downstream check is DOWN.\n- I did not check which topics, if any, the API configures.\n- I did not trace any production overrides of the `health.timeout` values.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"hmpps-manage-users-api\",\"hmpps-kotlin-lib\",\"hmpps-spring-boot-sqs\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/MonitoringMiddleware.ts\",\"hmpps-manage-users-api/src/main/resources/application.yml\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\"]}\n```"
+}

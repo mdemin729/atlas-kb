@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m12",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:55:00.804Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.14965040000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1622,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017370000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4215,
+      "cacheRead": 79747,
+      "cacheWrite": 24831,
+      "costUsd": 0.14947670000000002
+    }
+  },
+  "firstCallCacheRead": 5160,
+  "wallMs": 28535,
+  "durationMs": 27872,
+  "durationApiMs": 27801,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 3,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Aggregator: `hmpps-manage-users-api`**\n\n- `POST /externalusers/create` is `createUserByEmail` in `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt:171-196`. It requires `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER`.\n- `NewUser` (`UserController.kt:199`) has no Bean Validation annotations on the fields I read.\n- The email is checked here first, in `service/external/UserService.kt:31-37`.\n  - It is formatted with `EmailHelper.format`, then checked by `VerifyEmailService.validateEmailAddress` (`VerifyEmailService.kt:51-84`).\n  - That check rejects blank, over-length, bad format, `.gsi.gov.uk` and similar addresses by throwing `ValidEmailException(reason)`.\n  - `UserService` rewraps it as `EmailException(\"email:Email address failed validation\")`.\n  - `ManageUsersApiExceptionHandler.kt:124-129` returns that as HTTP 400 with `userMessage` \"Validation failure: email:Email address failed validation\".\n- The aggregator does no group or role logic. It forwards `groupCodes` unchanged (possibly null) to `POST /users/user/create` (`adapter/external/UserApiService.kt:19-28`).\n\n**Downstream: `hmpps-external-users-api`**\n\n- `UserController.createUserByEmail` (`resource/UserController.kt:568-576`) takes a `@Valid CreateUser`. The email must pass `@Email` and `@NotBlank` (`UserController.kt:646-648`), so a bad email is checked a second time here.\n- `CreateUserService.createUserByEmail` (`service/CreateUserService.kt:36-64`) creates the user.\n  - If the username or the email already exists, it throws `UserExistsException`, which the handler returns as HTTP 409 (`HmppsExternalUsersApiExceptionHandler.kt:176`).\n  - Otherwise it saves the user as enabled with the upper-cased email as username, then saves the groups and the roles.\n- This service decides the groups and roles, in `getInitialGroups` (`CreateUserService.kt:107-123`).\n  - **No groups given:** a caller with `ROLE_MAINTAIN_OAUTH_USERS` gets an empty group set, so the user has no groups and no roles. Any other caller gets `CreateUserException(\"groupCode\",\"missing\")`, which is HTTP 400.\n  - **Groups given:** they are intersected with `userGroupService.getAssignableGroups(...)` for the calling admin. Codes the admin cannot assign are silently dropped. If none remain, it throws `CreateUserException(\"groupCode\",\"notfound\")`, which is HTTP 400 (`HmppsExternalUsersApiExceptionHandler.kt:162-174`).\n  - **Roles:** `saveUserRoles` (`CreateUserService.kt:91-106`) grants every role that `roleRepository.findRolesByGroupCode` returns for the groups that remain.\n\n**Aggregator calls after the user exists** (`UserService.kt:39-45`)\n\n1. If `hmpps-auth.sync-user` is true, `authApiService.syncExternalUserCreate` posts to Auth at `/api/externaluser/sync/create` (`adapter/auth/AuthApiService.kt:87`).\n2. `initialNotificationSupportLink`:\n   - `userGroupApiService.getUserGroups(userId, false)` lists the new user's groups (`UserService.kt:118-126`).\n   - `authApiService.findServiceByServiceCode` looks up the service contact. The code is `book-a-secure-move-ui` if a group starts with `PECS`, otherwise `prison-staff-hub`. If no contact is found, it throws a `RuntimeException` after the user already exists.\n3. `notificationService.externalUserInitialNotification` (`adapter/email/NotificationService.kt:62`) calls `authService.createResetTokenForUser(userId)`, builds the set-password link and sends the email.\n\n**Not established:** the exact Auth and group endpoints behind `getUserGroups` and `createResetTokenForUser`, and what `getAssignableGroups` returns for each admin type. I did not open `UserGroupService`.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/CreateUserService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\"]}\n```"
+}

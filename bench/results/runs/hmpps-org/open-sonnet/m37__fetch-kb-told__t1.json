@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m37",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:30:06.870Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1195911,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1637,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017420000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3244,
+      "cacheRead": 93889,
+      "cacheWrite": 19390,
+      "costUsd": 0.11941689999999999
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 22169,
+  "durationMs": 21559,
+  "durationApiMs": 21676,
+  "numTurns": 12,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 3,
+    "Read": 5
+  },
+  "fetched": [
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Each of the three audit queues is handled in `hmpps-audit-api`, in `HMPPSAuditListener`. Before storing, it changes two things in the message: a missing `subjectType` and any `details` value that isn't JSON.\n\n**Queue to event type** (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt`)\n- `auditqueue` maps to `AuditEventType.STAFF` (`HMPPSAuditListener.kt:21-30`).\n- `prisonerauditqueue` maps to `AuditEventType.PRISONER` (`HMPPSAuditListener.kt:32-42`).\n- `persononprobationauditqueue` maps to `AuditEventType.PERSON_ON_PROBATION` (`HMPPSAuditListener.kt:44-54`).\n- Each handler calls `auditServiceFactory.getAuditService(type).saveAuditEvent(...)`.\n\n**Changes to the message**\n- **Missing subject type:** `patchSubjectTypeIfMissing` (`HMPPSAuditListener.kt:56-65`) sets `subjectType` to `\"NOT_APPLICABLE\"` when it is absent or null. If the message can't be parsed, it is passed on unchanged. The `AuditEvent` data class has the same default (`listeners/model/AuditEvent.kt:15,33`).\n- **`details`:** `String.jsonString()` (`HMPPSAuditListener.kt:67-72`) leaves valid JSON as it is. A blank value becomes null. Anything that fails to parse is wrapped as `{\"details\":\"<original>\"}`.\n  - The original text is not escaped, so a value containing a double quote produces invalid JSON.\n  - The catch is `IOException`. I believe Jackson's `JsonProcessingException` extends it, but I didn't check.\n\n**Where it is stored**\n- **Postgres, always:** the service writes through its repository. `StaffAuditService.kt:48` does this for staff events, and `PrisonerAuditService.kt:48` and `PersonOnProbationAuditService.kt:46` do the same for the other two.\n- **App Insights:** a telemetry event is also sent. `details` is included only if `hmpps.applicationinsights.auditEventDetails` is true.\n\n**S3, when `hmpps.repository.saveToS3Bucket` is true** (`SAVE_TO_S3_BUCKET` in `application.yml:128`)\n- **Event types that go to S3:** STAFF (`StaffAuditService.kt:41-46`) and PRISONER (`PrisonerAuditService.kt:41-44`). PERSON_ON_PROBATION does not, because that block is commented out (`PersonOnProbationAuditService.kt:38-44`).\n- **What happens:** the service sets `id = UUID.randomUUID()`, calls `auditS3Client.save(event, athenaProperties.s3BucketName)`, then calls `auditAthenaClient.addPartitionForEvent`.\n- **Format:** `AuditS3Client.save` writes a Parquet object with a Content-MD5 header (`AuditS3Client.kt:26-39`).\n- **Key layout** (`AuditS3Client.kt:66-70`): `year=<Y>/month=<M>/day=<D>/user=<who>/<id>.parquet`.\n  - Month and day are not zero-padded.\n  - The date comes from `when`, converted using the JVM's default time zone.\n- **Bucket:** the bucket name comes from the per-type Athena properties. I didn't open `AthenaPropertiesConfig`, so I didn't confirm which bucket each type uses.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/PrisonerAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/PersonOnProbationAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditS3Client.kt\"]}\n```"
+}

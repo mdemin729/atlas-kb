@@ -1,0 +1,82 @@
+{
+  "id": "m21",
+  "category": "cross-flow",
+  "question": "When an administrator adds roles to a user in hmpps-manage-users, the UI records an ADD_USER_ROLES audit event. Trace that event from the route handler through the audit-client package of hmpps-typescript-lib (taken as cloned) to hmpps-audit-api: how the UI configures the client and with which defaults, which fields the message on the queue carries and which of them the client fills in itself, and what hmpps-audit-api does with the message until it is stored.",
+  "openQuestion": "When an administrator adds roles to a user in the Manage Users admin UI, the UI records an ADD_USER_ROLES audit event. Trace that event from the route handler through the audit-client package of the organisation's shared TypeScript library (as it is in the organisation's repositories now) to the service that stores it: how the UI configures the client and with which defaults, which fields the message on the queue carries and which of them the client fills in itself, and what the receiving audit service does with the message until it is stored.",
+  "reference": "After the roles have been added through the API, `selectRolesPostHandler` calls `auditService.logAuditEvent` with `what: ADD_USER_ROLES`, `who` the admin's username, `subjectType: 'USER_ID'`, `subjectId` the user id and `details: { roles }`, without a correlationId (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84`, `hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:86`). The service is made with `AuditServiceFactory.createInstance` from the UI's own config (`hmpps-manage-users/server/services/index.ts:20`), not with `configureFromEnv`: auditing is on only when `AUDIT_ENABLED` is 'true' (default false), the service name defaults to 'UNASSIGNED' and the queue URL to a localstack `mainQueue` (`hmpps-manage-users/server/config.ts:19`, `hmpps-manage-users/server/config.ts:27`). When disabled, `sendMessage` returns null without touching SQS (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:142`). Otherwise the client builds the message itself: it adds `service` from the configured name and `when` as `new Date().toISOString()`, and turns `details` into a JSON string (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:155`, `hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:157`), then sends one `SendMessageCommand` with that JSON as body (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:162`). In hmpps-audit-api the `auditqueue` listener first sets `subjectType` to NOT_APPLICABLE when it is missing or null (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:56`), maps the JSON onto `AuditEvent`, keeps `details` if it parses as JSON, nulls it if blank and wraps any other text as `{\"details\":\"...\"}` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:67`), and hands it to the STAFF service (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:29`). That service writes to S3 and adds an Athena partition when `saveToS3Bucket` is set, always saves a row in the staff audit table, and tracks an App Insights event named 'hmpps-audit' (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt:41`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt:48`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt:51`). The message's `when` becomes the `occurred` column of `staff.audit_event` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt:25`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/jpa/model/StaffAuditEvent.kt:23`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The UI creates its audit service with AuditServiceFactory.createInstance from its own config, where auditing is off unless AUDIT_ENABLED is 'true' and the service name defaults to 'UNASSIGNED'.",
+      "vital": true,
+      "evidence": ["hmpps-manage-users/server/services/index.ts:20", "hmpps-manage-users/server/config.ts:19", "hmpps-manage-users/server/config.ts:27"]
+    },
+    {
+      "id": "f2",
+      "text": "The audit client itself adds the service name and a 'when' timestamp (ISO string of the send time) and serialises details into a JSON string before sending the message to SQS.",
+      "vital": true,
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:155", "hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:156", "hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:157"]
+    },
+    {
+      "id": "f3",
+      "text": "hmpps-audit-api's listener for the auditqueue sets a missing or null subjectType to NOT_APPLICABLE and passes the event to the STAFF audit service.",
+      "vital": true,
+      "evidence": ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:56", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:29"]
+    },
+    {
+      "id": "f4",
+      "text": "hmpps-audit-api keeps details that parse as JSON, turns blank details into null and wraps non-JSON text as {\"details\":\"...\"}.",
+      "vital": false,
+      "evidence": ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:67", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:71"]
+    },
+    {
+      "id": "f5",
+      "text": "The staff audit service always saves the event to the staff audit_event table, additionally writes it to S3 with an Athena partition when saveToS3Bucket is set, and records an App Insights event 'hmpps-audit'.",
+      "vital": false,
+      "evidence": ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt:41", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt:48", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt:51", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEventType.kt:4"]
+    },
+    {
+      "id": "f6",
+      "text": "For ADD_USER_ROLES the UI sends the event only after the roles were added, with subjectType USER_ID, the user id as subjectId, the selected roles in details and no correlationId.",
+      "vital": false,
+      "evidence": ["hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84", "hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:86"]
+    },
+    {
+      "id": "f7",
+      "text": "When auditing is disabled the client returns without sending anything to SQS.",
+      "vital": false,
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:142"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The UI uses AuditServiceFactory.configureFromEnv, so auditing is on by default and the service name falls back to 'unknown-service'.",
+      "why_false": "The UI calls createInstance with config.sqs.audit; the 'true' and 'unknown-service' defaults belong to configureFromEnv, which it does not use.",
+      "evidence": ["hmpps-manage-users/server/services/index.ts:20", "hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts:45", "hmpps-manage-users/server/config.ts:19"]
+    },
+    {
+      "id": "d2",
+      "text": "The details object is sent on the queue as a nested JSON object.",
+      "why_false": "The client sets details to JSON.stringify(event.details), a string field.",
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:155"]
+    },
+    {
+      "id": "d3",
+      "text": "hmpps-audit-api rejects audit messages that have no subjectType.",
+      "why_false": "The listener patches a missing or null subjectType to NOT_APPLICABLE before mapping the message.",
+      "evidence": ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:58"]
+    }
+  ],
+  "repos": ["hmpps-manage-users", "hmpps-typescript-lib", "hmpps-audit-api"],
+  "files": [
+    ["hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts"],
+    ["hmpps-manage-users/server/services/index.ts"],
+    ["hmpps-manage-users/server/config.ts"],
+    ["hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts"],
+    ["hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts"],
+    ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt"],
+    ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt"],
+    ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/jpa/model/StaffAuditEvent.kt"]
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "id": "p04",
+  "category": "cross-flow",
+  "question": "An application registers @fastify/cors with default options on the root Fastify instance and defines only GET and POST routes. Walk through what happens to a browser's OPTIONS preflight request for one of those URLs: why does the plugin's hook apply to routes defined outside the plugin, which route matches the OPTIONS request, which piece of code actually sends the response, and what is different when the `origin` option resolves to `false`?",
+  "reference": "The plugin is exported as `fp(fastifyCors, { fastify: '5.x', name: '@fastify/cors' })` (`fastify-cors/index.js:311`). fastify-plugin sets `fn[Symbol.for('skip-override')]` to true because `encapsulate` is not set (`fastify-plugin/index.js:53`), so Fastify's `override` returns the parent instance instead of `Object.create(old)` (`fastify/lib/plugin-utils.js:62`, `fastify/lib/plugin-override.js:32`). The request decorator `corsPreflightEnabled` (`fastify-cors/index.js:45`), the `onRequest` hook (`fastify-cors/index.js:63`) and a catch-all route `fastify.options('*', ...)` (`fastify-cors/index.js:78`) are therefore added to the registering instance, and the hook covers its routes. Fastify generates only HEAD routes itself (`fastify/lib/route.js:457`), so the preflight matches that wildcard OPTIONS route. Its `onRequest` hook runs `addCorsHeadersHandler`: it sets the CORS headers, sets `req.corsPreflightEnabled = true`, adds the preflight headers and replies itself with status 204 and `Content-Length: 0` without calling `next` (`fastify-cors/index.js:192`, `fastify-cors/index.js:207`); Fastify's hook runner only continues when `next` is called, so the handler never runs (`fastify/lib/hooks.js:234`). If `origin` resolves to `false`, the hook calls `next()` without headers (`fastify-cors/index.js:181`); the wildcard handler sees `corsPreflightEnabled` false and calls `reply.callNotFound()` (`fastify-cors/index.js:79`), which switches to the 404 context and runs its preHandler hooks and handler (`fastify/lib/reply.js:1053`), so the client gets a 404.",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The plugin is not encapsulated: fastify-plugin marks it with the `Symbol.for('skip-override')` property and Fastify then registers it on the same instance instead of a child, so its hook, decorator and route belong to the registering instance.",
+      "vital": true,
+      "evidence": ["fastify-cors/index.js:311", "fastify-plugin/index.js:53", "fastify/lib/plugin-utils.js:62", "fastify/lib/plugin-override.js:32"]
+    },
+    {
+      "id": "f2",
+      "text": "The preflight is matched by a wildcard route the plugin registers itself, `fastify.options('*', ...)`.",
+      "vital": true,
+      "evidence": ["fastify-cors/index.js:78"]
+    },
+    {
+      "id": "f3",
+      "text": "The response to a valid preflight is sent from inside the plugin's hook (onRequest by default), with status 204 and Content-Length 0; the hook does not call next, so the route handler is not executed.",
+      "vital": true,
+      "evidence": ["fastify-cors/index.js:203", "fastify-cors/index.js:207", "fastify/lib/hooks.js:234"]
+    },
+    {
+      "id": "f4",
+      "text": "When `origin` resolves to false the hook adds no CORS headers and calls next; the wildcard handler then calls `reply.callNotFound()` and the client gets a 404.",
+      "vital": true,
+      "evidence": ["fastify-cors/index.js:181", "fastify-cors/index.js:79", "fastify-cors/index.js:81"]
+    },
+    {
+      "id": "f5",
+      "text": "The handler decides by the request decorator `corsPreflightEnabled`, declared with `decorateRequest` as false and set to true by the hook for an accepted preflight.",
+      "vital": false,
+      "evidence": ["fastify-cors/index.js:45", "fastify-cors/index.js:199"]
+    },
+    {
+      "id": "f6",
+      "text": "In Fastify, `callNotFound` switches the request to the 404 context and runs that context's preHandler hooks and handler.",
+      "vital": false,
+      "evidence": ["fastify/lib/reply.js:481", "fastify/lib/reply.js:1060", "fastify/lib/reply.js:1063"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The handler of the OPTIONS route builds and sends the preflight response; the hook only adds headers and passes the request on.",
+      "why_false": "The hook sends the 204 itself and returns without calling next; the route handler only sends an empty reply when `preflightContinue` lets the request through, or a 404.",
+      "evidence": ["fastify-cors/index.js:203", "fastify-cors/index.js:78"]
+    },
+    {
+      "id": "d2",
+      "text": "Fastify automatically creates an OPTIONS route for every registered route, in the same way as HEAD routes, and the plugin attaches to those.",
+      "why_false": "Fastify generates only HEAD routes for GET routes; the OPTIONS route is the single wildcard route the plugin registers.",
+      "evidence": ["fastify/lib/route.js:457", "fastify-cors/index.js:78"]
+    },
+    {
+      "id": "d3",
+      "text": "When `origin` resolves to false the plugin answers the preflight with a 403 (or 400) error.",
+      "why_false": "The hook returns `next()` before the strict preflight check, and the wildcard handler calls `reply.callNotFound()`, which produces a 404.",
+      "evidence": ["fastify-cors/index.js:181", "fastify-cors/index.js:81"]
+    }
+  ],
+  "repos": ["fastify-cors", "fastify-plugin", "fastify"],
+  "files": [
+    ["fastify-cors/index.js"],
+    ["fastify-plugin/index.js"],
+    ["fastify/lib/plugin-override.js", "fastify/lib/plugin-utils.js"],
+    ["fastify/lib/reply.js"],
+    ["fastify/lib/hooks.js"]
+  ]
+}

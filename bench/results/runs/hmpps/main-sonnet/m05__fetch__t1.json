@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m05",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:00:43.154Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.20546399999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2066,
+      "output": 16,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021460000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5517,
+      "cacheRead": 178634,
+      "cacheWrite": 33045,
+      "costUsd": 0.2052494
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 37256,
+  "durationMs": 36598,
+  "durationApiMs": 36206,
+  "numTurns": 26,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 12,
+    "Read": 10
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The flow below covers all three services. I did not run it.\n\n**Flow**\n1. **Page.** `hmpps-manage-users/server/views/pages/userDetails.njk:278` renders the \"Remove group\" button. `detailsRouter.ts:36` sets `showRemove` to true for every group when the viewer has MAINTAIN_OAUTH_USERS. Otherwise it is true only for groups in the viewer's `assignableGroups` list.\n2. **Route.** `hmpps-manage-users/server/routes/externalUser/index.ts:35-39` applies `authRoleGuardMiddleware` for either role. A caller with neither role is redirected to `/authError` (`authRoleGuardMiddleware.ts:15-18`).\n3. **Handler.** `groupRemovalHandlers.ts:17` calls `ManageUsersApiClient.removeUserGroup` (`manageUsersApiClient.ts:185`). That sends `DELETE /externalusers/{userId}/groups/{group}` with the user's token.\n4. **manage-users-api.** `UserGroupController.kt:38-40` requires `hasAnyRole('ROLE_MAINTAIN_OAUTH_USERS','ROLE_AUTH_GROUP_MANAGER')`. It then calls `UserGroupApiService.kt:22`, which sends `DELETE /users/{userId}/groups/{group}` to external-users-api. `ManageUsersApiExceptionHandler.kt:65-76` returns any downstream 4xx or 5xx status and body unchanged.\n5. **external-users-api.** `UserGroupController.kt:84-86` repeats the same `@PreAuthorize`. `UserGroupService.removeGroupByUserId` (`UserGroupService.kt:131-163`) then checks, in this order:\n   1. The group is one of the user's groups. If not, `UserGroupException` gives **400**.\n   2. `checkGroupModifier` (`:195-206`). MAINTAIN_OAUTH_USERS always passes. A group manager must have the group in their assignable groups, otherwise `UserGroupManagerException` gives **400**.\n   3. If it is the user's last group and the caller lacks MAINTAIN_OAUTH_USERS, `UserLastGroupException` gives **403** (`HmppsExternalUsersApiExceptionHandler.kt:302`).\n   4. The group is deleted, and the API returns 204.\n\n**Differences by role.** A MAINTAIN_OAUTH_USERS holder skips check 2 and the last-group check, so they can remove a user's last group. A group manager is subject to both.\n\n**What the administrator sees**\n- **403 (last group, group manager only):** `groupRemovalHandlers.ts:26-31` flashes \"You are not allowed to remove the last group from this user, please deactivate their account instead\". It then redirects to the user's details page.\n- **Any other 403:** the front-end handler treats every 403 as the last-group case, so this shows the same message.\n- **400 (group not on the user, or manager not in the group):** the handler rethrows. `errorHandler.ts:26-28` renders `pages/error` with HTTP 400. The message is generic in production.\n- **401 or 403 from the role checks or token:** `errorHandler.ts:15-17` signs the user out. Since the handler maps every 403 to the last-group message, a 403 from `@PreAuthorize` would show that message rather than sign the user out. I haven't confirmed whether `@PreAuthorize` failures can actually reach this handler as 403.\n- **Success:** an audit event `REMOVE_USER_GROUP` is logged and the user is redirected back to the details page.\n\n**Unknown user id.** `removeGroupByUserId` wraps everything in `userRepository.findById(userId)?.let { … }` (`UserGroupService.kt:135`). I found no existence check elsewhere in external-users-api. So a missing user appears to return 204 and do nothing, not 404. The 404 in the OpenAPI annotations (`UserGroupController.kt:117` in external-users-api, `:50` in manage-users-api) looks undocumented-versus-real. The administrator would see a normal redirect. In practice the details page for a missing user fails earlier, in `getUser` (`detailsRouter.ts:23`). I did not trace what `getUser` returns for a missing user.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users/server/routes/externalUser/manage/groupRemovalHandlers.ts\",\"hmpps-manage-users/server/routes/externalUser/index.ts\",\"hmpps-manage-users/server/errorHandler.ts\",\"hmpps-manage-users/server/routes/externalUser/manage/detailsRouter.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserGroupController.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\"]}\n```"
+}

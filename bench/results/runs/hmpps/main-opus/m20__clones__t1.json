@@ -1,0 +1,54 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m20",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:26:59.343Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.5860848000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2000,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000213
+    },
+    "claude-opus-5-5": {
+      "input": 24,
+      "output": 5668,
+      "cacheRead": 312199,
+      "cacheWrite": 51247,
+      "costUsd": 0.5858718
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 63209,
+  "durationMs": 62659,
+  "durationApiMs": 62679,
+  "numTurns": 18,
+  "modelCalls": 12,
+  "toolCalls": {
+    "Grep": 9,
+    "Read": 7,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Seven operations in **hmpps-manage-users-api** call NOMIS `GET /users/{username}`. Once NOMIS returns 403, only some of their callers will see a 403. The others get a misleading 404, or a 403 is silently swallowed.\n\n**Which token is sent.** Every call to `/users/{username}` uses `serviceWebClientUtils`, which is the `nomisWebClientUtils` bean (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:34`). It is built by `getWebClient`, which uses a `ServletOAuth2AuthorizedClientExchangeFilterFunction` with the `nomis` client registration (`.../config/NomisWebClientConfiguration.kt:25,40`, `.../config/AbstractWebClientConfiguration.kt:45-58`). So NOMIS receives manage-users-api's own client-credentials token, never the end user's token. The new role therefore has to be granted to manage-users-api's `nomis` client. I could not confirm whether that token also carries a username claim.\n\nThe behaviour depends on which helper in `.../adapter/WebClientUtils.kt` wraps the call:\n- `getIgnoreError` (lines 43-52) turns every error, including 403, into `null`.\n- `getIfPresent` (54-60) only absorbs 404, so a 403 is still thrown.\n- `get` (36-41) throws, and `HmppsManageUsersApiExceptionHandler` passes the upstream status and body straight through (`.../config/ManageUsersApiExceptionHandler.kt:65-76`).\n\n**What callers would see:**\n- **Enable or disable a prison user** (`PUT /prisonusers/{username}/enable-user` and `/disable-user`, `.../resource/prison/UserController.kt:674,713`): `enableUser` and `disableUser` call `findUserByUsername`, which uses `getIgnoreError`. The 403 becomes `null`, and the service throws `EntityNotFoundException` (`.../service/prison/UserService.kt:64-76`). Callers get **404 \"Prison username X not found\"**, and the lock or unlock call is never sent.\n- **Read a prison user** (`GET /prisonusers/{username}` and `/prisonusers/{username}/details`, `prison/UserController.kt:434,474`): `findUserByUsernameWithError` and `findUserDetailsByUsername` use `get` (`UserApiService.kt:156,164`). Callers get **403** with NOMIS's error body.\n- **`GET /users/{username}/roles`** (`resource/UserController.kt:178-207`): `findRolesByUsername` goes to NOMIS through `getIgnoreError` (`service/UserService.kt:110-115`). It then falls through to Azure and Delius. A prison user would most likely get **404 \"Account … not found\"**, or roles from another source if one matches.\n- **`POST /users/has-role`** (`UserController.kt:209-234`) uses `findUserByUsernameIfPresent`, which is `getIfPresent` (`UserApiService.kt:105`). The first prison username on the page makes the **whole request fail with 403**.\n- **Others that go through `getIgnoreError`:** `GET /users/{username}/email` (via `findMasterUser`) and prison `changeEmail` (`POST /prisonusers/{username}/email`). Both would act as if the user did not exist: an empty or Delius/Azure result, or a 404. I have not checked what `SyncService.syncEmailWithNomis` (`service/prison/SyncService.kt:13`) does with a `null`.\n\nBecause of the `getIgnoreError` paths, the only sign of a 403 there is a `log.warn`.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

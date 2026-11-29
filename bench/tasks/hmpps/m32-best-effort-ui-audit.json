@@ -1,0 +1,81 @@
+{
+  "id": "m32",
+  "category": "impact",
+  "question": "During an SQS outage, administrators of hmpps-manage-users got error pages although their changes had gone through. We want auditing in the UI to become best-effort: log a failed send and carry on. Taking the audit-client package of hmpps-typescript-lib as cloned, what does a failed send do today in the UI, with which status does the user see it, and what has to change in the UI and possibly in the library to make both ordinary audit events and page-view audits best-effort?",
+  "openQuestion": "During an SQS outage, administrators of the Manage Users admin UI got error pages although their changes had gone through. We want auditing in the UI to become best-effort: log a failed send and carry on. Taking the audit-client package of the organisation's shared TypeScript library as it is in the organisation's repositories now, what does a failed send do today in the UI, with which status does the user see it, and what has to change in the UI and possibly in the library to make both ordinary audit events and page-view audits best-effort?",
+  "reference": "`AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`), so a rejected `SendMessageCommand` is rethrown without being logged by the client (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:169`, `hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:170`). The UI never passes options: for example `selectRolesPostHandler` calls `logAuditEvent` with the event only, after `rolesAdder` has already changed the user (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84`, `hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:86`). The rejection reaches the Express error handler; an SQS error has neither `status` nor `responseStatus`, so the handler renders the error page with 500 (`hmpps-manage-users/server/errorHandler.ts:13`, `hmpps-manage-users/server/errorHandler.ts:26`). In the role-removal handler the audit call sits inside the try, and the catch only swallows errors that carry `responseStatus` 400, so an SQS failure is rethrown too (`hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts:17`, `hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts:25`, `hmpps-manage-users/server/utils/utils.ts:4`). For ordinary events no library change is needed: `AuditService.logAuditEvent` forwards a `messageOptions` argument (`hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:86`), so each UI call site can pass `{ logOnError: true, throwOnError: false }`. Page views cannot: `logPageView` takes only the page name and event details and calls `sendMessage` with the defaults (`hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:111`, `hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:112`), so either the library grows an options parameter or the UI wraps those calls itself; today a failure there stops pages such as role details from rendering (`hmpps-manage-users/server/routes/roles/detailsRouter.ts:24`). Turning `AUDIT_ENABLED` off would avoid errors only by sending nothing (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:142`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "By default the audit client throws when the SQS send fails (throwOnError defaults to true) and does not log it itself (logOnError defaults to false).",
+      "vital": true,
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144", "hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:169", "hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:170"]
+    },
+    {
+      "id": "f2",
+      "text": "The UI calls logAuditEvent without message options, and the failure ends in the UI's error handler, which renders the error page with status 500 because the error has no status or responseStatus.",
+      "vital": true,
+      "evidence": ["hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:86", "hmpps-manage-users/server/errorHandler.ts:13", "hmpps-manage-users/server/errorHandler.ts:26"]
+    },
+    {
+      "id": "f3",
+      "text": "logPageView has no message-options parameter and always sends with the defaults, so page-view audits cannot be made best-effort through the existing API; the library must change or the UI must catch the error itself.",
+      "vital": true,
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:111", "hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:112"]
+    },
+    {
+      "id": "f4",
+      "text": "logAuditEvent passes a messageOptions argument through to sendMessage, so ordinary events can be made best-effort per call site in the UI without a library change.",
+      "vital": false,
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:86", "hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:87"]
+    },
+    {
+      "id": "f5",
+      "text": "For ADD_USER_ROLES the audit is sent after the roles were added through the API, so the user sees an error although the change has been applied.",
+      "vital": false,
+      "evidence": ["hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84", "hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:86"]
+    },
+    {
+      "id": "f6",
+      "text": "In the role-removal handler the catch only swallows errors with responseStatus 400, so an SQS failure of the audit call is rethrown as well.",
+      "vital": false,
+      "evidence": ["hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts:17", "hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts:25", "hmpps-manage-users/server/utils/utils.ts:4"]
+    },
+    {
+      "id": "f7",
+      "text": "A failed page-view audit, for example on the role details page, stops the page from rendering because the render comes after the awaited audit call.",
+      "vital": false,
+      "evidence": ["hmpps-manage-users/server/routes/roles/detailsRouter.ts:24", "hmpps-manage-users/server/routes/roles/detailsRouter.ts:30"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The audit client logs and swallows SQS errors by default, so audit failures never fail a user action.",
+      "why_false": "throwOnError defaults to true and logOnError to false.",
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144"]
+    },
+    {
+      "id": "d2",
+      "text": "Passing { throwOnError: false } as a third argument to logPageView makes page-view audits best-effort.",
+      "why_false": "logPageView declares only pageName and eventDetails and calls sendMessage without options.",
+      "evidence": ["hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:111"]
+    },
+    {
+      "id": "d3",
+      "text": "The UI sends the ADD_USER_ROLES audit before calling the API, so an SQS outage prevents the role change from being made.",
+      "why_false": "rolesAdder is awaited first; the audit call follows it.",
+      "evidence": ["hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84"]
+    }
+  ],
+  "repos": ["hmpps-manage-users", "hmpps-typescript-lib"],
+  "files": [
+    ["hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts"],
+    ["hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts"],
+    ["hmpps-typescript-lib/packages/audit-client/src/main/types/MessageOptions.ts"],
+    ["hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts"],
+    ["hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts"],
+    ["hmpps-manage-users/server/errorHandler.ts"],
+    ["hmpps-manage-users/server/routes/roles/detailsRouter.ts"]
+  ]
+}

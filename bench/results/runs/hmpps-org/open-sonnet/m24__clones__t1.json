@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m24",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:27:35.994Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.18881950000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1620,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001715
+    },
+    "claude-sonnet-5-5": {
+      "input": 26,
+      "output": 4831,
+      "cacheRead": 214660,
+      "cacheWrite": 29705,
+      "costUsd": 0.18864799999999998
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 39725,
+  "durationMs": 39069,
+  "durationApiMs": 38497,
+  "numTurns": 22,
+  "modelCalls": 13,
+  "toolCalls": {
+    "Grep": 6,
+    "Glob": 8,
+    "mcp__workspace__list_repositories": 1,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "On each page request, the UI makes one call to the token-verification API. If that call fails or doesn't confirm the token, the user is redirected to `/sign-in`. The check only runs when `TOKEN_VERIFICATION_ENABLED=true`. I didn't check what the deployed environments set.\n\n**Middleware**\n- `hmpps-manage-users/server/middleware/setUpAuthentication.ts:49` builds a `VerificationClient` from `config.apis.tokenVerification`.\n- The catch-all middleware at `setUpAuthentication.ts:113-119` calls `req.isAuthenticated()`, which is the passport session check from the cookie. It then calls `verifyToken(req)`.\n- If both pass, the request continues.\n- Otherwise `req.session.returnTo` is set to the original URL and the user is redirected to `/sign-in` (lines 117-118). I found no error page on this path.\n\n**Config**\n- `hmpps-manage-users/server/config.ts:71-80` sets `enabled` to `TOKEN_VERIFICATION_ENABLED === 'true'`, defaulting to false.\n- The URL comes from `TOKEN_VERIFICATION_API_URL`, with a 5s response and deadline timeout.\n\n**auth-clients**\n- `hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:46-78` handles the check.\n- If `enabled` is false, it returns true without calling anything (lines 49-52).\n- If `request.verified` is already true, it returns true (lines 54-56). That flag is set on the Express request object (`types/AuthenticatedRequest.ts:4`), so it only lasts for one request. Nothing caches it across requests.\n- Otherwise it sends `POST {url}/token/verify` with no body, authenticated with `asUser(user.token)`. The user's token goes in the bearer header (lines 60-70).\n- If the response has `active: true`, it sets `request.verified = true` and returns true. Anything else returns false.\n\n**rest-client**\n- `hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:201-267` sends the request with superagent.\n- `resolveToken` (lines 440-464) turns the user token into a bearer header.\n- `retry` defaults to false for POST (line 213), so `handleRetry(false)` never retries.\n- Any failure goes to the `errorHandler` passed in by `VerificationClient`. That handler logs the error and returns `{active: false}` (`VerificationClient.ts:64-67`).\n- A timeout, a 5xx or a 400 for an invalid or expired JWT is therefore treated as an unknown token. It doesn't throw and doesn't show an error page.\n\n**token-verification-api**\n- `token-verification-api/.../resource/TokenResource.kt:56-62` handles `POST /token/verify`. It uses the body as the JWT if one is given, otherwise the `Authorization` header with `Bearer ` stripped.\n- `TokenService.kt:15-22` decodes the JWT and requires non-blank `jti` and `sub` claims (`validateJwt`, lines 59-75). It then looks up the `jti` with `tokenRepository.findById`.\n- It returns `TokenDto(active = true)` if a stored token row exists, and `active = false` if not.\n- A JWT that is invalid or expired, or missing `jti` or `sub`, gives an error response instead of a body. The API documents 400 for an invalid or expired JWT (`TokenResource.kt:44-53`). I didn't trace how the exception maps to a status.\n\n**What the user sees**\n- When the token is unknown, expired, or the API fails, the user is redirected to `/sign-in`. They get a new OAuth login with `returnTo` set, and usually come straight back.\n- `/autherror` is only used when the OAuth callback fails (`setUpAuthentication.ts:62-67`).\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"token-verification-api\"], \"files\": [\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/types/AuthenticatedRequest.ts\", \"hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\"]}\n```"
+}

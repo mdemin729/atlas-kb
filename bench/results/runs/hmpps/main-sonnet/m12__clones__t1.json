@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m12",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:40:21.598Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.15438729999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2026,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021360000000000001
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3946,
+      "cacheRead": 100577,
+      "cacheWrite": 26157,
+      "costUsd": 0.1541737
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 25657,
+  "durationMs": 25045,
+  "durationApiMs": 25234,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced the create flow through both services. I did not check how a 4xx from external-users-api is handed back to the caller through the WebClient wrapper (`WebClientUtils`), so the exact status the administrator sees for those errors is not established.\n\n**hmpps-manage-users-api (the aggregator)**\n- `POST /externalusers/create` is at `resource/external/UserController.kt:171`. It calls `ExternalUserService.createUser` (`service/external/UserService.kt:31`).\n- **Email check:** the address is normalised with `EmailHelper.format`. `VerifyEmailService.validateEmailAddress` (`VerifyEmailService.kt:51`) then rejects blank, over-length, bad-format and `.gsi.gov.uk` addresses with a `ValidEmailException`. `UserService.kt:35-36` rewraps that as `EmailException(\"email:Email address failed validation\")`. `ManageUsersApiExceptionHandler.kt:124` returns that as HTTP 400 with `userMessage` \"Validation failure: …\". This check runs before any call to external-users-api.\n- **Group and role decisions:** the aggregator makes none. `UserApiService.createUser` (`adapter/external/UserApiService.kt:19`) posts `firstName`, `lastName`, `email` and `groupCodes` unchanged to external-users-api at `/users/user/create`, and gets back a UUID.\n\n**hmpps-external-users-api (decides groups and roles)**\n- **Second email check:** `CreateUser` (`resource/UserController.kt:640`) has `@Email` and `@NotBlank` on `email`, and size and pattern checks on the names.\n- **Duplicates:** `CreateUserService.createUserByEmail` (`service/CreateUserService.kt:36-45`) throws `UserExistsException` if the username or the email already exists. The handler (`HmppsExternalUsersApiExceptionHandler.kt:176`) returns 409.\n- **Group selection:** `getInitialGroups` (`CreateUserService.kt:107-123`) works as follows:\n  - **No groups given:** if the caller has `ROLE_MAINTAIN_OAUTH_USERS`, the user is created with no groups. Otherwise it throws `CreateUserException(\"groupCode\",\"missing\")`, which is a 400 (`HmppsExternalUsersApiExceptionHandler.kt:162`).\n  - **Groups given:** they are intersected with `UserGroupService.getAssignableGroups` (`UserGroupService.kt:218`). That is all groups for a `ROLE_MAINTAIN_OAUTH_USERS` caller, and otherwise only the caller's own groups.\n  - **Unassignable groups:** codes outside that set are silently dropped. If none are left, it throws `CreateUserException(\"groupCode\",\"notfound\")` (400).\n- **Persistence:** the user is saved enabled with source `auth` and the upper-cased email as username. `saveUserGroups` stores the groups. `saveUserRoles` (`:91`) gives the user every role mapped to those groups via `roleRepository.findRolesByGroupCode`.\n- It also emits an `ExternalUserCreated` telemetry event.\n\n**Downstream calls after the user exists (aggregator, `UserService.kt:40-44`)**\n1. If `hmpps-auth.sync-user` is true, `AuthApiService.syncExternalUserCreate` (`adapter/auth/AuthApiService.kt:87`) posts to `/api/externaluser/sync/create`.\n2. `initialNotificationSupportLink` (`UserService.kt:118`) fetches the user's groups from external-users-api. It then looks up the Auth service contact, `book-a-secure-move-ui` if any group code starts with `PECS` and `prison-staff-hub` otherwise. It throws a `RuntimeException` if there is no contact.\n3. `NotificationService.externalUserInitialNotification` sends the initial email (`ExternalUserCreate`).\n\nIf steps 2 or 3 fail, the user already exists in external-users-api. I found no rollback.\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/auth/AuthApiService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/CreateUserService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\"]}\n```"
+}

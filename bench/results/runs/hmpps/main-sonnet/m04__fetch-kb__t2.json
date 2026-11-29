@@ -1,0 +1,73 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m04",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:30:04.614Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.12529320000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2067,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022019999999999999
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3882,
+      "cacheRead": 79650,
+      "cacheWrite": 19566,
+      "costUsd": 0.12507300000000002
+    }
+  },
+  "firstCallCacheRead": 6986,
+  "wallMs": 26645,
+  "durationMs": 26049,
+  "durationApiMs": 25911,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 4,
+    "Read": 5
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Both cases go through `PUT /roles/{roleCode}/admintype`.** The controller is `hmpps-manage-users-api/.../resource/RolesController.kt:218`. It requires `ROLE_ROLES_ADMIN` (the `@PreAuthorize` is in the lines I didn't read, but the Swagger text at line 193 says so). It calls `RolesService.updateRoleAdminType` (`hmpps-manage-users-api/.../service/RolesService.kt:54-69`). I did not check hmpps-manage-users, so I haven't confirmed what payload its form sends. I'm assuming it sends the full set of ticked types.\n\n**Case A: EXT_ADM only, tick DPS Central Admin.** The request is {EXT_ADM, DPS_ADM}.\n1. The service reads the role from external-users-api (`GET /roles/{roleCode}`).\n2. The role isn't a DPS role yet, and the request has a DPS type. So the service calls nomis-user-roles-api `POST /roles` through `adapter/nomis/RolesApiService.createRole` (`:26-36`, called from `RolesService.kt:58-66`). The body is `code`, `name` (truncated to 30 characters) and `adminRoleOnly=true`, because DPS_LSA isn't in the set (`:92`).\n3. It then calls external-users-api `PUT /roles/{roleCode}/admintype` (`adapter/external/RolesApiService.kt:61-63`).\n4. What's stored: the nomis role is created as admin-only (`roleFunction` ADMIN). In external-users-api the role's `adminType` column holds EXT_ADM and DPS_ADM (`hmpps-external-users-api/.../service/RoleService.kt:143-149`).\n\n**Case B: untick DPS LSA.**\n- If the request still contains DPS_ADM, `isDpsRoleAdminTypeChanging` is true (`RolesService.kt:74-79`). The service calls nomis `PUT /roles/{roleCode}` with `adminRoleOnly=true` (`adapter/nomis/RolesApiService.kt:49-58`). The nomis role becomes admin-only (`nomis-user-roles-api/.../service/RoleService.kt:99`).\n- External-users-api then stores the amended set with DPS_LSA gone.\n- If the request omits DPS_ADM, nomis is not called, because the condition requires DPS_ADM in the request. The nomis role would stay non-admin-only while the external role loses DPS_LSA. Whether the UI can send that, I couldn't establish.\n\n**Can an administrator remove EXT_ADM or DPS_ADM this way? No.**\n- The enforcement is in external-users-api, not manage-users-api. `updateRoleAdminType` computes `immutableTypes(role.adminType)`. That is every stored type except DPS_LSA (`RoleService.kt:163`). It unions them back into the requested set (`:145-146`).\n- So only DPS_LSA can be removed. EXT_ADM, DPS_ADM and IMS_HIDDEN are re-added from the database even if the request omits them.\n- Ticking DPS_LSA also adds DPS_ADM (`:159`). manage-users-api does the same in `addDpsAdmTypeIfRequiredAsList` (`adapter/external/RolesApiService.kt:80`).\n- manage-users-api has no guard of its own. It only validates that `adminType` is non-empty (`RolesController.kt:331`).\n- Any DPS_ADM removal is therefore silently ignored in external-users-api, and nomis-user-roles-api is never told to undo anything.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt\"]}\n```"
+}

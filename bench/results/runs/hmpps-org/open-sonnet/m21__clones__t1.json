@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m21",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:44:07.309Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.19851090000000005,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1603,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017280000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 4709,
+      "cacheRead": 185881,
+      "cacheWrite": 33155,
+      "costUsd": 0.19833810000000002
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 32451,
+  "durationMs": 31836,
+  "durationApiMs": 31162,
+  "numTurns": 23,
+  "modelCalls": 10,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 11,
+    "Glob": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The ADD_USER_ROLES event goes from the manage-users route handler through the shared audit client to an SQS queue. The audit API listener then saves it as a staff audit event.\n\n**1. Route handler (hmpps-manage-users)**\n- `selectRolesPostHandler` first calls `rolesAdder`. It then calls `auditService.logAuditEvent` with these values (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84-92`):\n  - `what` is `EventType.ADD_USER_ROLES` (`server/routes/audit.ts:29`).\n  - `who` is `res.locals.user.username`.\n  - `subjectId` is the `userId` route param.\n  - `subjectType` is `'USER_ID'`.\n  - `details` is `{roles: [...]}`.\n- It passes no `correlationId` or `activityId`, and no `MessageOptions`.\n- The audit call is awaited after the roles are added. Failures are not caught, because the client's `throwOnError` defaults to true. A failed send therefore fails the request after the roles have already been added.\n\n**2. Client configuration (hmpps-manage-users)**\n- `server/services/index.ts:20` calls `AuditServiceFactory.createInstance(config.sqs.audit, logger)`.\n- `auditConfig()` builds the config (`server/config.ts:18-29`):\n  - `enabled` comes from `AUDIT_ENABLED` and defaults to false.\n  - `queueUrl` comes from `AUDIT_SQS_QUEUE_URL` and defaults to `http://localhost:4566/000000000000/mainQueue`.\n  - `serviceName` comes from `AUDIT_SERVICE_NAME` and defaults to `UNASSIGNED`.\n  - `region` comes from `AUDIT_SQS_REGION` and defaults to `eu-west-2`.\n- Helm sets `AUDIT_ENABLED: true` and `AUDIT_SERVICE_NAME: hmpps-manage-users` (`helm_deploy/hmpps-manage-users/values.yaml:75-77`).\n- If `enabled` is false, `sendMessage` returns null without sending (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:142`).\n\n**3. Audit client (hmpps-typescript-lib)**\n- `AuditService.logAuditEvent` passes the event straight to `AuditClient.sendMessage` (`AuditService.ts:86-88`).\n- The client defaults to `logOnError=false` and `throwOnError=true` (`AuditClient.ts:144`).\n- The message body is JSON with these fields (`AuditClient.ts:148-158`, type in `types/SqsMessage.ts`):\n  - Copied from the event: `what`, `who`, `subjectId`, `subjectType`, `correlationId` and `activityId`.\n  - `details` is `JSON.stringify(event.details)`.\n  - Filled in by the client: `service` is the configured `serviceName`, and `when` is `new Date().toISOString()`.\n- `activityId` is dropped if it looks like a signed session cookie (`AuditClient.ts:178-183`). It is not set for this event.\n- The client sends it with `SendMessageCommand` to `queueUrl` (`AuditClient.ts:161-163`).\n\n**4. Audit service (hmpps-audit-api)**\n- `HMPPSAuditListener.onAuditEvent` listens on `auditqueue` (`hmpps-audit-api/src/main/kotlin/.../listeners/HMPPSAuditListener.kt:21-30`). That queue is the only one I read here; I did not confirm that it is the queue `AUDIT_SQS_QUEUE_URL` points at.\n- The listener does the following:\n  1. It sets `subjectType` to `NOT_APPLICABLE` if it is missing or null (line 56).\n  2. It deserialises the message into `AuditEvent` (`listeners/model/AuditEvent.kt`). A missing `when` defaults to `Instant.now()`.\n  3. It checks that `details` is valid JSON. If it isn't, it wraps it as `{\"details\":\"...\"}` (line 67).\n  4. It calls `StaffAuditService.saveAuditEvent`.\n- `StaffAuditService.saveAuditEvent` (`services/StaffAuditService.kt:38-55`) does the following:\n  - If `saveToS3Bucket` is set, it assigns a UUID, writes the event to S3 and adds an Athena partition.\n  - It saves `toStaffAuditEvent()` through `StaffAuditRepository`.\n  - It sends an App Insights `trackEvent`, including `details` only if `auditEventDetails` is set.\n\n**Not established:** the audit API's queue-to-environment wiring, the DLQ and retry behaviour, and the `StaffAuditEvent` table mapping.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"hmpps-audit-api\"], \"files\": [\"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\"]}\n```"
+}

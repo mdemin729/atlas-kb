@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m18",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:32:17.979Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.31557019999999997,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2042,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002182
+    },
+    "claude-opus-5-5": {
+      "input": 18,
+      "output": 4400,
+      "cacheRead": 121160,
+      "cacheWrite": 25381,
+      "costUsd": 0.31535199999999997
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 47256,
+  "durationMs": 46692,
+  "durationApiMs": 46985,
+  "numTurns": 14,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Today.** In nomis-user-roles-api, `UserCaseloadManagementResource.addCaseloads` (`nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt:144-198`) calls `UserService.addCaseloadsToUser`. That method runs `addCaseload(user, it)` for each ID in turn (`.../service/UserService.kt:540-545`). The domain method `UserPersonDetail.addCaseload` throws `CaseloadAlreadyExistsException(\"Caseload X already added to this user\")` if the user already holds the caseload (`.../jpa/UserPersonDetail.kt:177-178`). `NomisUserRolesApiExceptionHandler` turns that into **409 CONFLICT** with `userMessage \"Caseload already exists: …\"` (`.../config/NomisUserRolesApiExceptionHandler.kt:219-231`). `UserService` is `@Transactional` at class level (`UserService.kt:65-66`), so the exception rolls back the whole request. Caseloads earlier in the list are not saved either: it is all-or-nothing. The OpenAPI text says \"Cannot add an existing caseload to the same user\" (`UserCaseloadManagementResource.kt:148`).\n\n**Caller of hmpps-manage-users-api.** `UserCaseloadsController.addCaseloads` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt:87-141`) passes the request through `UserCaseloadService.addUserCaseloads` to `CaseloadsApiService.addUserCaseloads` (`.../adapter/nomis/CaseloadsApiService.kt:21-23`). The upstream 409 surfaces as a `WebClientResponseException`. `handleWebClientResponseException` returns the same status and the upstream body bytes unchanged (`.../config/ManageUsersApiExceptionHandler.kt:65-76`). So the caller gets the same 409 and error body.\n\n**Changes needed in manage-users-api.** None in its code, because it just passes the request and response through. The only thing to update is the Swagger description at `UserCaseloadsController.kt:91`, which repeats \"Cannot add an existing caseload\". I did not check whether the hmpps-manage-users UI relies on the 409.\n\n**Side effects the skip logic must respect** (`UserPersonDetail.kt:180-191`, `225-240`; `UserService.kt:515-531`):\n- Each add creates a `UserCaseload` with `startDate = now()` and an empty role list.\n- For GENERAL users and non-DPS caseloads (`isUserGroupCaseload`, `:221`), it adds or reactivates the user-group memberships linked to the caseload. Reactivation sets `active = true` and `expiryDate = null`.\n- Each add sends a `NURA-add-caseload` telemetry event.\n\nIf the skip happens before `addCaseload`, a skipped caseload will not get new start dates, will not have its group memberships reactivated, and will not send telemetry. Decide whether that is what you want. Also deduplicate IDs within the request: a list like `[\"LEI\",\"LEI\"]` currently gets a 409 on the second entry.\n\n**Checking beforehand.** A client can call `GET /users/{username}/caseloads` in nomis-user-roles-api (`UserCaseloadManagementResource.kt:35`) or `GET /prisonusers/{username}/caseloads` in manage-users-api (`UserCaseloadsController.kt:35`). However, `getCaseloads` uses `removeDpsCaseload = true` (`UserService.kt:548-549`), so the DPS caseload (NWEB) never appears in that list. Posting it can still return 409, and a check-then-post sequence can race with other changes.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPersonDetail.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/CaseloadsApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserCaseloadService.kt\"]}\n```"
+}

@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m35",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:21:01.928Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.12182970000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1566,
+      "output": 131,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022210000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3215,
+      "cacheRead": 61336,
+      "cacheWrite": 20825,
+      "costUsd": 0.12160760000000001
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 24632,
+  "durationMs": 24049,
+  "durationApiMs": 24743,
+  "numTurns": 10,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 5,
+    "Read": 3
+  },
+  "fetched": [
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "In `hmpps-external-users-api`, both operations are `/users/{userId}/groups/{group}` endpoints on `UserGroupController`. They delegate to `UserGroupService`.\n\n**Add: `PUT /users/{userId}/groups/{group}`, success 204**\n(`hmpps-external-users-api/.../resource/UserGroupController.kt:141-194`)\n\n1. `@PreAuthorize` requires `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER` (`UserGroupController.kt:143`). Failing this returns 403 from Spring Security. I did not trace that handler.\n2. `addGroupByUserId` (`service/UserGroupService.kt:82`) looks up the user by id. If the user is missing, the `?.let` has no else branch, so nothing happens and the call returns 204. The documented 404 is not produced here (`UserGroupService.kt:84`).\n3. The group code is trimmed and uppercased. An unknown group throws `UserGroupException(\"notfound\")`, which returns **400** (`UserGroupService.kt:88`; handler `config/HmppsExternalUsersApiExceptionHandler.kt:414-418`).\n4. If the user already has the group, it throws `UserGroupException(\"exists\")`, also **400**, not the 409 the OpenAPI annotation advertises (`UserGroupService.kt:91-93`).\n5. `checkGroupModifier` runs next (`UserGroupService.kt:95`, `:195-206`). A group manager can only use groups they belong to themselves. Otherwise it throws `UserGroupManagerException(\"managerNotMember\")`, which returns **400** (handler `:428-432`). The check compares the raw `groupCode`, not the formatted one.\n6. `maintainUserCheck.ensureUserLoggedInUserRelationship(user.name)` requires the manager and the target user to share at least one group. If not, it throws `UserGroupRelationshipException`, which returns **403** (`security/MaintainUserCheck.kt:40-49`; handler `:260-264`).\n\nAfter the checks, `userGroupRepository.insertUserGroup` writes the `user_group` row (`repository/UserGroupRepository.kt:44`). It also adds the group's automatic roles that the user doesn't already have, through `userRoleService.addRolesByUserId` (`UserGroupService.kt:112-119`). Finally it emits the `ExternalUserGroupAddSuccess` telemetry event.\n\n**Remove: `DELETE /users/{userId}/groups/{group}`, success 204**\n(`UserGroupController.kt:84-139`; same role gate)\n\n1. `removeGroupByUserId` (`UserGroupService.kt:131`) skips silently if the user is missing, as in the add path.\n2. If the user doesn't hold the group, it throws `UserGroupException(\"missing\")`, which returns **400** (`UserGroupService.kt:138-141`).\n3. `checkGroupModifier` fails with `UserGroupManagerException`, which returns **400** (`UserGroupService.kt:142-144`).\n4. If this is the user's only group and the caller lacks maintain rights, it throws `UserLastGroupException`, which returns **403** (`UserGroupService.kt:146-148`; handler `:302-306`).\n\nThe remove path does not call `ensureUserLoggedInUserRelationship`. The shared-group check applies only to add.\n\nOn success, `deleteUserGroup` removes the `user_group` row (`UserGroupRepository.kt:30`) and the service emits `UserGroupRemoveSuccess`. Roles that came from the group are not removed. I found no code in this path that does so.\n\n**Not established:** I did not trace the 403 from `@PreAuthorize` or the `canMaintainExternalUsers` authority definition.\n\n```json\n{\"repos\": [\"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/security/MaintainUserCheck.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserGroupRepository.kt\"]}\n```"
+}

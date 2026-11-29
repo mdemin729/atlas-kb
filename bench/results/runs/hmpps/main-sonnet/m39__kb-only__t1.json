@@ -1,0 +1,62 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m39",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:56:08.186Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.052419999999999994,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2002,
+      "cacheRead": 28310,
+      "cacheWrite": 7308,
+      "costUsd": 0.052103
+    },
+    "claude-haiku-5-5": {
+      "input": 1975,
+      "output": 239,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000317
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 14503,
+  "durationMs": 13831,
+  "durationApiMs": 15212,
+  "numTurns": 5,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 1,
+    "search": 1,
+    "mcp__atlas__search": 1,
+    "mcp__atlas__read_page": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A consolidation writes one Parquet file per audit type for one UTC day. I could not get line numbers, so the citations below are file-level only.\n\n**Start.** Nothing schedules it. The only trigger is `POST /internal/integration-test/{auditEventType}/consolidations?date=YYYY-MM-DD` in `AuditConsolidationController`. It needs `ROLE_AUDIT_INTEGRATION_TEST` and returns 202. I could not establish whether anything calls it in production.\n\n**Checks before it runs.** `AuditConsolidationService.startConsolidationJob(type, date)` calls `checkFeatureFlagEnabled` before submitting the task.\n- It returns 503 if `hmpps.audit.consolidation.enabled` (`AUDIT_CONSOLIDATION_ENABLED`) is false. The default is false, and only dev turns it on.\n- It returns 400 if the type is not in `hmpps.audit.consolidation.enabled-types`. The default is `STAFF`, and dev uses `STAFF,PRISONER`.\n- The same check runs again inside the task.\n- `AuditConsolidationConfig` fails at startup if an enabled type has a blank bucket. That means `PERSON_ON_PROBATION` cannot be enabled.\n\n**Execution.** The work is asynchronous on the `auditConsolidationExecutor` bean, a `ThreadPoolTaskExecutor` with core 1, max 1 and queue 1. `AuditConsolidationWriter.write(type, date, tempFile)` streams rows from Postgres and writes them to a local temp file with `AuditParquetWriter`, using the schema `audit_event.avsc`. The service then puts the file in S3 and deletes the temp file.\n\n**Which events.**\n- It takes events of the requested type whose `occurred` falls in the UTC day `[D, D+1)`.\n- They are ordered by `occurred`, then `id`, via `findAllByWhenGreaterThanEqualAndWhenLessThanOrderByWhenAscIdAsc`.\n- The query is a stream with fetch size 1000. It runs in a `REQUIRES_NEW`, read-only, `REPEATABLE_READ` transaction.\n- Migration `V1_7__add_audit_event_occurred_id_indexes.sql` adds the indexes it relies on.\n- It reads from Postgres, so it does not depend on `SAVE_TO_S3_BUCKET`.\n\n**Where.** The file goes to the type's configured audit S3 bucket at `<type lowercase>/year=Y/month=M/day=D/audit-events.parquet`, built by `generateFilename(type, date)`. Re-running a date overwrites the same key. I did not establish the bucket names.\n\n**Failure.**\n- A failure inside the task is only logged, with a \"resubmit to retry\" message. There is no automatic retry and the caller is never told. The dev harness polls S3 to find out.\n- A rejected submission returns 503.\n\n**Concurrent requests.** One job runs and one waits. A third request while both slots are taken is rejected with `TaskRejectedException`, which surfaces as 503.\n\n**Dev harness.** `DevTestingController` (`aws-testing` profile only) inserts test events and then asserts on the S3 file.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/DevTestingController.kt\", \"hmpps-audit-api/src/main/resources/db/audit_postgresql/V1_7__add_audit_event_occurred_id_indexes.sql\", \"hmpps-audit-api/src/main/resources/application-aws-testing.yaml\"]}\n```"
+}

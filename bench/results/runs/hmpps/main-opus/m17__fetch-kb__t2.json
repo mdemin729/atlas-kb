@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m17",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:53:39.184Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.468545,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2019,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002114
+    },
+    "claude-opus-5-5": {
+      "input": 18,
+      "output": 4745,
+      "cacheRead": 203128,
+      "cacheWrite": 41592,
+      "costUsd": 0.4683336
+    }
+  },
+  "firstCallCacheRead": 7014,
+  "wallMs": 49685,
+  "durationMs": 49047,
+  "durationApiMs": 48502,
+  "numTurns": 17,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 7,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Five `hmpps-manage-users-api` operations call `GET /validate/email-domain`, always with the end user's token. Today a disallowed domain comes back as a 400 or 409 validation error. If the new role check fails, all five would instead return 403, passing on the body from `hmpps-external-users-api`.\n\n**The call and the token**\n\n- The endpoint is `hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/ValidationController.kt:21-44`. It has no `@PreAuthorize` and returns a `Boolean`.\n- The only client is `VerifyEmailDomainApiService.validateEmailDomain` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt:8-9`). It uses `externalUsersUserWebClientUtils`.\n- That client is built by `getWebClientWithCurrentUserToken` (`hmpps-manage-users-api/.../config/ExternalUsersWebClientConfiguration.kt:26,35`), which adds `addAuthHeaderFilterFunction()` (`.../config/AbstractWebClientConfiguration.kt:132`). So the calling user's token is forwarded, not a client-credentials token. Whoever calls `hmpps-manage-users-api` therefore needs the new role in their own token.\n\n**Operations that make the call** (via `VerifyEmailDomainService.isValidEmailDomain`)\n\n1. `POST /prisonusers` (role `ROLE_CREATE_USER`, `.../resource/prison/UserController.kt:405`), through `service/prison/UserService.kt:80`.\n2. `POST /prisonusers/{username}/email` (roles `MAINTAIN_ACCESS_ROLES[_ADMIN]`, `.../resource/prison/UserController.kt:367`), through `changeEmail` → `VerifyEmailService.requestVerification` (`service/external/VerifyEmailService.kt:27,83`).\n3. `POST /externalusers/create` (roles `MAINTAIN_OAUTH_USERS` / `AUTH_GROUP_MANAGER`, `.../resource/external/UserController.kt:171`), through `service/external/UserService.kt:34`.\n4. `POST /externalusers/{userId}/email` (same roles, `.../resource/external/UserController.kt:132`), through `UserService.kt:80` (user has a password) or `UserService.kt:92` (no password).\n\n**Today, when a domain is not allowed** (the call returns `false`)\n\n| Operation | Exception | Response |\n|---|---|---|\n| Prison create | `HmppsValidationException(\"Email domain not valid\")` | 409 with `BASIC_VALIDATION_FAILURE` (`config/ManageUsersApiExceptionHandler.kt:202-215`) |\n| Prison email change, external email amend | `ValidEmailException(\"domain\")` | 400, \"Validation failure: …reason: domain\" (`:117-122`) |\n| External create | rethrown as `EmailException(\"email:Email address failed validation\")` | 400 (`:124-129`) |\n\n**If the role check fails**\n\n- `WebClientUtils.get` (`adapter/WebClientUtils.kt:36-41`) only retries on timeouts, so it throws a `WebClientResponseException` with status 403.\n- The `try` in external create (`UserService.kt:33-37`) only catches `ValidEmailException`, so the 403 gets past it.\n- All five then reach `handleWebClientResponseException` (`ManageUsersApiExceptionHandler.kt:65-76`). That returns 403 with the raw response body from `hmpps-external-users-api`, logged at info level only.\n- Callers can no longer tell \"bad domain\" from \"missing permission\", and there is no field-level email error. The prison create check runs first (`UserService.kt:80`), so nothing has been created when it fails.\n\n**Not established**\n\n- How the `hmpps-manage-users` front end handles a 403 on these calls. I didn't check that repository.\n- Which role is planned, and whether current admin tokens already hold it.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/ValidationController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ExternalUsersWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\"]}\n```"
+}

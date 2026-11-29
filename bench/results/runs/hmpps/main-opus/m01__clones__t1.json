@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m01",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:55:09.421Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3893844000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2011,
+      "output": 217,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00030960000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 18,
+      "output": 4792,
+      "cacheRead": 122294,
+      "cacheWrite": 33588,
+      "costUsd": 0.38907480000000005
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 52794,
+  "durationMs": 52202,
+  "durationApiMs": 53130,
+  "numTurns": 21,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 13
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "An administrator with `ROLE_MAINTAIN_EMAIL_DOMAINS` can add a domain. Field lengths are checked in all three services, but only hmpps-external-users-api decides whether the domain is accepted. Both `gmail.com` and a domain already on the list come back as a 409, which the UI shows as an error on the domain-name field.\n\n**Role.** The UI router checks `AuthRole.MAINTAIN_EMAIL_DOMAINS` (`'ROLE_MAINTAIN_EMAIL_DOMAINS'`, `hmpps-manage-users/server/interfaces/authRole.ts:9`) at `hmpps-manage-users/server/routes/emailDomains/createRouter.ts:31`. Both APIs check the same role with `@PreAuthorize(\"hasRole('ROLE_MAINTAIN_EMAIL_DOMAINS')\")`: `hmpps-manage-users-api/.../resource/external/EmailDomainController.kt:86` and `hmpps-external-users-api/.../resource/EmailDomainController.kt:37`. The user's token is passed along at each step (`asUser(token)`, `hmpps-manage-users/server/data/manageUsersApiClient.ts:104-105`).\n\n**Input validation.**\n- **UI**, `POST /create-email-domain`: `validateFormOrRedirect` runs `validateDomainName` and `validateDomainDescription` (`hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts:3-31`).\n  - Name is required and must be 6–100 characters.\n  - Description is required and must be 2–200 characters.\n- **Both APIs** (`CreateEmailDomainDto`, manage-users-api `EmailDomainController.kt:137-150`, external-users-api `EmailDomainController.kt:66-77`):\n  - Name: `@NotBlank` and `@Size(min=6,max=100)`.\n  - Description: optional, `@Size(max=200)`, no minimum.\n\n**Pass-through.** manage-users-api makes no decision. `EmailDomainService.addEmailDomain` calls `EmailDomainApiService.addEmailDomain`, which posts to external-users-api `/email-domains` (`adapter/external/EmailDomainApiService.kt:20`). If the downstream call fails, `handleWebClientResponseException` returns the same status and body unchanged (`config/ManageUsersApiExceptionHandler.kt:65-76`).\n\n**Decision.** `EmailDomainService.addDomain` in hmpps-external-users-api (`service/EmailDomainService.kt:41-53`):\n1. Adds a `%` prefix unless the name already starts with one, then calls `findByName`. If a row exists it throws `EmailDomainAdditionBarredException(name, \"already exists\")`.\n2. If `EmailDomainExclusions.contains(name)` matches, it throws the same exception with reason `\"is present in the excluded list\"`. This is an exact, case-sensitive `Set` lookup on the raw input (`config/EmailDomainExclusions.kt:10`). The list is `application.email.domain.exclude` (`src/main/resources/application.yml:82`), which includes `gmail.com`, `hotmail.com` and others.\n\nNeither check normalises case or whitespace, so on the code alone `Gmail.com` would get past the exclusion check. I have not established whether the database collation affects this.\n\n**Storage.** The row is saved as `name='%<domain>'` with its description in table `email_domain` (`name varchar(100) unique`, `description varchar(200)`, `db/migration/auth/V1_0__create_tables.sql:121-129`). Responses strip the `%` and `.` prefix again (`EmailDomainService.kt:70`).\n\n**What the administrator sees.** The exception is mapped to 409 with `userMessage = e.message` (`config/HmppsExternalUsersApiExceptionHandler.kt:190-202`). The UI handles the 409 at `createRouter.ts:59-62`: it puts the submitted values back into the form, flashes an error on `#name` using `userMessage` (falling back to \"This email domain already exists\"), and redirects to the create form. The message reads:\n- \"Unable to add email domain: Email domain gmail.com is present in the excluded list\"\n- \"Unable to add email domain: Email domain <name> already exists\"\n\nErrors from the UI's own validation show the messages from the validation file. Any other API error is rethrown to the generic error handler. When a domain is created, the UI logs a `CREATE_EMAIL_DOMAIN` audit event (`createRouter.ts:66-72`).\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\", \"hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/EmailDomainController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/EmailDomainService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/EmailDomainExclusions.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/resources/application.yml\"]}\n```"
+}

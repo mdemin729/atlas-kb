@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m22",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:10:58.610Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1408471,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2061,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022009999999999998
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4893,
+      "cacheRead": 61730,
+      "cacheWrite": 21375,
+      "costUsd": 0.140627
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 30799,
+  "durationMs": 30181,
+  "durationApiMs": 29941,
+  "numTurns": 19,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 4,
+    "Grep": 9,
+    "Read": 5
+  },
+  "fetched": [
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read the starter's audit service, both calling services and the audit-api listener, and I'm writing up the answer now.\n\n**Flow:** Each service calls `HmppsAuditService.publishEvent`. That sends one SQS message to the queue whose id is `audit`. hmpps-audit-api consumes it with an `@SqsListener`.\n\n**Starter configuration** (hmpps-spring-boot-sqs)\n- The `HmppsAuditService` bean exists only if `hmpps.sqs.queues` contains a key named exactly `audit` (`AUDIT_ID`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:117-122,140-147`; `HmppsQueueService.kt:36`).\n- The bean is also `@ConditionalOnMissingBean`.\n- It takes `spring.application.name` as the default service name.\n- The queue is looked up lazily with `findByQueueId(\"audit\")` (`.../audit/HmppsAuditService.kt:27-29`).\n- If any other queues are defined, the standard queue REST resources are still registered. When `audit` is the only queue, they are not (`HmppsSqsConfiguration.kt:98,104`).\n\n**What goes on the queue** (`HmppsAuditService.kt:34-42,78-87`)\n- **Body:** the JSON of `HmppsAuditEvent`, with these fields:\n  - `what` (required)\n  - `subjectId` (default null)\n  - `subjectType` (default null)\n  - `correlationId` (default null)\n  - `when` (default `Instant.now()`)\n  - `who` (required)\n  - `service` (required in the event; the convenience overload defaults it to the application name and uses `service!!`, so it fails if both are empty)\n  - `details` (default null)\n- **Message attribute:** `eventType` = `\"hmpps-audit-event\"`, as a String. `noTracing` is not set, because the default is false (`HmppsQueueService.kt:370-373`).\n- **Retries:** `publishEvent` has no retry logic of its own. It sends once and returns the `SendMessageResponse`. Any failure is thrown to the caller, apart from whatever retries the AWS SDK client applies by default. I did not check the client configuration.\n\n**Values each service sets**\n- **hmpps-manage-users-api** (`BulkUserJobItemRoleAssignmentService.kt:91-115`):\n  - `what` is one of `ASSIGN_ROLE_ATTEMPT`, `ASSIGN_ROLE_SUCCESS`, `ASSIGN_ROLE_FAILURE` or `ASSIGN_ROLE_REDUNDANT`.\n  - `who` is `message.requestedBy`.\n  - `subjectId` is the username, and `subjectType` is `USERNAME`.\n  - `correlationId` is null, and `service` is `hmpps-manage-users-api`.\n  - `details` is JSON with `role`, `bulkUserJobId`, `jiraReference` and `error`.\n  - The call is wrapped in `runBlocking`.\n  - The success event is published before the item is marked SUCCESS (line 68).\n  - Its `application.yml:190` defines `audit` with `asyncQueueClient: true`. The queue name appears only in `application-dev.yml:86-89`.\n- **hmpps-external-users-api** (`UserRoleService.kt:201-210`):\n  - `what` is `ADD_ROLE`, `who` is the maintainer name, `subjectId` is the user's UUID, and `subjectType` is `USER_ID`.\n  - `correlationId` is null, and `service` is `hmpps-external-users-api`.\n  - `details` is `{\"addedRoles\":[...]}`.\n  - It defines `audit` in `application-dev.yml:23` and `application-localstack.yml:4`.\n\n**Consumer** (hmpps-audit-api, `listeners/HMPPSAuditListener.kt:21-30,56-72`)\n- `onAuditEvent` listens on `auditqueue` and receives the body as a `String`. The `eventType` attribute is not read.\n- If `subjectType` is missing or null, it sets it to `NOT_APPLICABLE`.\n- It maps the result to `AuditEvent` (`listeners/model/AuditEvent.kt:18`).\n- If `details` is not valid JSON, it wraps it as `{\"details\":\"…\"}`.\n- It then saves through the STAFF audit service.\n\n**Not established:**\n- Which audit-api queue configuration maps `auditqueue` to the queue these services publish to. I did not read the audit-api queue configuration or the infrastructure.\n- The SDK-level retry behaviour.\n\n```json\n{\"repos\":[\"hmpps-spring-boot-sqs\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\",\"hmpps-audit-api\"],\"files\":[\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\",\"hmpps-manage-users-api/src/main/resources/application.yml\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\",\"hmpps-external-users-api/src/main/resources/application-dev.yml\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\"]}\n```"
+}

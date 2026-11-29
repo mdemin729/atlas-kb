@@ -1,0 +1,68 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m17",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:23:11.231Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.22356720000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1635,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017500000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5762,
+      "cacheRead": 199602,
+      "cacheWrite": 36444,
+      "costUsd": 0.22339220000000004
+    }
+  },
+  "firstCallCacheRead": 5784,
+  "wallMs": 38454,
+  "durationMs": 37874,
+  "durationApiMs": 37723,
+  "numTurns": 21,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 11,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "With a role check on `GET /validate/email-domain`, five operations of the Manage Users backend (`hmpps-manage-users-api`) would start returning a 403 that looks like a permissions failure, not a \"domain not allowed\" message.\n\n**Endpoint today.** `ValidationController.isValidEmailDomain` has no `@PreAuthorize` (`hmpps-external-users-api/.../resource/ValidationController.kt:21-44`). It returns a plain `Boolean`, and the only documented error is 401.\n\n**Callers.** `hmpps-manage-users-api` calls it through `VerifyEmailDomainApiService.validateEmailDomain` (`.../adapter/external/VerifyEmailDomainApiService.kt:9`). That service uses the `externalUsersUserWebClientUtils` client. Its filter copies the incoming request's token (`UserContext.getAuthToken()`) into the outgoing call (`.../config/AbstractWebClientConfiguration.kt:186-189`). So the token is the logged-in admin's, not a client-credentials token. The required role would therefore have to be held by the admin user (or whatever token the UI forwards). I did not check how `hmpps-manage-users` obtains that token, so I can't say which roles it carries.\n\nThe call is made from two places:\n- `VerifyEmailService.validateEmailAddressExcludingGsi` (`.../service/external/VerifyEmailService.kt:83`). It is reached through `validateEmailAddress`, which `requestVerification` also calls.\n- Prison `UserService.createUser` (`.../service/prison/UserService.kt:80`).\n\nThat gives five operations:\n- `POST /externalusers/create` (`resource/external/UserController.kt:171-196`) via `UserService.createUser`, which calls `validateEmailAddress`.\n- `POST /externalusers/{userId}/email` (`UserController.kt:132-164`) via `amendUserEmailByUserId`, which calls `requestVerification` or `validateEmailAddress`.\n- `POST /prisonusers/{username}/email` (`resource/prison/UserController.kt:367-394`) via `changeEmail` and `requestVerification`.\n- `POST /prisonusers` (`resource/prison/UserController.kt:405-432`) via prison `createUser`.\n- `POST /prisonusers/{username}/email/sync` (`SyncController.kt:24`) — I did not confirm that it reaches this check.\n\nThe linked-prison-user endpoints call different service methods. I did not check whether those validate the domain.\n\n**Today, domain not allowed.** The endpoint returns 200 with `false`, and the callers raise their own exceptions:\n- Prison create throws `HmppsValidationException`, which is returned as 409 with `BASIC_VALIDATION_FAILURE` and \"Email domain not valid\" (`ManageUsersApiExceptionHandler.kt:202-212`).\n- Email changes throw `ValidEmailException(\"domain\")`, which is returned as 400 \"Validation failure: …\" (`ManageUsersApiExceptionHandler.kt:117-122`).\n- External create catches that `ValidEmailException` and rethrows `EmailException(\"email:Email address failed validation\")`, which is also a 400 (`service/external/UserService.kt:33-37`).\n\n**With the role check failing.** `external-users-api` would return 403. `WebClientUtils.get` uses `retrieve()`, so this surfaces as `WebClientResponseException.Forbidden`. The generic handler re-emits that status and body unchanged (`ManageUsersApiExceptionHandler.kt:65-76`). All five operations would then return the external-users 403 body, not the 400 or 409 above.\n\nSo callers could no longer tell \"domain rejected\" from \"backend lacks permission\". That 403 could also be mistaken for the caller's own permission failure, since those same operations already return 403 for their own `@PreAuthorize` checks. Whether `withRetryPolicy` retries a 403 first, and how the `hmpps-manage-users` UI displays it, I did not establish.\n\n```json\n{\"repos\":[\"hmpps-external-users-api\",\"hmpps-manage-users-api\",\"hmpps-manage-users\"],\"files\":[\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/ValidationController.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt\"]}\n```"
+}

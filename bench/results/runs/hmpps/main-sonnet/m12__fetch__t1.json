@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m12",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:40:42.465Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1368235,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4422,
+      "cacheRead": 57994,
+      "cacheWrite": 21597,
+      "costUsd": 0.1364314
+    },
+    "claude-haiku-5-5": {
+      "input": 2051,
+      "output": 374,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003921
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 28718,
+  "durationMs": 28175,
+  "durationApiMs": 29768,
+  "numTurns": 14,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 3,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've traced both services and have enough to answer. I haven't read the fallback after `UserService.kt:123` or the `NewUser` annotations in manage-users-api.\n\n**hmpps-manage-users-api (aggregator)**\n- `POST /externalusers/create` is `UserController.createUserByEmail` (`hmpps-manage-users-api/src/main/kotlin/.../resource/external/UserController.kt:171-196`). It calls `UserService.createUser` (`.../service/external/UserService.kt:31`).\n- **Email check, first pass:** `EmailHelper.format` runs, then `VerifyEmailService.validateEmailAddress` (`.../service/external/VerifyEmailService.kt:51-57`). It rejects a blank email, one over the maximum length, and `*.gsi.gov.uk` addresses. The format-level checks (`validateEmailAddressExcludingGsi`, lines 61-84) are a separate method. I did not confirm that `validateEmailAddress` calls it.\n- **Bad email response:** `UserService.kt:35-37` catches `ValidEmailException` and rethrows `EmailException(\"email:Email address failed validation\")`. `ManageUsersApiExceptionHandler.kt:124-129` returns that as HTTP 400 with `userMessage` \"Validation failure: …\".\n- **Groups and roles:** this service decides neither. It forwards `groupCodes` unchanged.\n- **Downstream calls, in order:**\n  1. `UserApiService.createUser` POSTs `/users/user/create` to external-users-api (`.../adapter/external/UserApiService.kt:19-28`) and gets the new user's UUID back.\n  2. If `hmpps-auth.sync-user` is true, `AuthApiService.syncExternalUserCreate` POSTs `/api/externaluser/sync/create` to the auth service (`.../adapter/auth/AuthApiService.kt:87`).\n  3. `initialNotificationSupportLink` (`UserService.kt:118-123`) calls `userGroupApiService.getUserGroups(userId, false)`. It picks `book-a-secure-move-ui` if any group code starts with `PECS`, otherwise `prison-staff-hub`. It then calls `authApiService.findServiceByServiceCode` for that service's contact.\n  4. `NotificationService.externalUserInitialNotification` sends the initial email, with event name \"ExternalUserCreate\" (`UserService.kt:44`).\n- **Failure ordering:** the external-users-api user already exists if the sync, link lookup or notification fails. I saw no compensation code.\n\n**hmpps-external-users-api (decides groups and roles)**\n- `UserController.createUserByEmail` (`hmpps-external-users-api/src/main/kotlin/.../resource/UserController.kt:535-576`) requires `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER`.\n- **Email check, second pass:** the `CreateUser` DTO (`UserController.kt:640-662`) has `@Email` and `@NotBlank`. A duplicate username or email throws `UserExistsException`, which becomes 409 (`CreateUserService.kt:38-45`, `HmppsExternalUsersApiExceptionHandler.kt:176`). Manage-users-api maps that 409 to its own `USER_EXISTS` conflict (`ManageUsersApiExceptionHandler.kt:78`), but I didn't trace how the upstream 409 reaches that handler.\n- **Group selection:** `getInitialGroups` (`CreateUserService.kt:107-123`) works as follows:\n  - **No or empty `groupCodes`:** an administrator with `ROLE_MAINTAIN_OAUTH_USERS` gets an empty set, so the user has no groups and no roles. Anyone else gets `CreateUserException(\"groupCode\",\"missing\")`, which is HTTP 400.\n  - **Codes given:** they are intersected with `UserGroupService.getAssignableGroups` (`UserGroupService.kt:218-222`). Users who can maintain external users get all groups. Everyone else gets only their own groups.\n  - **Nothing left after the intersection:** `CreateUserException(\"groupCode\",\"notfound\")`, HTTP 400.\n  - **Some codes not assignable:** those codes are dropped silently and the rest are applied.\n- **Roles:** `saveUserRoles` (`CreateUserService.kt:91-106`) gives the user every role mapped to each chosen group (`roleRepository.findRolesByGroupCode`). The user is saved enabled with the upper-cased email as username.\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/auth/AuthApiService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/CreateUserService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\"]}\n```"
+}

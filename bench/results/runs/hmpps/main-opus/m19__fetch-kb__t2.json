@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m19",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:48:45.116Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2831212,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2022,
+      "output": 18,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002112
+    },
+    "claude-opus-5-5": {
+      "input": 16,
+      "output": 4062,
+      "cacheRead": 119750,
+      "cacheWrite": 22207,
+      "costUsd": 0.28291
+    }
+  },
+  "firstCallCacheRead": 7017,
+  "wallMs": 43949,
+  "durationMs": 43344,
+  "durationApiMs": 43178,
+  "numTurns": 15,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 7,
+    "Read": 5
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What the aggregator sends today**\n\n`GET /externalusers/search` in hmpps-manage-users-api (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt:91-118`) accepts `name`, `roles`, `groups`, `status` (default `ALL`), `page` (default `0`) and `size` (default `10`, line 111). It builds `PageRequest.of(page, size)` and passes it through `UserSearchService.findUsers` (`.../service/external/UserSearchService.kt:22-28`) to `UserSearchApiService.findUsers` (`.../adapter/external/UserSearchApiService.kt:31-48`). That method calls `GET /users/search` on hmpps-external-users-api using the `externalUsersUserWebClientUtils` client. Going by its name, this client forwards the caller's token, but I didn't check its configuration. The query parameters are `name`, `roles` and `groups` (both comma-joined), `status`, `page` and `size`. **No sort is sent.**\n\n**Page size 20: aggregator only**\n\nChange `defaultValue = \"10\"` to `\"20\"` at `UserSearchController.kt:111`. The aggregator always sends `size` explicitly (`UserSearchApiService.kt:46`), so the downstream default of 10 (`hmpps-external-users-api/.../resource/UserController.kt:310`) never applies. You may still want to change that default too, for consistency.\n\n**Sort order: needs work in hmpps-external-users-api**\n\n- The downstream endpoint (`hmpps-external-users-api/.../resource/UserController.kt:290-317`) has no sort parameter and builds `PageRequest.of(page, size)` with no sort.\n- `UserFilter` (`.../repository/UserFilter.kt:81-86`, applied at line 138) hard-codes `ORDER BY u.last_name ASC, u.first_name ASC`.\n- `UserSearchService.findUsers` labels every response with a fixed `defaultSortOrder()` (`.../service/UserSearchService.kt:70-76, 97-102`).\n\nSo you would need to:\n\n1. Add a sort parameter to the downstream endpoint.\n2. Make `UserFilter` build its ORDER BY from the `Pageable`'s sort. Use a whitelist of allowed columns, because the SQL is put together with `String.format`. `RoleFilter.kt:77-139` already does this and is a pattern to copy.\n3. Return the actual sort in the `PageImpl`.\n\nThe aggregator then needs a sort parameter on its controller, and `UserSearchApiService` must add it to the parameter map. Choosing parameter names and allowed columns is still open.\n\n**Group-manager restriction**\n\nThis happens only in hmpps-external-users-api, in `UserSearchService.limitGroupSearchCodesByUserAuthority` (`.../service/UserSearchService.kt:107-118`), which is called at line 62:\n\n- Callers with `ROLE_MAINTAIN_OAUTH_USERS` get the requested groups unchanged.\n- Callers with `ROLE_AUTH_GROUP_MANAGER` are limited to their own groups, from `UserGroupService.getAssignableGroups` (`.../service/UserGroupService.kt:218-222`). With no groups requested, all of their own groups are used. Otherwise, requested groups outside their own are filtered out.\n- Anyone else gets an empty list.\n\n`UserFilter` (lines 113-125) turns that list into a `GROUPS_JOIN` plus `g.group_code in (...)`. The aggregator has no restriction of its own; its `@PreAuthorize` only checks the role. Because the downstream service finds the user's groups from the authenticated username, the aggregator must keep forwarding the user's token.\n\nOne edge case I didn't check: if a group manager asks only for groups that aren't theirs, the filter returns an empty list. `UserFilter` then adds no group clause at all, and the search may not be restricted to any groups. Check this before relying on the restriction.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserSearchService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserSearchApiService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserSearchService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserFilter.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/RoleFilter.kt\"]}\n```"
+}

@@ -1,0 +1,63 @@
+{
+  "suite": "pilot",
+  "run": "pilot1",
+  "task": "p04",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-fable-5-2",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T18:25:36.177Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-fable-5-2",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.5286083,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1741,
+      "output": 234,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002911
+    },
+    "claude-fable-5-2": {
+      "input": 12,
+      "output": 3820,
+      "cacheRead": 102306,
+      "cacheWrite": 22185,
+      "costUsd": 0.5283171999999999
+    }
+  },
+  "firstCallCacheRead": 7120,
+  "wallMs": 34071,
+  "durationMs": 33475,
+  "durationApiMs": 34540,
+  "numTurns": 18,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Read": 11,
+    "Grep": 5,
+    "Glob": 1
+  },
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Why the hook reaches routes outside the plugin**\n\n- `fastify-cors/index.js:311` wraps `fastifyCors` with `fastify-plugin`, which sets `fn[Symbol.for('skip-override')] = true` unless `encapsulate: true` is passed (`fastify-plugin/index.js:53`).\n- Fastify's `override` then returns the parent instance instead of creating a child via `Object.create(old)` (`fastify/lib/plugin-override.js:29-36`, `fastify/lib/plugin-utils.js:61-63`).\n- So `fastify.addHook('onRequest', handleCors)` (`fastify-cors/index.js:63`) and `fastify.options('*', …)` (`fastify-cors/index.js:78`) land on the root instance.\n- `_addHook` also pushes the hook into existing children (`fastify/fastify.js:651-654`).\n- Each route copies `this[kHooks][hook]` into its context at `preReady` (`fastify/lib/route.js:394-400`), so registration order relative to the routes doesn't matter.\n\n**Which route matches**\n\nWith only GET and POST defined, nothing matches OPTIONS for that URL except the plugin's wildcard `OPTIONS *` route. `routeHandler` runs that route's `context.onRequest` hooks (`fastify/lib/route.js:595-601`). I did not trace the wildcard fallback inside find-my-way itself, which is a dependency outside these repositories.\n\n**Who sends the response (defaults)**\n\n`addCorsHeadersHandler`, running inside the `onRequest` hook, sends it — not the route handler:\n\n1. `origin: '*'` resolves and `addCorsHeaders` sets `Access-Control-Allow-Origin` (`fastify-cors/index.js:190`).\n2. Under `strictPreflight`, a missing `Origin` or `Access-Control-Request-Method` header gets `400 Invalid Preflight Request` (`fastify-cors/index.js:194-196`).\n3. Otherwise it sets `req.corsPreflightEnabled = true`, calls `addPreflightHeaders`, and sends `204` with `Content-Length: 0` without calling `next` (`fastify-cors/index.js:199-211`).\n\nBecause `next` is never called, the lifecycle stops there (`fastify/lib/hooks.js:234-242`). Later `onRequest` hooks (e.g. auth), parsing, and the `OPTIONS *` handler never run; the comment at `fastify-cors/index.js:71-76` states this intent. The handler's `reply.send()` (`fastify-cors/index.js:85`) only runs when `preflightContinue: true`.\n\n**When `origin` resolves to `false`**\n\n- The hook calls `next()` immediately: no CORS headers, and `corsPreflightEnabled` keeps its decorated default `false` (`fastify-cors/index.js:181-183`, `:45`).\n- The lifecycle continues through `runPreParsing` (`fastify/lib/route.js:679-693`) into the wildcard handler, which calls `reply.callNotFound()` (`fastify-cors/index.js:79-83`).\n- `notFound` swaps in the route's 404 context and runs its `preHandler` hooks, then the not-found handler (`fastify/lib/reply.js:1053-1072`).\n- By default that is `basic404`, returning 404 `Route OPTIONS:<url> not found` (`fastify/lib/four-oh-four.js:52-59`). The browser's preflight fails.\n\n```json\n{\"repos\": [\"fastify-cors\", \"fastify-plugin\", \"fastify\"], \"files\": [\"fastify-cors/index.js\", \"fastify-plugin/index.js\", \"fastify/lib/plugin-override.js\", \"fastify/lib/plugin-utils.js\", \"fastify/fastify.js\", \"fastify/lib/route.js\", \"fastify/lib/reply.js\", \"fastify/lib/four-oh-four.js\"]}\n```"
+}

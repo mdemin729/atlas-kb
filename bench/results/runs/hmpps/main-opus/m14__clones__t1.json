@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m14",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:12:10.716Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.6631320999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2009,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002139
+    },
+    "claude-opus-5-5": {
+      "input": 30,
+      "output": 6617,
+      "cacheRead": 468771,
+      "cacheWrite": 54588,
+      "costUsd": 0.6629181999999999
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 74556,
+  "durationMs": 73978,
+  "durationApiMs": 73745,
+  "numTurns": 25,
+  "modelCalls": 15,
+  "toolCalls": {
+    "Grep": 15,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Each item becomes one rate-limited `POST /users/{USERNAME}/roles?caseloadId=NWEB`, sent with the API's own client-credentials token. The CSV only ever shows `SUCCESS` with no reason, `ERROR,User not found` or `ERROR,System issue`.\n\n**The call.** `BulkUserJobItemListener` reads from `bulkuserjobitemqueue` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt:11-18`). `processRoleAssignmentMessage` sets the item to `STARTED` and uppercases the username and role. It then calls `addRolesToUserAsSystem(username, listOf(roleCode), DPS_CASELOAD)` (`.../service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:59-67`). That sends the POST above with body `[ROLE]` (`.../adapter/nomis/RolesApiService.kt:74-80`). The endpoint is at `nomis-user-roles-api/.../resource/UserRoleManagementResource.kt:169-170`.\n\n**Token.** The call uses `nomisSystemWebClientUtils`, which is built by `getSystemTokenWebClient` → hmpps-kotlin-lib `authorisedWebClient` (`.../config/AbstractWebClientConfiguration.kt:73-86`). So the token is the `nomis` client-credentials token, not the token of the person who uploaded the file. NOMIS requires `ROLE_MAINTAIN_ACCESS_ROLES(_ADMIN)`. I could not confirm that this client has it, because that is set up outside these repos.\n\n**Rate.** Before each call the code takes a permit from a Guava `RateLimiter`. It is set to 5 permits/s, with at most 3 messages in flight and 3 per poll (`.../config/BulkJobThrottlingConfiguration.kt:15-18`, `application.yml:118-124`). This limit applies per instance. I could not find the replica count.\n\n**How each NOMIS answer maps to the CSV.** The CSV row is `username,rolename,status,result` (`.../service/bulkjob/BulkUserJobService.kt:101,113`). The catch blocks are at `BulkUserJobItemRoleAssignmentService.kt:66-88`.\n\n| Case | NOMIS answer | CSV row |\n|---|---|---|\n| Username doesn't exist | `UserNotFoundException` → 404 (`UserService.kt:634`, `NomisUserRolesApiExceptionHandler.kt:107`) | `ERROR,User not found` |\n| Role code doesn't exist | `UserRoleNotFoundException` → **also 404** (`UserService.kt:658`, handler `:149`) | **`ERROR,User not found`**, which is misleading. A missing NWEB caseload (also 404) shows the same thing. |\n| User already has the role | `UserRoleAlreadyExistsException` → 409 (`UserCaseload.kt:66-69`, handler `:191`) | `SUCCESS` with an empty reason. The audit event is `..._REDUNDANT`. |\n| Role type doesn't fit the caseload (400), or OAUTH_ADMIN is refused (403) | 400 / 403 | `ERROR,System issue` |\n| Slow NOMIS | No response within the 5s `nomis.endpoint.timeout` (`application.yml:157-158`). `postWithResponse` has no retry policy (`.../adapter/WebClientUtils.kt:131-135`), so the timeout surfaces as an exception. | `ERROR,System issue` |\n\nTwo consequences of the slow-NOMIS case:\n- NOMIS may still have committed the role after the client gave up, so an item marked `ERROR` can actually have succeeded.\n- Re-running the same user and role would then get a 409 and be reported as `SUCCESS`.\n\nThe `ERROR` path does not rethrow, so SQS does not redeliver the message. I could not establish what happens when an audit publish or `markSuccess`/`markError` fails: the exception escapes the listener, and the stuck item is left to the reconciler. I did not trace that.\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-kotlin-lib\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/BulkJobThrottlingConfiguration.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\"]}\n```"
+}

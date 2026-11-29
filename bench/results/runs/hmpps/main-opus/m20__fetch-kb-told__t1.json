@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m20",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:56:21.824Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.49574090000000004,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2081,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002211
+    },
+    "claude-opus-5-5": {
+      "input": 20,
+      "output": 5947,
+      "cacheRead": 245779,
+      "cacheWrite": 40918,
+      "costUsd": 0.49551980000000007
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 60485,
+  "durationMs": 59870,
+  "durationApiMs": 59519,
+  "numTurns": 20,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 10,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Every hmpps-manage-users-api call to NOMIS `GET /users/{username}` goes out with the service's own client-credentials token, not the end user's token. So the new role must be granted to manage-users-api's own client, or all of the operations below change behaviour, in three different ways.\n\n**Token.** All four NOMIS lookups use `serviceWebClientUtils`, which is the `nomisWebClientUtils` bean (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:34`). That bean is built at `config/NomisWebClientConfiguration.kt:25,40` through `getWebClient`, which uses the `CLIENT_CREDENTIALS` grant (`config/AbstractWebClientConfiguration.kt:42-58`). Tokens are cached under one fixed principal (`config/ClientCachingOAuth2AuthorizedClientService.kt:22`), so they are not per user. I did not check whether a username is added to the token request. Today NOMIS allows `MAINTAIN_ACCESS_ROLES_ADMIN`, `MAINTAIN_ACCESS_ROLES`, `MANAGE_NOMIS_USER_ACCOUNT` or `VIEW_NOMIS_STAFF_DETAILS` (`nomis-user-roles-api/.../resource/UserResource.kt:81-82`).\n\n**Effect of a 403, by operation:**\n\n| Operation (manage-users-api) | NOMIS adapter call (`adapter/nomis/UserApiService.kt`) | What the caller sees after a NOMIS 403 |\n|---|---|---|\n| `PUT /prisonusers/{username}/enable-user` and `/disable-user` (`resource/prison/UserController.kt:674,713`) | `findUserByUsername` → `getIgnoreError` (:97) | `getIgnoreError` swallows every error and returns null (`adapter/WebClientUtils.kt:48-51`). `enableUser`/`disableUser` then throw `EntityNotFoundException` (`service/prison/UserService.kt:64-76`). The caller gets a misleading **404 \"Prison username … not found\"**, and the user is not enabled or disabled. The only trace is a WARN log line. |\n| `GET /prisonusers/{username}` (:434) via `findUserByUsernameWithError` (:156) | plain `get` | The `WebClientResponseException` reaches `handleWebClientResponseException` (`config/ManageUsersApiExceptionHandler.kt:65-75`), which passes the status and body through. The caller gets **403** with NOMIS's error body. |\n| `GET /prisonusers/{username}/details` (:474) via `findUserDetailsByUsername` (:164) | plain `get` | Same: **403** passed through. |\n| `GET /users/{username}/roles` → `findRolesByUsername` (`service/UserService.kt:110-115`) | `findUserByUsername` (:97, ignores errors) | The NOMIS lookup returns null, so the chain moves on to Azure and then Delius. A NOMIS user most likely ends up with null roles or an empty list, not an error. I did not trace exactly what the controller returns for null. |\n| `POST /users/has-role` → `findRolesByUsernameIfPresent` (`service/UserService.kt:117-120`) | `findUserByUsernameIfPresent` → `getIfPresent` (:105) | `getIfPresent` only treats 404 as empty (`WebClientUtils.kt:59`), so the 403 propagates and the whole request fails with **403**. This is deliberate: the code is written so a user is never wrongly reported as lacking the role. |\n\nThe retry policy only retries timeouts (`WebClientUtils.kt:159-166`), so a 403 is never retried.\n\n**Other callers of the error-swallowing `findUserByUsername` (:97)** would also quietly report \"not found\":\n- `changeEmail` (`service/prison/UserService.kt:42`)\n- `SyncService.syncEmailWithNomis` (`service/prison/SyncService.kt:13`)\n- the NOMIS step of `findUserEmail` (`service/UserService.kt:70`)\n\n`GET /users/{username}` on manage-users-api itself is not affected: it uses NOMIS `/users/basic/{username}` (`service/UserService.kt:37,59`).\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\"]}\n```"
+}

@@ -1,0 +1,59 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m17",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:24:34.783Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2562153,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1580,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00016950000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 24,
+      "output": 6053,
+      "cacheRead": 285038,
+      "cacheWrite": 41741,
+      "costUsd": 0.2560458
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 45321,
+  "durationMs": 44723,
+  "durationApiMs": 44347,
+  "numTurns": 24,
+  "modelCalls": 12,
+  "toolCalls": {
+    "Grep": 13,
+    "Read": 10
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The manage-users-api (`hmpps-manage-users-api`) reaches `GET /validate/email-domain` through five operations. Each one forwards the logged-in admin's own token. A new role check would show up to their callers as a raw 403, not as the \"domain not allowed\" errors they get today.\n\n**How the call is made**\n- `VerifyEmailDomainApiService.validateEmailDomain` uses `externalUsersUserWebClientUtils` (`hmpps-manage-users-api/.../adapter/external/VerifyEmailDomainApiService.kt:8-9`). That bean is built by `getWebClientWithCurrentUserToken` (`config/ExternalUsersWebClientConfiguration.kt:26`).\n- The filter sets `Authorization` from `UserContext.getAuthToken()` (`config/AbstractWebClientConfiguration.kt:186-188`). This is the incoming admin user's token, not a client-credentials token.\n- Today the endpoint only needs authentication (`hmpps-external-users-api/.../resource/ValidationController.kt:21-44`, no `@PreAuthorize`).\n- It returns `true` or `false` (`service/VerifyEmailDomainService.kt:12`).\n\n**Operations that call it**\nAll go through `VerifyEmailService.validateEmailAddressExcludingGsi` (`.../service/external/VerifyEmailService.kt:83`), except prison create, which calls the domain service directly.\n- `POST /externalusers/create` → `external/UserService.createUser` (`UserController.kt:171-196`). Roles required: `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER`.\n- `POST /externalusers/{userId}/email` → `amendUserEmailByUserId`. It validates either via `requestVerification` or `validateEmailAddress` (`service/external/UserService.kt:80,92`). Same roles.\n- `POST /prisonusers/{username}/email` → `prison/UserService.changeEmail` → `requestVerification` (`service/prison/UserService.kt:46`). Roles: `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN` or `ROLE_MAINTAIN_ACCESS_ROLES`.\n- `POST /prisonusers` → `prison/UserService.createUser` (`:80`). Role: `ROLE_CREATE_USER`.\n\nI found no other callers in the main code of that service. I did not check whether the `hmpps-manage-users` UI or other repos call the endpoint directly.\n\n**What callers see today when the domain is not allowed**\n- `POST /externalusers/create`: `external/UserService.kt:35-36` catches `ValidEmailException` and throws `EmailException(\"email:Email address failed validation\")`. The result is a 400 \"Validation failure: …\" (`ManageUsersApiExceptionHandler.kt:124-129`).\n- `POST /externalusers/{userId}/email`: no catch, so a `ValidEmailException(\"domain\")` becomes a 400 \"Validation failure: Validate email failed with reason: domain\" (`:117-122`).\n- `POST /prisonusers/{username}/email`: same 400 as above.\n- `POST /prisonusers`: `HmppsValidationException` becomes a 409 with `BASIC_VALIDATION_FAILURE` (`:202-215`).\n\n**What they would see if the new role check fails**\n- `WebClientUtils.get` (`adapter/WebClientUtils.kt:36-41`) does no error mapping. A 403 from external-users-api surfaces as `WebClientResponseException`.\n- `handleWebClientResponseException` (`ManageUsersApiExceptionHandler.kt:65-76`) passes the downstream status and body straight back. All four operations would return a 403 carrying external-users-api's error body.\n- No `ValidEmailException` or `HmppsValidationException` is raised. The admin gets a \"forbidden\" response, not a \"bad domain\" one.\n- The 403 is easy to misread, because these admins already passed the local `@PreAuthorize` roles listed above.\n- To keep the old behaviour, grant the new role to the same admin roles, or have the adapter use a service token.\n\n**Not established:** which role external-users-api would require, and whether the `hmpps-manage-users` UI maps a raw 403 to a sensible message.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/ValidationController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\"]}\n```"
+}

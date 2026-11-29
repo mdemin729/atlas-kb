@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m19",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:09:50.341Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.28064979999999995,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2022,
+      "output": 18,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002112
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 4265,
+      "cacheRead": 138933,
+      "cacheWrite": 20908,
+      "costUsd": 0.2804386
+    }
+  },
+  "firstCallCacheRead": 4431,
+  "wallMs": 49578,
+  "durationMs": 49050,
+  "durationApiMs": 48711,
+  "numTurns": 17,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 5,
+    "Read": 8,
+    "Glob": 1
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short version:** changing the default to 20 can be done in hmpps-manage-users-api alone. Sorting needs work in hmpps-external-users-api, because its SQL has a fixed `ORDER BY`. The group-manager restriction is applied in hmpps-external-users-api, not in the aggregator.\n\n**What the aggregator sends today**\n\n- `GET /externalusers/search` takes `name`, `roles`, `groups`, `status` (default `ALL`), `page` (default `0`) and `size` (default `10`). It builds `PageRequest.of(page, size)` with no sort (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt:91-118`).\n- `UserSearchService.findUsers` just passes these on (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserSearchService.kt:22-28`).\n- `UserSearchApiService.findUsers` then calls `GET /users/search` on hmpps-external-users-api with `name`, comma-joined `roles` and `groups`, `status`, `page` and `size`. It sends no sort parameter. The call goes through `externalUsersUserWebClientUtils`, which uses the caller's own token (`.../adapter/external/UserSearchApiService.kt:31-48`). The wiremock stubs match `...&status=ALL&page=0&size=10` (`src/test/.../wiremock/ExternalUsersApiMockServer.kt:1526`).\n\n**Default page size: aggregator only**\n\n- Change `defaultValue = \"10\"` to `\"20\"` at `UserSearchController.kt:111`. The aggregator always sends `size`, so hmpps-external-users-api's own default of 10 (`hmpps-external-users-api/.../resource/UserController.kt:310`) never comes into play.\n- Update the stubs and integration tests that expect `size=10`.\n\n**Sort order: needs hmpps-external-users-api**\n\n- The aggregator could accept a `sort` value and pass it on, but hmpps-external-users-api has nothing to receive it:\n  - `searchForUser` takes only explicit `page` and `size` parameters, not a `Pageable` (`UserController.kt:290-317`).\n  - `UserFilter` always appends the fixed `ORDER_BY` (`u.last_name ASC, u.first_name ASC`) before `LIMIT/OFFSET` (`hmpps-external-users-api/.../repository/UserFilter.kt:81-86,138-139`).\n  - `UserSearchService.findUsers` always labels the result with `defaultSortOrder()` (`.../service/UserSearchService.kt:70-78,97-102`).\n- So hmpps-external-users-api needs a sort parameter and a whitelisted mapping from sort fields to columns in `UserFilter`. `RoleFilter.resolveToSortColumn` in the same repo is an existing example (`.../repository/RoleFilter.kt:124,138`).\n- Then the aggregator adds `sort` to the map in `UserSearchApiService`.\n- I haven't decided which sort fields or format to support.\n\n**Group-manager restriction**\n\n- Both services' `@PreAuthorize` allow either `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER`, so the role check alone doesn't limit a group manager.\n- The limit is `limitGroupSearchCodesByUserAuthority` in hmpps-external-users-api (`.../service/UserSearchService.kt:107-118`), called at line 62:\n  - With `ROLE_MAINTAIN_OAUTH_USERS`, the requested groups are used unchanged.\n  - With only `ROLE_AUTH_GROUP_MANAGER`, the requested groups are cut down to the caller's assignable groups (from `userGroupService.getAssignableGroups`). If none were requested, all of the caller's assignable groups are used.\n- The resulting codes become `GROUPS_FILTER` in `UserFilter`.\n- This relies on the aggregator forwarding the caller's own token. I didn't check one edge case: a group manager whose filtered group list ends up empty. `UserFilter` skips the group filter when the list is empty, which might return users outside their groups.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserSearchService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserSearchApiService.kt\", \"hmpps-manage-users-api/src/test/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/integration/wiremock/ExternalUsersApiMockServer.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserSearchService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserFilter.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/RoleFilter.kt\"]}\n```"
+}

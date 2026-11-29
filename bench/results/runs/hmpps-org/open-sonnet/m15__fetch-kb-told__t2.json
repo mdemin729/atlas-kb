@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m15",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:48:56.409Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2435351,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1668,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001763
+    },
+    "claude-sonnet-5-5": {
+      "input": 24,
+      "output": 4804,
+      "cacheRead": 265148,
+      "cacheWrite": 42189,
+      "costUsd": 0.2433588
+    }
+  },
+  "firstCallCacheRead": 6683,
+  "wallMs": 36884,
+  "durationMs": 36200,
+  "durationApiMs": 35770,
+  "numTurns": 17,
+  "modelCalls": 12,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 10,
+    "Read": 3
+  },
+  "fetched": [
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both endpoints are in `hmpps-manage-users-api` and use the same four downstream lookups in the same order. They differ in how they treat downstream errors.\n\n**Order, tokens and stop condition**\n\nEach lookup is tried only if the previous one returned nothing. The first lookup that returns a user ends the chain. The chain is `UserService.findRolesByUsername` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:110-115`) for GET, and `findRolesByUsernameIfPresent` (`UserService.kt:117-120`) for POST.\n\n1. **External users API**, `GET /users/username/{userName}/roles` (`adapter/external/UserRolesApiService.kt:35,37`). It uses `externalUsersUserWebClientUtils`, which is built with `getWebClientWithCurrentUserToken` (`config/ExternalUsersWebClientConfiguration.kt:26`). I took that to mean the calling user's token is forwarded, but I did not read the filter that does it.\n2. **NOMIS user API**, `GET /users/{username}` (`adapter/nomis/UserApiService.kt:92-106`). It uses `serviceWebClientUtils`, the client-credentials (system) client, with the username upper-cased. It is skipped if the username contains `@`.\n3. **Auth Azure user**, `/api/azureuser/{username}` (`adapter/auth/AuthApiService.kt:63-77`). It uses the service client and is skipped unless the username is a UUID.\n4. **Delius**, `/user/{username}` (`adapter/delius/UserApiService.kt:23-39`). It uses the service client and is skipped if the username contains `@`. The leading `ROLE_` is stripped from each role.\n\n**Error handling**\n\nThe difference comes from `adapter/WebClientUtils.kt`:\n- `getIgnoreError` (line 43) swallows every error and treats it as \"not found\".\n- `getIfPresent` (line 54) swallows only 404.\n- Both retry timeouts up to `maxRetryAttempts` (lines 159-172).\n\n**GET `/users/{username}/roles`** (`resource/UserController.kt:178-207`) uses `getIgnoreError` at each step.\n- A 404, a 403 or a timeout (after retries) at one source just moves on to the next source.\n- If no source returns a user, the result is a 404 `NotFoundException`.\n- A downstream outage can therefore look like \"user not found\", or the user can be resolved from a later source.\n- Gap: the NOMIS-first-after-external ordering and token use are the same here, but I did not check whether the external-users step behaves differently for a 403 caused by the forwarded caller token. It is swallowed like any other error.\n\n**POST `/users/has-role`** (`UserController.kt:209-234`) requires `ROLE_INTEL_ADMIN`. It takes at most 50 usernames, de-duplicates them, and looks up only the requested page (`UserService.kt:98-108`).\n- Each user is looked up with `getIfPresent`.\n- A 404 at a source moves on to the next source. If every source returns 404, that user gets `hasRole=false`.\n- Any other `WebClientResponseException` (403, 5xx) or a timeout that outlasts the retries aborts the whole request. The `ManageUsersApiExceptionHandler` handlers cover this (`config/ManageUsersApiExceptionHandler.kt:65,93`). The `WebClientException` handler returns 500. I did not read the body of the `WebClientResponseException` handler (line 65 onward), so I did not confirm which status it returns for a 403.\n- Because of this, a user is never reported as lacking the role just because a lookup failed.\n\n**Not established:** the per-client timeout and retry values. They come from the `$clientId.endpoint.timeout` properties and `maxRetryAttempts`, and I did not read the configuration files.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/auth/AuthApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/delius/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

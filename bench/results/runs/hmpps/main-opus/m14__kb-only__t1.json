@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m14",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:17:28.612Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2715699,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2023,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002123
+    },
+    "claude-opus-5-5": {
+      "input": 16,
+      "output": 3563,
+      "cacheRead": 111968,
+      "cacheWrite": 22205,
+      "costUsd": 0.2713576
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 39825,
+  "durationMs": 39215,
+  "durationApiMs": 39552,
+  "numTurns": 12,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 5,
+    "mcp__atlas__read_page": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**The call.** `event/BulkUserJobItemListener.kt` reads `BulkUserJobItemMessage { jobId, jobItemId, username, rolename, jiraReference, requestedBy }` from `bulkuserjobitemqueue`. By default it handles up to 3 messages at once (`throttling.max-concurrent-messages`). It hands each message to `BulkUserJobItemRoleAssignmentService.processRoleAssignmentMessage`, which:\n\n1. moves the item `PUBLISHED → STARTED` with a compare-and-set, or carries on if the item is already `STARTED` (a redelivery);\n2. marks the item `ERROR` / \"System issue\" if the job id, username or role in the message does not match the saved row;\n3. calls `rolesApiRateLimiter.acquire()`, a Guava `RateLimiter` at `application.bulk-jobs.throttling.api-permits-per-second`. The default is 5 per pod; prod runs 2.5 × 4 replicas and dev 5 × 2, so about 10 per second in total (`helm_deploy/values-*.yaml`);\n4. sends audit event `BULK_USER_ROLES_ASSIGN_ROLE_ATTEMPT`, then calls `addRolesToUserAsSystem(USERNAME, [ROLECODE], \"NWEB\")` in `adapter/nomis/RolesApiService`.\n\nThat method calls nomis-user-roles-api `POST /users/{username}/roles?caseloadId=NWEB`, with the role codes as a list in the body (`nomis-user-roles-api/src/main/kotlin/.../resource/UserRoleManagementResource.kt:170`). It uses `nomisSystemWebClient`, which hmpps-kotlin-lib's `authorisedWebClient` builds. So the token is the service's own cached client-credentials token, not the requester's token. POSTs are never retried.\n\n**How each answer becomes the CSV status and reason.** The download (`userId,roleCode,status,reason`) shows what was written:\n\n| NOMIS answer | Audit | Status / reason |\n|---|---|---|\n| 201 | `_SUCCESS`, sent before the status update | `SUCCESS` |\n| 404 | `_FAILURE` | `ERROR` / \"User not found\" |\n| 409 | `_REDUNDANT` | `SUCCESS` |\n| anything else | `_FAILURE` | `ERROR` / \"System issue\" |\n\n- **Unknown username:** NOMIS throws `UserNotFoundException`, which becomes 404, so the row reads \"User not found\".\n- **Role the user already has:** `UserCaseload.addRole` throws `UserRoleAlreadyExistsException`, which becomes 409, so the row reads `SUCCESS`.\n- **Unknown role code:** I could not confirm what the list endpoint does. If it resolves the code the way the single-role flow does (`findByCode`) and throws `UserRoleNotFoundException`, the answer is 404 and the row is labelled \"User not found\", which would be misleading. If it skips unknown codes silently, the answer is 201 and the row reads `SUCCESS`. A non-`APP` role on `NWEB` gets 400 and the row reads \"System issue\".\n- **Slow NOMIS:** a timeout is not a 404 or 409, so the row reads `ERROR` / \"System issue\". I could not confirm which timeout applies. The NOMIS clients use 5s (`nomis.endpoint.timeout`), but `authorisedWebClient` defaults to 30s unless the service passes its own value.\n\nAfter each item, `reconcileBulkJob(jobId)` may mark the job `COMPLETE`. If the process crashes before the status is written, the item stays `STARTED`. The 5-minute reconciler republishes only `CLAIMED`, `PUBLISHED` and `CREATED` items, so only an SQS redelivery picks a `STARTED` item up again.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\", \"hmpps-kotlin-lib\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/BulkJobThrottlingConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserRoleManagementResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserCaseload.kt\"]}\n```"
+}

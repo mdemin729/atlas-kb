@@ -1,0 +1,78 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m31",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:25:54.209Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1846974,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1737,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001832
+    },
+    "claude-sonnet-5-5": {
+      "input": 24,
+      "output": 6511,
+      "cacheRead": 207602,
+      "cacheWrite": 24649,
+      "costUsd": 0.18451420000000002
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 46097,
+  "durationMs": 45496,
+  "durationApiMs": 45098,
+  "numTurns": 30,
+  "modelCalls": 12,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 5,
+    "Grep": 19,
+    "Read": 3,
+    "Glob": 1
+  },
+  "fetched": [
+    "hmpps-typescript-lib",
+    "hmpps-audit-api",
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I have what I need, so I'm writing up the answer now.\n\n**What the client does.** `AuditClient.sendMessage` passes `event.activityId` through `safeActivityId`. That function drops the value, with a warning, if it matches `SIGNED_SESSION_ID`. The pattern is `/^s(?::|%3A).+\\..+$/i`, which catches a signed Express session cookie (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:14,146,178-184`). Any other value, such as a generated UUID, is sent as `activityId` in the JSON body of the SQS message (`AuditClient.ts:148-158`; field in `types/SqsMessage.ts:25`). If the value is absent or dropped, the key is left out of the message. The event is still sent either way.\n\n**What the audit service does today.** `HMPPSAuditListener` deserialises the body into `AuditEvent` with `objectMapper.readValue` (`hmpps-audit-api/.../listeners/HMPPSAuditListener.kt:24,35,47`). `AuditEvent` has no `activityId` field (`listeners/model/AuditEvent.kt:18-42`). Whether the mapper rejects or ignores unknown properties depends on its configuration, which I didn't check. If it ignores them, which is the Spring Boot default, the value is silently lost. If it rejects them, the message fails. Either way it is never stored.\n\n**Changes needed in hmpps-audit-api, per store:**\n- **Model and mapping:** add `activityId: String?` to `AuditEvent`. Add it to `toMap` and to the three converters `toPrisonerAuditEvent`, `toPersonOnProbationAuditEvent` and `toStaffAuditEvent` (`AuditEvent.kt:44-92`).\n- **Postgres/H2:** add `activity_id` to the three JPA entities (`jpa/model/StaffAuditEvent.kt`, `PrisonerAuditEvent.kt`, `PersonOnProbationAuditEvent.kt`). Each needs a new Flyway migration in both `db/audit_postgresql` and `db/audit_h2`. The existing tables only have `correlation_id varchar(80)` (e.g. `V1_1__create_staff_audit_event_table.sql:5`). Add an index if it must be searchable.\n- **S3 Parquet/Athena:** add an `activityId` nullable string field to `src/main/resources/audit_event.avsc` (`correlationId` is at line 12). Add `put(\"activityId\", …)` in `AuditParquetWriter.kt:40`. The Athena table schema must also gain the column. I found no DDL for it in this repo, so I couldn't establish where it is defined, probably in infrastructure outside this repo.\n- **Query path:** read `resultMap[\"activityid\"]` in `AuditAthenaClient.kt:203`. Add `activityId` to `AuditDto.kt` (lines 26 and 44) and to `AuditFilterDto.kt:36`. Add it to the repository queries and the Athena query builder (`buildAthenaQuery`, line 102) if you want to filter on it.\n\n**Can the Kotlin services send it today? No.**\n- **Library:** `HmppsAuditEvent` and `HmppsAuditService.publishEvent` in `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/.../audit/HmppsAuditService.kt:51-71,78-87` have no `activityId` parameter. The serialised JSON therefore can't carry it. The library needs a new field and parameter, and the two services then need a release that includes them.\n- **Services:** both `hmpps-manage-users-api` (`build.gradle.kts:28`) and `hmpps-external-users-api` (`build.gradle.kts:25`) use `hmpps-sqs-spring-boot-starter:7.6.0`. They call `publishEvent` at `BulkUserJobItemRoleAssignmentService.kt:99` and `UserRoleService.kt:202`.\n- **Not checked:** whether the checked-out library source matches 7.6.0.\n\n**Manage Users UI.** The TypeScript client can send the value now, once the UI passes `activityId`. I didn't inspect `hmpps-manage-users` itself, so I can't say whether it does.\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-audit-api\", \"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/resources/audit_event.avsc\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditParquetWriter.kt\", \"hmpps-audit-api/src/main/resources/db/audit_postgresql/V1_1__create_staff_audit_event_table.sql\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-manage-users-api/build.gradle.kts\"]}\n```"
+}

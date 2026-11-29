@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m18",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:20:57.728Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1879226,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2042,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002182
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4051,
+      "cacheRead": 123144,
+      "cacheWrite": 33714,
+      "costUsd": 0.1877044
+    }
+  },
+  "firstCallCacheRead": 7582,
+  "wallMs": 26806,
+  "durationMs": 26162,
+  "durationApiMs": 26333,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Today in nomis-user-roles-api**\n\n- `POST /users/{username}/caseloads` is `UserCaseloadManagementResource.addCaseloads` (`nomis-user-roles-api/.../resource/UserCaseloadManagementResource.kt:144-198`). It calls `UserService.addCaseloadsToUser` (`.../service/UserService.kt:540-545`). That method loops over the ids and calls `addCaseload` (`UserService.kt:515`) for each one.\n- `addCaseload` looks up the caseload and throws `CaseloadNotFoundException` if it doesn't exist. It then calls `UserPersonDetail.addCaseload` (`.../jpa/UserPersonDetail.kt:177-178`), which throws `CaseloadAlreadyExistsException(\"Caseload X already added to this user\")` if the user already holds it.\n- `NomisUserRolesApiExceptionHandler.kt:219-231` maps that exception to **409 CONFLICT**.\n- `UserService` is class-level `@Transactional` (line 66). One duplicate therefore aborts the whole request, and I'd expect the earlier ids in the list to roll back too. I did not check this with a test.\n- The documented responses (`UserCaseloadManagementResource.kt:150-185`) don't list 409. The endpoint description says \"Cannot add an existing caseload\".\n\n**What manage-users-api callers see**\n\n`POST /prisonusers/{username}/caseloads` (`hmpps-manage-users-api/.../resource/prison/UserCaseloadsController.kt:87-141`) delegates through `UserCaseloadService.addUserCaseloads` to `CaseloadsApiService.addUserCaseloads` (`.../adapter/nomis/CaseloadsApiService.kt:21`). That is a plain WebClient POST. `ManageUsersApiExceptionHandler.handleWebClientResponseException` (`.../config/ManageUsersApiExceptionHandler.kt:65-76`) passes any upstream error through unchanged. The caller therefore sees a **409 with the nomis-user-roles-api error body**.\n\n**Does manage-users-api have to change?**\n\n- **Code:** no. Once the skip logic is in place the call returns 201 and the usual `UserCaseloadDetail`.\n- **Docs:** the description at `UserCaseloadsController.kt:91` still says \"Cannot add an existing caseload\", so it should be updated. The nomis-user-roles-api description and OpenAPI text need the same update.\n- **Tests:** I did not check for tests that expect a 409 in either repo.\n\n**Side effects the skip logic must preserve**\n\n- A new `UserCaseload` is created with `startDate = now()` and no roles (`UserPersonDetail.kt:180-187`).\n- For a general, non-NWEB caseload on a general-type user, `isUserGroupCaseload` (line 221) is true. The code then adds the caseload's user groups through `addUserGroup` (lines 225-233). That method reactivates inactive memberships and clears their expiry date. This is why the endpoint description mentions reactivation.\n- `UserService.addCaseload` tracks a `NURA-add-caseload` telemetry event for each add (`UserService.kt:521-529`). A skipped caseload should not emit one.\n- If you skip before the `addCaseload` call, as the list above implies, an already-held caseload will no longer reactivate its inactive group memberships. Decide whether that is intended. Removal deactivates those memberships (`UserPersonDetail.kt:202-218`), and a caseload that is still held keeps its groups.\n- Duplicates within the request list itself would be caught by the same check, because each add appends to `caseloads`.\n\n**Can a client tell beforehand?**\n\nYes, partly. `GET /users/{username}/caseloads` in nomis-user-roles-api, and `GET /prisonusers/{username}/caseloads` in manage-users-api, return the user's caseloads. The nomis-user-roles-api version uses `toUserCaseloadDetail(removeDpsCaseload = true)` (`UserService.kt:547-549`), so it hides NWEB. A pre-check is therefore unreliable for NWEB. I did not confirm how manage-users-api maps that field.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPersonDetail.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/CaseloadsApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

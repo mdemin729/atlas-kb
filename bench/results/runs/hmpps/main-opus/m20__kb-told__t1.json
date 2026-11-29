@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m20",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:57:22.382Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.5651638999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2056,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002211
+    },
+    "claude-opus-5-5": {
+      "input": 26,
+      "output": 6683,
+      "cacheRead": 379734,
+      "cacheWrite": 44404,
+      "costUsd": 0.5649428000000001
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 69220,
+  "durationMs": 68622,
+  "durationApiMs": 68472,
+  "numTurns": 23,
+  "modelCalls": 13,
+  "toolCalls": {
+    "Grep": 14,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Every call that manage-users-api makes to NOMIS `GET /users/{username}` uses the **service's own client-credentials token**, never the caller's token. That means all of them would get 403 as soon as NOMIS requires the new role, unless that role is added to manage-users-api's `nomis` client. What callers then see depends on which `WebClientUtils` method wraps the call.\n\n**Token.** All four NOMIS wrappers use `serviceWebClientUtils` (bean `nomisWebClientUtils`): `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:97,105,156,164`. That bean is built by `getWebClient`, which is an OAuth2 filter using the `nomis` client registration with the `CLIENT_CREDENTIALS` grant (`config/NomisWebClientConfiguration.kt:25,40`, `config/AbstractWebClientConfiguration.kt:37-58`). Retries only happen on timeouts, so a 403 comes back straight away (`adapter/WebClientUtils.kt:159-164`).\n\n**What callers would see:**\n\n| Operation | NOMIS call | Result after the 403 |\n|---|---|---|\n| `PUT /prisonusers/{username}/enable-user` and `PUT /prisonusers/{username}/disable-user` (`resource/prison/UserController.kt:674,713`) | `findUserByUsername` → `getIgnoreError` (`WebClientUtils.kt:43-52`) | The 403 is logged as a warning and turned into `null`. `service/prison/UserService.kt:64-76` then throws `EntityNotFoundException`, so the caller gets a **misleading 404 \"Prison username X not found\"**. The unlock/lock call (`UserApiService.kt:219-227`, user token) never runs. |\n| `GET /prisonusers/{username}` (`UserController.kt:434,452`) and `GET /prisonusers/{username}/details` (`:474,511`) | `findUserByUsernameWithError` / `findUserDetailsByUsername` → plain `get` | The `WebClientResponseException` reaches `ManageUsersApiExceptionHandler.kt:65-76`, which passes the status and body through. Callers get **403 with the NOMIS error body**. |\n| `GET /users/{username}/roles` (`resource/UserController.kt:178-207`) | `findRolesByUsername` (`service/UserService.kt:110-115`), NOMIS step via `getIgnoreError` | The 403 is swallowed and the lookup falls through to Azure, then Delius. A NOMIS user then comes back as **404 \"Account … not found\"**, or with another source's roles if one matches. |\n| `POST /users/has-role` (`UserController.kt:209-234`) | `findRolesByUsernameIfPresent` → `getIfPresent` (`WebClientUtils.kt:54-60`, only 404 is suppressed) | The **whole page fails with 403**. This matches the stated intent of never answering a false \"no role\" (`UserService.kt:95-96`). |\n\n**Other operations that depend on it:**\n- `POST /prisonusers/{username}/email` (`changeEmail`, `service/prison/UserService.kt:42,55`): gives 404 through the swallowed path, and 403 through the local-admin check (`findUserDetailsByUsername`).\n- The sync endpoint `SyncController.syncUserEmail` (`service/prison/SyncService.kt:13-15`): gives 404.\n- `GET /users/{username}/email` (`findMasterUser`, `UserService.kt:68-77`): the NOMIS step is skipped silently. Note that `GET /users/{username}` itself calls `/users/basic/{username}`, so it is not affected.\n\n**Not established:**\n- Which roles the `nomis` client currently has.\n- How nomis-user-roles-api protects this endpoint today.\n- Which hmpps-manage-users screens call these operations.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

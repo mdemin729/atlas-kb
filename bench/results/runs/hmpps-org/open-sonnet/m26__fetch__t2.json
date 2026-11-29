@@ -1,0 +1,67 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m26",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:52:09.734Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.29448009999999997,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 22,
+      "output": 6988,
+      "cacheRead": 250551,
+      "cacheWrite": 49808,
+      "costUsd": 0.2942111
+    },
+    "claude-haiku-5-5": {
+      "input": 1625,
+      "output": 213,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000269
+    }
+  },
+  "firstCallCacheRead": 5163,
+  "wallMs": 45241,
+  "durationMs": 44561,
+  "durationApiMs": 44885,
+  "numTurns": 25,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 7,
+    "Read": 10,
+    "Glob": 3
+  },
+  "fetched": [
+    "hmpps-audit-api",
+    "hmpps-spring-boot-sqs",
+    "hmpps-kotlin-lib"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The audit service reads each queue through `hmpps-spring-boot-sqs` 7.6.0. Method security and the permit-list come from `hmpps-kotlin-lib`. The DLQ redrive limit and retry timings are not set in the service's own config.\n\n**Queue entry to listener**\n- `hmpps.sqs.queues` in `hmpps-audit-api/src/main/resources/application.yml:116-126` declares `auditqueue`, `prisonerauditqueue`, `auditusersqueue` and `persononprobationqueue`, each with `asyncQueueClient: true`.\n- Queue and DLQ names come from the profile files and helm env vars: `application-localstack.yml:19`, `application-dev.yml:28` and `helm_deploy/hmpps-audit-api/values.yaml:60-97`.\n- `HmppsQueueFactory.createHmppsQueues` (`hmpps-spring-boot-sqs/.../HmppsQueueFactory.kt:31-41`) builds an SQS client, an optional DLQ client, a health indicator and a listener container factory for each queue id.\n- The listeners use `@SqsListener(\"<queueId>\", factory = \"hmppsQueueContainerFactoryProxy\")`: `hmpps-audit-api/.../listeners/HMPPSAuditListener.kt:21,32,44` and `HMPPSUserListener.kt:17`.\n- `HmppsQueueSqsListenerContainerFactory.kt:22-35` matches the logical id to its container factory. It then swaps the id for the configured `queueName`.\n- Each listener receives the raw `String` body. `HMPPSAuditListener.kt:23-29` defaults a missing `subjectType` to `NOT_APPLICABLE`, parses an `AuditEvent` and saves it through `AuditServiceFactory`.\n\n**Config mismatch.** The listener id is `persononprobationauditqueue`, but `application.yml:125` declares `persononprobationqueue`. The `persononprobationauditqueue` entries only appear in `application-dev.yml:43`, `application-localstack.yml:34`, `application-test.yml:41` and the helm values. I did not check whether the base file works without a profile.\n\n**Processing throws**\n- The container's `ErrorHandler` (`HmppsQueueFactory.kt:77-84`) calls `HmppsErrorVisibilityHandler.setErrorVisibilityTimeout` and then rethrows. The message is therefore not acknowledged.\n- The visibility timeout comes from the per-event or per-queue `errorVisibilityTimeout`, else `defaultErrorVisibilityTimeout` (`HmppsErrorVisibilityHandler.kt:25-37`). On the last receive (`receiveCount == maxReceiveCount`) it is set to 0. That receive-count check relies on SQS moving the message to the DLQ via the redrive policy. The handler also sends a `<eventType>-sent-to-dlq` telemetry event (`:47-52`).\n- I did not find the values for `dlqMaxReceiveCount` or `defaultErrorVisibilityTimeout`. They are not in the audit service's `application.yml`.\n\n**Queue health**\n- Each queue registers `<id>-health` as an `HmppsQueueHealth` indicator (`HmppsQueueFactory.kt:57`).\n- It reports `queueName`, `messagesOnQueue`, `messagesInFlight`, `dlqName`, `messagesOnDlq` and `dlqStatus` (`HmppsQueueHealth.kt:28-60`).\n- It is DOWN if any attribute lookup fails or a DLQ is configured without a redrive policy (`:37,74-76`). A non-empty DLQ does not make it DOWN.\n\n**Queue-admin endpoints**\n- `HmppsQueueResource.kt:14-85` serves `/queue-admin/*`, and every endpoint is `@PreAuthorize`d except `retry-all-dlqs`.\n- They require `hasRole(hmpps.sqs.queueAdminRole)`. The audit service sets that to `ROLE_AUDIT_API_QUEUE_ADMIN` (`application.yml:117`).\n- `retry-all-dlqs` is `permitAll()` unless `hmpps.sqs.protectRetryAll` is set (`:31`). I found no setting for that property in the audit service.\n- `ResourceServerConfiguration.kt:11-15` adds `/queue-admin/retry-all-dlqs` to `unauthorizedRequestPaths`, so the filter chain permits it without a token (`HmppsResourceServerConfiguration.kt:52`). The other paths fall under `anyRequest authenticated` (`:55`). Method security is enabled at `:35`.\n\n```json\n{\"repos\":[\"hmpps-audit-api\",\"hmpps-spring-boot-sqs\",\"hmpps-kotlin-lib\"],\"files\":[\"hmpps-audit-api/src/main/resources/application.yml\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\"]}\n```"
+}

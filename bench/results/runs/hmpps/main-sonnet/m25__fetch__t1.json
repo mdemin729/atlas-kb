@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m25",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:10:02.318Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10795990000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2046,
+      "output": 38,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022360000000000001
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3794,
+      "cacheRead": 70603,
+      "cacheWrite": 15677,
+      "costUsd": 0.1077363
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 26489,
+  "durationMs": 25914,
+  "durationApiMs": 25764,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 5,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-typescript-lib",
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Enabling `TOKEN_VERIFICATION_ENABLED` in hmpps-manage-users changes two things. Every authenticated request now makes a verify call, and `/health` now includes the token-verification-api check. I did not establish whether the environment's token-verification-api already meets the conditions below.\n\n**What changes when the flag is on**\n- **Per-request gate.** The middleware at `hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119` calls `VerificationClient.verifyToken`. If the result is false, it stores `returnTo` and redirects to `/sign-in`.\n- **Flag off.** `verifyToken` returns true immediately (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49-52`).\n- **Flag on.** It POSTs `/token/verify` with the user's token (lines 60-70). A positive answer sets `request.verified`, so later requests in that session skip the call (lines 54-56, 72-75).\n- **Failures.** Any error from the API is logged and turned into `{active:false}` (lines 64-67). An outage or an auth failure therefore bounces every user to sign-in.\n- **`/health`.** `setUpHealthChecks.ts:11-16` builds one component per entry in `config.apis`. The token-verification-api component is `tokenVerification`, with `healthPath` `/health/ping` (`server/config.ts:71-80`).\n- **How the flag reaches `/health`.** `config.ts:79` puts `enabled` on that entry. `EndpointHealthComponent.ts:72` uses it, and `HealthCheck.ts:9` drops disabled components. Flag off means no `tokenVerification` component. Flag on means it appears, and a failing ping makes it DOWN. `integration_tests/specs/health.spec.ts:42-51` shows this: DOWN, status 500, 3 attempts. I did not check whether that DOWN also turns the overall status DOWN.\n\n**Already running with the flag off**\n- **Client and config.** `setUpAuthentication.ts:49` always constructs the `VerificationClient`, using `config.apis.tokenVerification`.\n- **Switch-account revoke.** When `featureSwitches.switchAccount.enabled` is set, `/switch-account` calls `DELETE /token/self` (lines 72-86). It does this regardless of the flag and treats failure as non-blocking. If the flag is off, this call is not gated.\n\n**What must be true of token-verification-api**\n- **Reachable.** `TOKEN_VERIFICATION_API_URL` must point at it. It is required in production and has per-environment values in `helm_deploy/values-*.yaml`.\n- **Health.** `/health/**` must be reachable without auth. It is `permitAll` in `token-verification-api/.../config/ResourceServerConfiguration.kt:33-37`.\n- **Verify endpoint.** `POST /token/verify` (`TokenResource.kt:56-62`) has no `@PreAuthorize`. The caller only needs a token its `JwtDecoder` accepts, so it must trust the same issuer, and the token needs a `jti` and a `sub` (`TokenService.kt:59-72`).\n- **The token must be stored.** `verifyToken` returns active only if the `jti` is in the token repository (`TokenService.kt:19-21`). Something has to register tokens via `POST /token` or `/token/refresh`, which need the `AUTH_TOKEN_VERIFICATION` role (`TokenResource.kt:65-79`). Both calls are made by the auth server, which is in neither of the repositories I checked. If it isn't registering tokens in this environment, every user is bounced. I could not verify that here.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"token-verification-api\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\",\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\"]}\n```"
+}

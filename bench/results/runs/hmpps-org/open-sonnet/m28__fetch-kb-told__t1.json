@@ -1,0 +1,76 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m28",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:35:05.183Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1288632,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1696,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001836
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4205,
+      "cacheRead": 79696,
+      "cacheWrite": 19659,
+      "costUsd": 0.1286796
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 27011,
+  "durationMs": 26403,
+  "durationApiMs": 26225,
+  "numTurns": 16,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__atlas__read_page": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 6,
+    "Read": 4
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-spring-boot-sqs"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've checked the queue publishers, listeners and the role-assignment service in the code, and I'm now writing up the trace.\n\n**Queues.** Both queues are looked up by id with `HmppsQueueService.findByQueueId`, which is defined in `hmpps-spring-boot-sqs/.../HmppsQueueService.kt:53`.\n- `bulkuserjobqueue` carries `BulkUserJobEvent{jobId}` (`hmpps-manage-users-api/.../event/BulkJobPublisher.kt:41`). It is published after the job commits, and `BulkUserJobListener` consumes it (`BulkUserJobListener.kt:20`).\n- `bulkuserjobitemqueue` carries `BulkUserJobItemMessage{jobId, jobItemId, username, rolename, jiraReference, requestedBy}` (`BulkUserJobItemPublisher.kt:47`). `BulkUserJobItemListener` consumes it (`BulkUserJobItemListener.kt:11-18`). Its concurrency and poll size come from `application.bulk-jobs.throttling.max-concurrent-messages` and `max-messages-per-poll`.\n\n**Status flow.** Every transition is a compare-and-set, `updateStatusIfCurrent` or `updateStatusAndResultIfCurrent`, so duplicate deliveries and races lose harmlessly.\n1. The job listener calls `BulkUserJobItemService.processJobItem` (`.../service/bulkjob/BulkUserJobItemService.kt:22`). A `CREATED` item goes to `CLAIMED`, then to `PUBLISHED`, and the item message is published after that (lines 30-33, 89-105).\n2. In `BulkUserJobItemRoleAssignmentService.processRoleAssignmentMessage` (`.../BulkUserJobItemRoleAssignmentService.kt:37`), `claimForAssignment` moves the item `PUBLISHED` to `STARTED` (lines 125-140). An item that is already `STARTED` is processed again, which covers redelivery.\n3. A message whose job, username or role doesn't match the saved item is marked `ERROR` with \"System issue\" (lines 52-57).\n4. The item ends as `SUCCESS` or `ERROR`. After each outcome, `reconcileBulkJob` may mark the job `COMPLETE`.\n\n**Throttling.** `rolesApiRateLimiter` is a Guava `RateLimiter.create(api-permits-per-second)` (`.../config/BulkJobThrottlingConfiguration.kt:16-18`). `throttleRolesApi` calls `acquire()` before each NOMIS call (lines 62 and 118-123). The limit applies per pod, not across the whole service.\n\n**NOMIS result.** `userRolesService.addRolesToUserAsSystem(username, [role], DPS_CASELOAD)` is called at line 67.\n- Success: audit `..._SUCCESS`, then `SUCCESS`.\n- 404 (`WebClientResponseException.NotFound`): audit `..._FAILURE`, then `ERROR` \"User not found\" (lines 73-76).\n- 409 (`Conflict`): the user already has the role. It is audited as `..._REDUNDANT` and the item is marked `SUCCESS` (lines 77-82).\n- Any other exception: `ERROR` \"System issue\" (lines 83-88).\n\n**Sending.** Each publisher builds a `SendMessageRequest` with the queue URL and a Jackson JSON body. It sends through the `HmppsQueue.sqsClient`, a `SqsAsyncClient`, and blocks with `.sendMessage(...).join()` (`BulkJobPublisher.kt:30-35`, `BulkUserJobItemPublisher.kt:37-42`). The library's own retrying `sendMessage` helper (`HmppsQueue.kt:166`) is not used here.\n\n**Not established.** I did not open `UserRolesService` or the NOMIS client, so the `POST /users/{username}/roles?caseloadId=NWEB` call and the system token come from the wiki, not from code I read. I also didn't check the queue definitions (names, DLQs) in the helm values or application config. The per-environment rates, such as 2.5 permits per pod in prod, are also from the wiki only.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-spring-boot-sqs\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobListener.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/BulkJobThrottlingConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\"]}\n```"
+}

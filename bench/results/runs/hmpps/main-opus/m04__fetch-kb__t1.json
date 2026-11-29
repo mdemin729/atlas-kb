@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m04",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:38:10.726Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3851165999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2067,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022019999999999999
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 5147,
+      "cacheRead": 180502,
+      "cacheWrite": 30721,
+      "costUsd": 0.3848963999999999
+    }
+  },
+  "firstCallCacheRead": 0,
+  "wallMs": 55622,
+  "durationMs": 54914,
+  "durationApiMs": 53961,
+  "numTurns": 21,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 4,
+    "Grep": 10,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-manage-users",
+    "hmpps-external-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've traced the flow through all four repos and am writing it up now.\n\n**Front end (hmpps-manage-users).** `adminTypeItemsDisablingImmutable` greys out a checkbox if it is already selected and marked immutable. `EXT_ADM` and `DPS_ADM` are immutable; `DPS_LSA` is not (`hmpps-manage-users/server/presentation/roles.ts:44-57`). Disabled checkboxes are re-sent as hidden inputs, so admin types the role already has are always posted back (`hmpps-manage-users/server/views/pages/roles/changeAdminType.njk:19-24`). The router then calls `rolesService.changeRoleAdminType(token, roleCode, { adminType })` and logs an `UPDATE_ROLE` audit event (`hmpps-manage-users/server/routes/roles/changeAdminTypeRouter.ts:68-92`).\n\n**Case A (role is `EXT_ADM` only; tick DPS Central Admin, so `[EXT_ADM, DPS_ADM]` is posted).** `RolesService.updateRoleAdminType` first reads the role from external-users-api (`hmpps-manage-users-api/.../service/RolesService.kt:54-69`). `isDpsRoleAdminTypeChanging` is false, because `DPS_ADM` was not on the role. The role has no DPS type but the request does, so it calls `prisonRolesApiService.createRole`. That sends `POST /roles` to nomis-user-roles-api with `{code, name (cut to 30 chars), adminRoleOnly: true}`, since `DPS_LSA` is absent (`.../adapter/nomis/RolesApiService.kt:26-36,92`). NOMIS stores `roleFunction = ADMIN` (`nomis-user-roles-api/.../service/RoleService.kt:34`, `.../jpa/UsageType.kt:13`). It then calls `PUT /roles/{code}/admintype` on external-users-api, and the role ends up stored as `\"EXT_ADM,DPS_ADM\"`.\n\n**Case B (role has `DPS_LSA`; untick it).** A role with `DPS_LSA` also has `DPS_ADM`, because `DPS_ADM` is added automatically whenever `DPS_LSA` is set. `DPS_ADM` therefore comes back as a hidden input, so the second branch of `isDpsRoleAdminTypeChanging` is true (`RolesService.kt:74-79`). That sends `PUT /roles/{code}` to NOMIS with `{adminRoleOnly: true}`, which changes `roleFunction` to `ADMIN` (`nomis-user-roles-api/.../service/RoleService.kt:99`). External-users-api then removes `DPS_LSA` from the stored string and keeps the other types.\n\n**Can `EXT_ADM` or `DPS_ADM` be removed? No.** This is enforced in two places:\n1. In the UI, through the disabled checkboxes plus hidden inputs described above.\n2. In hmpps-external-users-api, which is the real guard. `RoleService.updateRoleAdminType` stores the requested types plus every type already in the database except `DPS_LSA` (`hmpps-external-users-api/.../service/RoleService.kt:143-163`). So `EXT_ADM`, `DPS_ADM` and `IMS_HIDDEN` can never be dropped, even by a direct API call. Both the manage-users-api adapter (`.../adapter/external/RolesApiService.kt:80`) and external-users-api add `DPS_ADM` whenever `DPS_LSA` is present.\n\nhmpps-manage-users-api does not check this itself. A direct call to it that left out `DPS_ADM` would skip the NOMIS update, while external-users-api would still keep `DPS_ADM`.\n\nI could not establish whether the NOMIS write and the external write are rolled back together if one fails. Nothing in `RolesService` suggests they are.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"nomis-user-roles-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/roles/changeAdminTypeRouter.ts\", \"hmpps-manage-users/server/presentation/roles.ts\", \"hmpps-manage-users/server/views/pages/roles/changeAdminType.njk\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt\"]}\n```"
+}

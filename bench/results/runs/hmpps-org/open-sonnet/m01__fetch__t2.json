@@ -1,0 +1,66 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m01",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:53:10.987Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1436173,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4705,
+      "cacheRead": 76463,
+      "cacheWrite": 22152,
+      "costUsd": 0.14333229999999997
+    },
+    "claude-haiku-5-5": {
+      "input": 1600,
+      "output": 250,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000285
+    }
+  },
+  "firstCallCacheRead": 5138,
+  "wallMs": 32699,
+  "durationMs": 32085,
+  "durationApiMs": 32610,
+  "numTurns": 19,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-external-users-api",
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "In the UI, `gmail.com` and a domain already on the list are both rejected, and the admin sees the same kind of error under the Domain name field. I didn't open `EmailDomainService.addEmailDomain` in manage-users-api, so I can't confirm it passes the request straight through. I also didn't open the `create.njk` view, so I haven't confirmed how it renders the error.\n\n**Role.** `ROLE_MAINTAIN_EMAIL_DOMAINS` is needed at three points:\n- The UI route guard is `authRoleGuardMiddleware([AuthRole.MAINTAIN_EMAIL_DOMAINS])` at `hmpps-manage-users/server/routes/emailDomains/createRouter.ts:31`.\n- manage-users-api checks it with `@PreAuthorize` at `hmpps-manage-users-api/.../resource/external/EmailDomainController.kt:86`.\n- external-users-api checks it at `hmpps-external-users-api/.../resource/EmailDomainController.kt:37`.\n\n**Request path.**\n1. The form posts to `createRouter.ts:48`.\n2. `EmailDomainsService.createEmailDomain` calls `manageUsersApiClient.createEmailDomain` (`hmpps-manage-users/server/data/manageUsersApiClient.ts:104`), which POSTs `/email-domains` with the user's token.\n3. manage-users-api `EmailDomainController.addEmailDomain` (`:87`) calls `EmailDomainApiService.addEmailDomain`.\n4. That calls `postWithResponse(\"/email-domains\")` on the external-users web client (`hmpps-manage-users-api/.../adapter/external/EmailDomainApiService.kt:20`).\n5. external-users-api `EmailDomainController.addEmailDomain` (`:38`) calls `EmailDomainService.addDomain`.\n\n**Validation.** It happens at three layers:\n- **UI** (`hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts:3-31`): the name is required and must be 6–100 characters. The description is also required here, at 2–200 characters. Failures redirect back to the form with field errors.\n- **manage-users-api** (`CreateEmailDomainDto`, `EmailDomainController.kt:137-150`): the name is `@NotBlank` and 6–100 characters, and the description is at most 200 characters.\n- **external-users-api** (`EmailDomainController.kt:66-77`): the same constraints are repeated.\n\nThe UI is stricter than the APIs because the APIs treat the description as optional.\n\n**Decision.** `EmailDomainService.addDomain` in external-users-api (`hmpps-external-users-api/.../service/EmailDomainService.kt:41-53`) makes it. The checks run in this order:\n1. It prefixes the name with `%` and runs `emailDomainRepository.findByName`. A match throws `EmailDomainAdditionBarredException(name, \"already exists\")`.\n2. `EmailDomainExclusions.contains(name)` is an exact string match against the `application.email.domain.exclude` list (`config/EmailDomainExclusions.kt:10`). A match throws the same exception with \"is present in the excluded list\". The list is in `application.yml:82` and includes `gmail.com`, `hotmail.com` and `yahoo.com`.\n\n**Storage.** The row is saved to the `email_domain` table with `name` stored as `%<domain>` and an optional description (`repository/entity/EmailDomain.kt`). The `%` is stripped again for display (`cleanDomainNameForDisplay`, `EmailDomainService.kt:70`).\n\n**Rejection.**\n- external-users-api's handler returns 409 with `userMessage = e.message` (`HmppsExternalUsersApiExceptionHandler.kt:190-199`). The message is `Unable to add email domain: Email domain <d> already exists` or `... <d> is present in the excluded list`.\n- manage-users-api relays the 4xx body and status (`ManageUsersApiExceptionHandler.kt:65-74`).\n- In the UI, the 409 branch (`createRouter.ts:59-62`) keeps the entered values and redirects to the create page. It shows a single error linked to `#name`, with the `userMessage` text, or \"This email domain already exists\" if there is none.\n\n**Not covered.** There is no format validation, such as a domain pattern or lowercasing. Other 4xx responses are rethrown as generic errors rather than shown on the form.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\",\"hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts\",\"hmpps-manage-users/server/data/manageUsersApiClient.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/EmailDomainController.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/EmailDomainApiService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/EmailDomainService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\",\"hmpps-external-users-api/src/main/resources/application.yml\"]}\n```"
+}

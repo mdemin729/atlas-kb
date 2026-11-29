@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m24",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:23:33.664Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.208443,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2045,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021600000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 12,
+      "output": 3095,
+      "cacheRead": 60155,
+      "cacheWrite": 16781,
+      "costUsd": 0.208227
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 34005,
+  "durationMs": 33335,
+  "durationApiMs": 33768,
+  "numTurns": 12,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__search": 5,
+    "mcp__atlas__read_page": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've traced the check through all three layers. Here is the answer.\n\n**1. UI gate (hmpps-manage-users).** `hmpps-manage-users/server/middleware/setUpAuthentication.ts` sets up the passport-oauth2 routes. After them comes a gate that every other request passes through. The request continues only if `req.isAuthenticated()` is true and `VerificationClient.verifyToken(req)` resolves `true`. If either fails, the gate sets `req.session.returnTo` to a same-origin path (via `toSameOriginPath`) and redirects to `/sign-in`. The session user is just `{ token, username, authSource }`. The switch is `TOKEN_VERIFICATION_ENABLED` in `server/config.ts`: it defaults to `false` and Helm sets it to `true`. The base URL comes from `TOKEN_VERIFICATION_API_URL`. I could not find the exact line number of the gate.\n\n**2. auth-clients.** `VerificationClient` (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:28`) extends `RestClient` and is named `'HMPPS Token Verification API'`. `verifyToken(request)` works like this:\n- It returns `true` with no call if `config.enabled` is false.\n- It returns `true` with no call if `request.verified` is already set, which only skips repeat calls within the same request.\n- Otherwise it sends `POST /token/verify` with no body and the user's access token as the Bearer, using `asUser(user.token)`.\n- If the response has `active: true`, it sets `request.verified = true` and returns `true`. Anything else returns `false`.\n- The `errorHandler` at `VerificationClient.ts:64` logs any HTTP or network error and returns `{ active: false }`. Failures therefore count as \"not verified\" rather than throwing.\n\n**3. rest-client.** `post` (`hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts`) does not retry by default. It only would with `retry: true`, which `VerificationClient` does not set as far as I could establish. Errors pass through `sanitiseError`, which strips the `Authorization` header.\n\n**4. token-verification-api.** `TokenResource` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:31`) takes the JWT from the body, or from the bearer with the \"Bearer\" prefix removed. `TokenService` decodes the JWT and checks signature and expiry. A bad or expired JWT gets a 400; a missing `jti` or `sub` also gets a 400. It then looks up `jti` in Redis (`TokenService.kt:19`) and returns `200 {\"active\": true|false}`. This is an allow-list: tokens never registered by HMPPS Auth, revoked at logout, or past the 24-hour Redis TTL (`data/TokenRepository.kt:15`) come back `active: false`.\n\n**How often:** once per authenticated page request. Nothing caches the result across requests.\n\n**What the user sees:** if the token is unknown, revoked or expired, or the API returns an error or can't be reached, the user gets a 302 to `/sign-in`, which starts a new HMPPS Auth OAuth flow. If the Auth session is still live, that may sign them straight back in. They are then returned to their original page. No error page is shown. Separately, an unhandled 401 or 403 from a later backend API call redirects to `/sign-out`.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"token-verification-api\"], \"files\": [\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\", \"hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts\", \"hmpps-typescript-lib/packages/rest-client/src/main/helpers/asUser.ts\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\"]}\n```"
+}

@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m18",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:16:53.822Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1725188,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1645,
+      "output": 30,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017950000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 4900,
+      "cacheRead": 155793,
+      "cacheWrite": 26931,
+      "costUsd": 0.1723393
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 34393,
+  "durationMs": 33631,
+  "durationApiMs": 33351,
+  "numTurns": 20,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 9,
+    "Read": 7
+  },
+  "fetched": [
+    "nomis-user-roles-api",
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Today's behaviour (nomis-user-roles-api)**\n\n`POST /users/{username}/caseloads` calls `UserService.addCaseloadsToUser`, which loops over the IDs and calls `addCaseload` for each one (`nomis-user-roles-api/.../resource/UserCaseloadManagementResource.kt:198`, `.../service/UserService.kt:540-545`). For each ID it:\n\n- loads the `Caseload`, and throws `CaseloadNotFoundException` if it doesn't exist (`UserService.kt:515-517`);\n- calls `UserPersonDetail.addCaseload`, which throws `CaseloadAlreadyExistsException(\"Caseload X already added to this user\")` if the user already holds it (`.../jpa/UserPersonDetail.kt:177-178`).\n\nThe exception handler turns that into **409 Conflict** with `userMessage` \"Caseload already exists: …\" (`.../config/NomisUserRolesApiExceptionHandler.kt:219-230`).\n\n`UserService` is class-level `@Transactional` (`UserService.kt:66`). A duplicate anywhere in the list should roll back the whole call, so caseloads earlier in the list aren't saved either. I didn't run it to confirm. A duplicate within the request list itself also fails, because the first occurrence is already in `caseloads` when the second is checked.\n\n**What the Manage Users backend caller sees (hmpps-manage-users-api)**\n\n`POST /prisonusers/{username}/caseloads` returns 201 and takes a `List<String>` (`hmpps-manage-users-api/.../resource/prison/UserCaseloadsController.kt:87-141`). It delegates through `UserCaseloadService` to `CaseloadsApiService.addUserCaseloads`, which POSTs to the upstream endpoint (`.../adapter/nomis/CaseloadsApiService.kt:21-26`). There is no pre-check and no 409 handling in this path. `ManageUsersApiExceptionHandler.handleWebClientResponseException` passes the upstream status and body straight through (`.../config/ManageUsersApiExceptionHandler.kt:65-76`). So the caller gets a 409 with the nomis-user-roles-api error body.\n\n**Does the backend have to change?**\n\nNot functionally. Once nomis-user-roles-api skips duplicates, it returns 201 and the backend relays it. Its `@Operation` description still says \"Cannot add an existing caseload to the same user\" (`UserCaseloadsController.kt:91`), and the upstream description says the same (`UserCaseloadManagementResource.kt:148`). Update both. Also check any tests that expect a 409.\n\n**Side effects the skip logic must keep in mind**\n\n- `addCaseload` writes a `UserCaseload` with `startDate = now()` and no roles (`UserPersonDetail.kt:180-187`).\n- For a GENERAL user and a non-DPS caseload, it also adds the caseload's user groups (`UserPersonDetail.kt:189-191`, `221`). `addUserGroup` creates a new membership, or reactivates an inactive one and clears its expiry (`:225-233`).\n- Each add emits the `NURA-add-caseload` telemetry event (`UserService.kt:521-529`).\n- A skipped caseload should therefore not get a new `startDate`, a group reactivation or a telemetry event. That means skipping before `user.addCaseload`, not catching the exception.\n- Removal deactivates the group memberships and sets an expiry (`UserPersonDetail.kt:198-212`). I didn't check whether a user can still hold a caseload while its group membership is inactive. If that can happen, skipping a held caseload would leave the group inactive.\n\n**Can a client tell beforehand?**\n\nYes. `GET /users/{username}/caseloads` in nomis-user-roles-api returns `UserCaseloadDetail` (`UserService.kt:547-549`). The Manage Users backend exposes it as `GET /prisonusers/{username}/caseloads` (`UserCaseloadsController.kt:35-84`). The upstream call uses `removeDpsCaseload = true`, so the DPS caseload is hidden from that list. That GET isn't atomic with the POST, so a check-then-add is racy.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPersonDetail.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/CaseloadsApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

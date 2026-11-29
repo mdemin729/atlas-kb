@@ -14,6 +14,7 @@ only what you would otherwise get wrong.
 | Type-check web, server and tests | `npm run typecheck` |
 | Run the tests (no model calls, under half a minute) | `npm test` |
 | Run the lock-down test with real models (costs usage) | `npm run test:live` |
+| Benchmark the knowledge bases against plain checkouts (costs usage) | `npm run bench -- <command>` |
 | Build the web app into `dist/` | `npm run build` |
 | Serve API plus the built web app on :4317 | `npm start` |
 
@@ -45,6 +46,14 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   relationship graph behind it.
 - `test/` — tests of the server (`*.test.ts`), their shared fixture of a hostile repository
   (`fixture.ts`), and `live/` for the ones that call a model.
+- `bench/` — the benchmark of the knowledge bases themselves: the same questions answered by a session
+  with checkouts only and by one that also has the MCP server. `bench/README.md` says how to run it.
+  It calls models and costs usage; only its scoring and statistics are in `npm test`. Its sessions are
+  "consumers" built in `bench/consumer.ts`, not runs of `server/agent.ts`: the arms must differ in
+  nothing but the MCP server, so a change to the prompt, the tools or the limits there is a change
+  to every arm. `bench/results/` keeps what the runs that were made left behind (records, judgments,
+  the wikis they were served, the report); it is data to read, and a new run is added there by
+  copying it from `bench/data/`, never by editing a record.
 - `shared/types.ts` — types used by both sides. Change the API shape here first. `shared/templates.ts` is
   the one shared file with runtime values (the list of architecture templates).
 - `src/` — React app. Design tokens live in `src/index.css`, primitives in `src/components/ui.tsx`.

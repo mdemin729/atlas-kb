@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m32",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:26:01.756Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1879916,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2030,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021600000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 12,
+      "output": 2536,
+      "cacheRead": 58998,
+      "cacheWrite": 15651,
+      "costUsd": 0.18777560000000001
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 28508,
+  "durationMs": 27865,
+  "durationApiMs": 28586,
+  "numTurns": 11,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__search": 6,
+    "mcp__atlas__read_page": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've confirmed how the library handles errors and how the UI's error handler behaves, and I'm writing the answer now.\n\n**What a failed send does today**\n\nThe UI builds one `AuditService` with `AuditServiceFactory.createInstance` in `hmpps-manage-users/server/services/index.ts`. Its routers call `auditService.logAuditEvent(...)` for actions and `auditService.logPageView(...)` for page views. The event and page names are in `hmpps-manage-users/server/routes/audit.ts`.\n\nBoth methods go through `AuditClient.sendMessage` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:141`). It sends a `SendMessageCommand` to SQS (`AuditClient.ts:161`). How it handles a failure depends on `MessageOptions` (`packages/audit-client/src/main/types/MessageOptions.ts`):\n- `logOnError` defaults to `false`.\n- `throwOnError` defaults to `true`.\n\nSo with the defaults, a failed send logs nothing and rejects the promise. The UI does not pass options, so the rejection reaches the handler that awaited it. The UI has no `MessageOptions` handling of its own.\n\nMany mutations, such as `CREATE_DPS_USER` and `DELETE_GROUP`, audit only after the API call has succeeded. A failed send there throws after the change is already saved. The error then reaches `hmpps-manage-users/server/errorHandler.ts`. That handler sends 401 and 403 to `/sign-out`. Anything else, including an SQS error, renders `pages/error`, with a generic message in production.\n\nI could not confirm the HTTP status. The handler probably uses `err.status || 500`, and an AWS SDK error has no `status`, so the user most likely sees **500**. Check `errorHandler.ts` to confirm.\n\n**What to change**\n\n1. **Ordinary events (UI only).** Pass `{ logOnError: true, throwOnError: false }` to every `logAuditEvent` call. A failed send then resolves to `null`. The simplest way is a thin wrapper in `server/services/index.ts` that adds these options, rather than editing each call. Start with the attempt/failure pairs in `server/middleware/route/downloadMiddleware.ts`, `server/routes/userCommon/changeEmailHandlers.ts` and `searchDpsUserRouter.ts`.\n2. **Page views (probably the library).** The public signature is `logPageView(pageName, details)`, with no options argument. If `packages/audit-client/src/main/AuditService.ts` forwards no options, page views always use the throwing defaults. Then you can either:\n   - add an optional `options?: MessageOptions` to `logPageView` and pass it through to `sendMessage`, then release a new `@ministryofjustice/hmpps-audit-client` and update the UI; or\n   - as a stop-gap in the UI, wrap `logPageView` in try/catch and log the error, or call `logAuditEvent({ what: \\`PAGE_VIEW_${page}\\`, ... }, options)` directly.\n\n   I could not confirm whether `logPageView` already accepts or forwards options; read `AuditService.ts` first.\n3. Add tests for both paths: a rejecting SQS client must still give a 302 or 200.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/types/MessageOptions.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/routes/audit.ts\", \"hmpps-manage-users/server/middleware/route/downloadMiddleware.ts\", \"hmpps-manage-users/server/routes/userCommon/changeEmailHandlers.ts\"]}\n```"
+}

@@ -1,0 +1,54 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m25",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:08:00.717Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1428892,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2021,
+      "output": 41,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002226
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4440,
+      "cacheRead": 100666,
+      "cacheWrite": 22042,
+      "costUsd": 0.1426666
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 31809,
+  "durationMs": 31228,
+  "durationApiMs": 31440,
+  "numTurns": 18,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 7,
+    "Glob": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Turning the flag on mostly changes two things: every request now calls token-verification-api, and `/health` starts checking it.\n\n**What changes**\n- **Per-request gate:** `VerificationClient.verifyToken` returns `true` straight away while `enabled` is false (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49-52`). With the flag on, it POSTs `/token/verify` with the user's token (`:60-70`). If the call errors, the `errorHandler` returns `{active:false}` (`:64-67`). Only `request.verified` is cached, so there is a call on every request.\n- **Redirect on failure:** the final auth middleware sends the user to `/sign-in` whenever `verifyToken` is false (`hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119`). That means an inactive token, or an unreachable or erroring API, bounces the user to sign-in.\n- **`/health`:** `setUpHealthChecks.ts:11-15` builds a component for every entry in `config.apis`. Each component's `isEnabled()` reads `options.enabled` (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:71-72`), and `HealthCheck.ts:9-12` skips disabled ones. `tokenVerification` is the only API with an `enabled` field (`hmpps-manage-users/server/config.ts:79`), so it should be absent from `/health` while the flag is off. Once on, it calls `TOKEN_VERIFICATION_API_URL` + `/health/ping` (`config.ts:73`). If that fails, `/health` reports `tokenVerification` as DOWN, as `integration_tests/specs/health.spec.ts:42-51` expects. I inferred the \"absent when off\" part from the code and didn't run it.\n\n**Already running with the flag off**\n- The `VerificationClient` is always constructed (`setUpAuthentication.ts:49`).\n- `/switch-account`, when `featureSwitches.switchAccount.enabled` is set, calls `DELETE /token/self` with the user's token (`:72-86`). That call is best-effort and doesn't depend on `TOKEN_VERIFICATION_ENABLED`. It deletes the token's record in token-verification-api (`token-verification-api/.../resource/TokenResource.kt:88-93`, `service/TokenService.kt:49-57`).\n\n**What token-verification-api must satisfy**\n- **Reachability:** `TOKEN_VERIFICATION_API_URL` must point at the right host (`helm_deploy/values-*.yaml`), and `/health/ping` and `/token/verify` must answer within the 5 s timeouts (`config.ts:74-78`).\n- **Token records:** `/token/verify` returns `active:true` only if the token's `jti` already exists in its token table (`TokenService.kt:15-22`). Records are created only by `POST /token` and `POST /token/refresh`, which need the `AUTH_TOKEN_VERIFICATION` role (`TokenResource.kt:64-79`). The caller is presumably hmpps-auth at token issue, but hmpps-auth isn't among these repos, so I couldn't confirm it. Check that auth populates this environment's token-verification-api for the token manage-users receives. If it doesn't, every user gets `active:false` and loops back to sign-in.\n- **Token format:** the JWT must decode in token-verification-api and carry non-blank `jti` and `sub` claims (`TokenService.kt:59-71`).\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"token-verification-api\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\",\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\"]}\n```"
+}

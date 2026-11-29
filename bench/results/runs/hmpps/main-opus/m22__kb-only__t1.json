@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m22",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:18:08.438Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.29015219999999997,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2050,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000219
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 4024,
+      "cacheRead": 92226,
+      "cacheWrite": 23869,
+      "costUsd": 0.2899332
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 40793,
+  "durationMs": 40246,
+  "durationApiMs": 40803,
+  "numTurns": 13,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 8,
+    "mcp__atlas__read_page": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I couldn't confirm that the two producers and hmpps-audit-api point at the same physical SQS queue, and I don't have every field each producer sets. The rest of the path is established below.\n\n**What the starter needs to provide its audit service.** In hmpps-spring-boot-sqs, the `hmppsAuditService` bean is only created when `hmpps.sqs.queues` contains a queue with id `audit` (`AUDIT_ID`) (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:130-148`). That queue's `queueName` is the real AWS queue name. The `audit` queue can never be purged through `purge-queue` (`HmppsQueueService.kt:299`). The service name comes from `spring.application.name` unless the caller passes `service`.\n\n**What goes on the queue** (`.../sqs/audit/HmppsAuditService.kt`):\n- **Body:** `HmppsAuditEvent` serialised to JSON with Jackson 3 `JsonMapper`. Fields are `what`, `subjectId`, `subjectType`, `correlationId`, `when`, `who`, `service`, `details`.\n- **Defaults:** in the convenience overload, `when` defaults to `Instant.now()` and `service` to `spring.application.name`. If neither gives a service, `service!!` throws.\n- **Attributes:** a String attribute `eventType=hmpps-audit-event` (`HmppsAuditService.kt:38`). The tracing interceptor also adds W3C `traceparent`/`tracestate`.\n- **Retries:** none. The message goes straight through the audit queue's `SqsAsyncClient`, without the retry template that `sendMessage` uses (4 attempts, exponential backoff).\n\n**hmpps-manage-users-api.** `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:91` sets:\n- `what=BULK_USER_ROLES_ASSIGN_ROLE_ATTEMPT` before the NOMIS call, then `_SUCCESS`, `_REDUNDANT` (HTTP 409) or `_FAILURE`;\n- `service=hmpps-manage-users-api`, `subjectType=USERNAME`.\n\nThe success event is sent before the item is marked `SUCCESS`, so if auditing fails the item can be processed again. I couldn't find what `who`, `subjectId`, `correlationId` and `details` are set to.\n\n**hmpps-external-users-api.** `hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:201` sends one event for each add-roles call: `what=ADD_ROLE`, `who=<admin>`, `subjectId=<userId>`, `subjectType=USER_ID`, `service=hmpps-external-users-api`, `details={\"addedRoles\":[...]}`. The queue name comes from `HMPPS_SQS_QUEUES_AUDIT_QUEUE_NAME` in the secret `sqs-hmpps-audit-secret`.\n\n**hmpps-audit-api.** `HMPPSAuditListener.onAuditEvent` listens on queue id `auditqueue` using `hmppsQueueContainerFactoryProxy` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21`). It:\n1. sets `subjectType` to `NOT_APPLICABLE` if it is missing;\n2. keeps `details` if it is JSON (blank becomes null), otherwise wraps it as `{\"details\":\"...\"}`;\n3. deserialises into `AuditEvent` (`listeners/model/AuditEvent.kt`);\n4. passes it to `StaffAuditService.saveAuditEvent`, which writes to S3/Athena if enabled, then Postgres `staff.audit_event`, then telemetry `hmpps-audit`.\n\nThe `eventType` attribute is not used. If a message fails it is redelivered and ends up on the DLQ; a CronJob calls `retry-all-dlqs` every 10 minutes.\n\n**Not established:** the consumer takes its queue name from a different secret, `sqs-audit-queue-secret`. Nothing in these repositories shows that it names the same queue as `sqs-hmpps-audit-secret`. Staff events most likely land on the staff queue, but that is unconfirmed.\n\n```json\n{\"repos\": [\"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\"]}\n```"
+}

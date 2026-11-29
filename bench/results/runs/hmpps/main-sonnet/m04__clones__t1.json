@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m04",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:41:16.319Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.15629569999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2042,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002152
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4124,
+      "cacheRead": 125485,
+      "cacheWrite": 25566,
+      "costUsd": 0.15608049999999998
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 28422,
+  "durationMs": 27837,
+  "durationApiMs": 28049,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced the flow from the UI through hmpps-manage-users-api to the two downstream APIs. I didn't check what the UI does after submit, and I didn't run any of it.\n\n**Case A: EXT_ADM only, tick DPS Central Admin**\n- The UI posts `adminType=[EXT_ADM, DPS_ADM]`. EXT_ADM is a disabled checkbox, so a hidden input carries it (`hmpps-manage-users/server/views/pages/roles/changeAdminType.njk:19-24`).\n- manage-users-api handles this in `RolesService.updateRoleAdminType` (`hmpps-manage-users-api/.../service/RolesService.kt:54-69`). It first fetches the role from external-users-api.\n- The role isn't a DPS role yet and the request now has DPS_ADM. So it calls nomis-user-roles-api to create the role (`prisonRolesApiService.createRole`, lines 58-66). It posts `/roles` with `adminRoleOnly = (DPS_LSA !in set)`, which is `true` (`adapter/nomis/RolesApiService.kt:26-36,92`). The name is truncated to 30 characters.\n- It then calls `PUT /roles/{code}/admintype` on external-users-api with `[EXT_ADM, DPS_ADM]` (`adapter/external/RolesApiService.kt:61-63`).\n- Stored in external-users-api: `admin_type = \"DPS_ADM,EXT_ADM\"`. The `Authority.adminType` string is built by `RoleService.updateRoleAdminType` (`hmpps-external-users-api/.../service/RoleService.kt:143-156`). The order comes from the set order followed by the retained types.\n- Stored in nomis-user-roles-api: a new role with `roleFunction` ADMIN, meaning admin-role-only.\n\n**Case B: role has DPS_ADM and DPS_LSA, untick LSA**\n- The role must already hold DPS_ADM, because the external API adds it whenever LSA is set (`RoleService.kt:159`). The UI therefore sends `[DPS_ADM, ...]` with the immutable types.\n- `isDpsRoleAdminTypeChanging` is true (`RolesService.kt:74-79`: LSA was present, is now absent, and DPS_ADM is present). manage-users-api calls `PUT /roles/{code}` on nomis-user-roles-api with `adminRoleOnly=true` (`adapter/nomis/RolesApiService.kt:49-58`).\n- nomis-user-roles-api sets `roleFunction` to ADMIN (`nomis-user-roles-api/.../service/RoleService.kt:99`). The same update also sets `parent = null`, because `parentRoleCode` isn't sent (lines 94-97). I haven't confirmed whether that matters.\n- manage-users-api then calls external-users-api, which stores the immutable types without LSA, so `DPS_ADM,EXT_ADM` or `DPS_ADM`.\n\n**Removing EXT_ADM or DPS_ADM**\nNo, an administrator can't remove either one, and the check is in two places:\n- **UI:** `adminTypeImmutableMap` marks EXT_ADM and DPS_ADM as immutable (`hmpps-manage-users/server/presentation/roles.ts:44-57`). They render as disabled checkboxes, and the hidden inputs resubmit them.\n- **Server-side:** external-users-api keeps every stored type except DPS_LSA. `immutableTypes` filters out only DPS_LSA (`RoleService.kt:145-146,163`), and the result is merged back into the update. A request that omits EXT_ADM or DPS_ADM still can't remove them.\n\nmanage-users-api adds no check of its own beyond `@NotEmpty` on the DTO (`resource/RolesController.kt:329-333`). I couldn't establish whether the nomis side keeps any copy of DPS_ADM beyond the role's existence.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt\", \"hmpps-manage-users/server/presentation/roles.ts\", \"hmpps-manage-users/server/views/pages/roles/changeAdminType.njk\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt\"]}\n```"
+}

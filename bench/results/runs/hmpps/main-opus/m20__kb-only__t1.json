@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m20",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:21:59.042Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.4404556,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2014,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002144
+    },
+    "claude-opus-5-5": {
+      "input": 26,
+      "output": 4706,
+      "cacheRead": 255126,
+      "cacheWrite": 36874,
+      "costUsd": 0.44024120000000005
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 56542,
+  "durationMs": 55941,
+  "durationApiMs": 56417,
+  "numTurns": 19,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__atlas__get_relationships": 1,
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__search": 7,
+    "mcp__atlas__read_page": 8,
+    "mcp__atlas__get_overview": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I could not trace this to the line. I don't know exactly which `hmpps-manage-users-api` adapter method calls NOMIS `GET /users/{username}`, or which token each such call sends. Below is what I could establish, with the open points marked.\n\n**How the calls are made.** All NOMIS calls go through `adapter/nomis/UserApiService.kt` (bean `nomisUserApiService`). Each method picks one of two clients. `nomisUserWebClient` forwards the caller's own token. `nomisWebClient` uses the API's client-credentials token, set by `NOMIS_CLIENT_CLIENT_ID`. Today NOMIS `GET /users/{username}` (`nomis-user-roles-api/src/main/kotlin/.../resource/UserResource.kt:82`) accepts `MAINTAIN_ACCESS_ROLES(_ADMIN)`, `MANAGE_NOMIS_USER_ACCOUNT` or `VIEW_NOMIS_STAFF_DETAILS`.\n\n**How a 403 reaches callers.** It depends on the WebClient helper (`adapter/WebClientUtils.kt`):\n- `get` / `getIfPresent`: `ManageUsersApiExceptionHandler` passes a `WebClientResponseException` through with its status and body unchanged, so the caller gets the 403.\n- `getIgnoreError`: the 403 becomes `null`, so the lookup quietly reports \"not found here\".\n\n**Per operation:**\n- **Read prison user** (`GET /prisonusers/{username}/details`, `prison/UserController.kt:474`): most likely backed by `findUserDetailsByUsername`, which is probably the `GET /users/{username}` caller, but I haven't confirmed that or its token. If it forwards the user token, callers without the new role get a 403. If it uses the service token, every caller gets a 403 until the API's own client is given the role. `hmpps-manage-users` loads this on the DPS details page, so that page would break.\n- **Enable/disable** (`prison/UserController.kt:674`, `:713`): these call NOMIS `PUT /users/{username}/unlock-user` and `/lock-user`. I couldn't confirm whether they read `GET /users/{username}` first. If they don't, the change doesn't affect them.\n- **Cross-source `GET /users/{username}`** (`UserController.kt:51`): the NOMIS step calls `GET /users/basic/{username}` with `getIgnoreError`, not the endpoint being tightened.\n- **Roles by username** (`GET /users/{username}/roles`, `UserController.kt:178`): `findRolesByUsername` uses `getIgnoreError`. I couldn't confirm whether its NOMIS call is `GET /users/{username}` or `GET /users/{username}/roles`. If it does hit the tightened endpoint, a 403 is silently swallowed. The lookup then falls through to Azure and Delius, so callers get wrong or empty roles, or a 404, instead of a 403.\n- **`POST /users/has-role`** (`:209`): this uses the `IfPresent` variants, which treat only a 404 as absent. If it reaches the tightened endpoint, the 403 would come back to the caller as an error.\n\n**Next step:** grep `adapter/nomis/UserApiService.kt` for `\"/users/{username}\"`. For each method found, note whether it uses `userWebClientUtils` or `serviceWebClientUtils`.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\", \"hmpps-manage-users\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\", \"hmpps-manage-users/server/routes/userCommon/userDetailsHandlers.ts\"]}\n```"
+}

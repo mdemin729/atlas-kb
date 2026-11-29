@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m17",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:51:45.756Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2515999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1601,
+      "output": 227,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00027360000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 26,
+      "output": 7660,
+      "cacheRead": 220023,
+      "cacheWrite": 38168,
+      "costUsd": 0.2513263
+    }
+  },
+  "firstCallCacheRead": 5139,
+  "wallMs": 52740,
+  "durationMs": 52178,
+  "durationApiMs": 52521,
+  "numTurns": 30,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 10,
+    "Read": 16
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Four operations of `hmpps-manage-users-api` reach the endpoint. All four forward the caller's own bearer token, so a new role check on the endpoint would break each of them for callers who lack that role. I did not check `hmpps-manage-users` (the UI) or the retry behaviour in `withRetryPolicy`.\n\n**The call and the token**\n- `VerifyEmailDomainApiService.validateEmailDomain` calls `GET /validate/email-domain?emailDomain=…` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt:9`).\n- It uses the `externalUsersUserWebClientUtils` client (line 8), which `ExternalUsersWebClientConfiguration.kt:26` builds with `getWebClientWithCurrentUserToken`.\n- That client's filter sets `Authorization` from `UserContext.getAuthToken()` (`AbstractWebClientConfiguration.kt:186-188`). So the token is the end user's token, not a client-credentials system token.\n- The roles that matter are therefore the ones the admin user's token already carries, such as `ROLE_MAINTAIN_OAUTH_USERS`, `ROLE_AUTH_GROUP_MANAGER`, `ROLE_MAINTAIN_ACCESS_ROLES(_ADMIN)` and `ROLE_CREATE_USER`.\n- The endpoint is in `hmpps-external-users-api` (`ValidationController.kt:21-44`). It has no `@PreAuthorize` and documents only 200 and 401.\n\n**Operations that call it**\n- `POST /prisonusers` (`resource/prison/UserController.kt:405-432`, `ROLE_CREATE_USER`). It goes through `service/prison/UserService.createUser`, which calls the domain check at line 80.\n- `POST /prisonusers/{username}/email` (`UserController.kt:367`). It goes through `changeEmail`, then `VerifyEmailService.requestVerification` and `validateEmailAddress`.\n- `POST /externalusers/create` (`resource/external/UserController.kt:171`). It goes through `service/external/UserService.createUser`, then `VerifyEmailService.validateEmailAddress`.\n- `POST /externalusers/{userId}/email` (`external/UserController.kt:132`). It goes through `amendUserEmailByUserId`, then `requestVerification` or `validateEmailAddress`.\n\nThe domain call itself is at `VerifyEmailService.kt:83`.\n\n**What callers see if the role check fails**\n- The new check would return 403 from `hmpps-external-users-api`. `WebClientUtils.get` (`WebClientUtils.kt:36-41`) lets that surface as a `WebClientResponseException`.\n- `ManageUsersApiExceptionHandler.handleWebClientResponseException` (`ManageUsersApiExceptionHandler.kt:65-76`) then re-emits the same status and the upstream body as raw bytes.\n- All four operations would therefore return a 403 with the upstream body, not a `ErrorResponse` produced by manage-users-api. Nothing is created or amended.\n- I did not confirm what body external-users-api would send for a 403.\n\n**What callers see today for a disallowed domain**\n- The endpoint returns 200 with `false`. The count check is at `VerifyEmailDomainService.kt:12` in external-users-api.\n- For prison user creation, manage-users-api throws `HmppsValidationException` (`prison/UserService.kt:80-81`). The handler maps it to 409 with `BASIC_VALIDATION_FAILURE` and the message \"Invalid Email domain: … with reason: Email domain not valid\" (`ManageUsersApiExceptionHandler.kt:202-215`).\n- For the prison email change and external user email amendment, `VerifyEmailService.kt:83-84` throws `ValidEmailException(\"domain\")`, which becomes 400 \"Validation failure: …\" (`ManageUsersApiExceptionHandler.kt:117-122`).\n- For external user create, `service/external/UserService.kt:35-36` rewrites any `ValidEmailException` into `EmailException(\"email:Email address failed validation\")`, which is also a 400 (`ManageUsersApiExceptionHandler.kt:124-129`).\n\n**Difference**\nA disallowed domain gives a 409 or 400 that tells the admin the email is invalid. A missing role gives a 403 that looks like an authorisation failure on the admin's own action.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/ValidationController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/VerifyEmailDomainService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\"]}\n```"
+}

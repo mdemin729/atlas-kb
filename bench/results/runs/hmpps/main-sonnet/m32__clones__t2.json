@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m32",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:33:52.511Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1239885,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2016,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002146
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3928,
+      "cacheRead": 93259,
+      "cacheWrite": 18786,
+      "costUsd": 0.12377389999999999
+    }
+  },
+  "firstCallCacheRead": 5695,
+  "wallMs": 26196,
+  "durationMs": 25621,
+  "durationApiMs": 25920,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today a failed audit send makes the admin see a 500 error page, even though the change has already been saved. I checked the library and the UI code. I did not run anything, so the 500 comes from reading the code. I also didn't check the AWS SDK's error shape, so I'm assuming its errors carry no `status` or `responseStatus` field.\n\n**What happens today**\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). When the SQS send fails, the catch block rethrows (`:168-170`) without logging.\n- `AuditService.logAuditEvent` passes `messageOptions` through to `sendMessage` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts:86-87`).\n- `AuditService.logPageView` takes no options and calls `sendMessage` with the defaults (`AuditService.ts:111-115`). A page-view audit therefore always throws on failure, and the caller can't change that.\n- `hmpps-manage-users` builds one shared instance with `AuditServiceFactory.createInstance(config.sqs.audit, logger)` (`hmpps-manage-users/server/services/index.ts:20`).\n- Most call sites `await` the audit call with no try/catch and no options. Examples:\n  - `selectRolesHandlers.ts:86-92` audits after `rolesAdder` has already succeeded.\n  - `selectRolesHandlers.ts:52` is a view event.\n  - `userDetailsHandlers.ts:33` is a page view.\n  - `auditSearchRequest.ts:17`.\n  - `downloadMiddleware.ts:23`.\n- Express is `^5.3.0` (`hmpps-manage-users/package.json:50`), so a rejected async handler goes to the error handler. In `hmpps-manage-users/server/errorHandler.ts:13`, `status = error.status ?? error.responseStatus` is undefined for an SQS error. The handler then calls `res.status(status || 500)` and renders `pages/error` (`errorHandler.ts:26-28`). The user sees a **500**. A 401 or 403 would instead redirect to sign-out (`errorHandler.ts:15-17`), but that doesn't apply to SQS errors.\n\n**What to change**\n1. **Ordinary events (UI only).** Pass `{ logOnError: true, throwOnError: false }` at every `logAuditEvent` call site. That is about 40 files, so it's better to put it in one place. Either wrap the shared instance in `services/index.ts` with a small best-effort adapter, or add a helper. Don't rely on each call site remembering the options.\n2. **Page views (library change, or a wrapper).** `logPageView` has no way to pass `messageOptions`, so the UI can't make it best-effort through the library as written.\n   - **Preferred:** add an optional `messageOptions` parameter to `AuditService.logPageView` and forward it to `sendMessage`. Then publish a new `@ministryofjustice/hmpps-audit-client` version and bump it from 2.1.0 in `hmpps-manage-users/package.json:37`.\n   - **Without a library change:** wrap `logPageView` in the UI with try/catch and log the error.\n   - Either way, the failure has to be caught or logged *somewhere* in the UI; the library's `logOnError` only helps once `logPageView` forwards it.\n3. **Tests.** The UI tests use `createAuditServiceMock` in `server/routes/testutils/routerTestHelpers.ts`. Update them to match, and add a case where the audit call rejects but the response is still a success.\n\n**Not established**\n- I didn't check whether the published 2.1.0 package matches the cloned source.\n- I didn't check whether the AWS SDK sets `status` on its errors.\n- I didn't check the `Page.VIEW_*` routers individually, such as `groups/listRouter.ts`.\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-manage-users\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\", \"hmpps-manage-users/server/routes/userCommon/userDetailsHandlers.ts\", \"hmpps-manage-users/server/middleware/auditSearchRequest.ts\", \"hmpps-manage-users/package.json\"]}\n```"
+}

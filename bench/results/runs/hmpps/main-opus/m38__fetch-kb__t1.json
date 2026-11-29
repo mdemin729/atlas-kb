@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m38",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:51:02.489Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.17561759999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1990,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000211
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 2924,
+      "cacheRead": 77033,
+      "cacheWrite": 12683,
+      "costUsd": 0.17540660000000002
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 33047,
+  "durationMs": 32415,
+  "durationApiMs": 32406,
+  "numTurns": 11,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Glob": 1,
+    "Read": 4,
+    "Grep": 4
+  },
+  "fetched": [
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "All of this lives in **token-verification-api**. The service keeps a list of active JWT ids in Redis.\n\n**Storage and lifetime**\n- Each token is saved as a `Token` entity using `@RedisHash(value = \"token\", timeToLive = 86400)`. Its fields are `jwtId` (the `@Id`), `authJwtId` and `subject`, and the last two are `@Indexed` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15-23`).\n- Every entry expires after 24 hours, no matter what `exp` the token itself carries.\n- Redis repositories are switched on in `TokenVerificationApplication.kt:19-21`. Keyspace notifications are blank by default, because ElastiCache doesn't support them, and set to `Ex` only in `application-local-redis.yml:3`.\n\n**How a token is identified**\n`TokenService.validateJwt` decodes the token with the configured `JwtDecoder`, which checks the signature and expiry. It then requires non-blank `jti` and `sub` claims and throws `ValidationException` if either is missing (`service/TokenService.kt:59-75`). The `jti` is the Redis key. `authJwtId` groups all the tokens that come from one auth session.\n\n**Endpoints** (`resource/TokenResource.kt`). Every non-public path needs an authenticated bearer JWT (`config/ResourceServerConfiguration.kt:38`).\n- `POST /token?authJwtId=…`, body = access JWT. Needs `ROLE_AUTH_TOKEN_VERIFICATION` (`TokenResource.kt:65-69`). It saves `Token(jti, authJwtId, sub)` (`TokenService.kt:24-30`).\n- `POST /token/refresh?accessJwtId=…`, body = refresh JWT. Same role (`TokenResource.kt:72-79`). It looks up the access token by `accessJwtId` and saves the refresh token under that token's `authJwtId`. If the access token isn't stored, nothing is saved and no error is returned (`TokenService.kt:32-40`).\n- `DELETE /token?authJwtId=…`. Same role. It deletes every token found by `findByAuthJwtId` (`TokenService.kt:42-47`).\n- `DELETE /token/self`. Needs no role, only authentication. It deletes the caller's own token by its `jti` (`TokenResource.kt:88-93`, `TokenService.kt:49-57`).\n- In all three role-protected calls, spaces in the id parameter are turned back into `+` (`TokenResource.kt:95`).\n\n**Verify**\n- `POST /token/verify` needs no role. It checks the request body, or the caller's own bearer token if the body is empty (`TokenResource.kt:56-62`).\n- It returns `TokenDto(active)`: `true` if the `jti` is in Redis. If the token is well-formed and validly signed but its `jti` isn't stored (never added, revoked, or past the 24-hour TTL), it returns **HTTP 200 with `{\"active\": false}`** (`TokenService.kt:15-22`, `TokenResource.kt:99`).\n- A token that fails decoding (bad signature or expired) or lacks `jti`/`sub` gets a **400** instead, through `TokenVerificationExceptionHandler`, which handles `ValidationException` and `BadJwtException` (`config/TokenVerificationExceptionHandler.kt:13-36`).\n\n**Not established:** none of the listed repositories at these commits showed which service calls the add, refresh and revoke endpoints. It is presumably the HMPPS auth server, which isn't in this set. I also didn't confirm whether decode failures other than `BadJwtException` (such as a JWKS fetch error) map to 400.\n\n```json\n{\"repos\": [\"token-verification-api\"], \"files\": [\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/TokenVerificationApplication.kt\", \"token-verification-api/src/main/resources/application-local-redis.yml\"]}\n```"
+}

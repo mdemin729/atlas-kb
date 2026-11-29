@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m01",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:56:13.028Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.41814780000000007,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2036,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021360000000000001
+    },
+    "claude-opus-5-5": {
+      "input": 28,
+      "output": 6060,
+      "cacheRead": 260551,
+      "cacheWrite": 30564,
+      "costUsd": 0.41793420000000003
+    }
+  },
+  "firstCallCacheRead": 4431,
+  "wallMs": 68178,
+  "durationMs": 67510,
+  "durationApiMs": 66474,
+  "numTurns": 30,
+  "modelCalls": 14,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 12,
+    "Read": 13,
+    "Glob": 1
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Only hmpps-external-users-api decides whether a domain is accepted. It checks for a duplicate first, then checks a configured list of excluded domains, and rejects either case with HTTP 409. The UI only checks field lengths, and manage-users-api only checks bean validation and forwards the request.\n\n**Role.** Every layer requires `ROLE_MAINTAIN_EMAIL_DOMAINS`:\n- UI: `authRoleGuardMiddleware([AuthRole.MAINTAIN_EMAIL_DOMAINS])` at `hmpps-manage-users/server/routes/emailDomains/createRouter.ts:31`\n- manage-users-api: `@PreAuthorize` at `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/EmailDomainController.kt:86`\n- external-users-api: `@PreAuthorize` at `hmpps-external-users-api/.../resource/EmailDomainController.kt:37`\n\nThe user's token is passed along at each hop (`asUser(token)`, `manageUsersApiClient.ts:105`; `externalUsersUserWebClientUtils`, `EmailDomainApiService.kt:13,20`).\n\n**Validation.**\n- **UI** (`POST /create-email-domain`, `validateFormOrRedirect`, `createRouter.ts:19-26,50`; `server/presentation/validation/emailDomainValidation.ts:3-31`):\n  - name is required and must be 6 to 100 characters\n  - description is required and must be 2 to 200 characters\n- **Both APIs** (`CreateEmailDomainDto`, `@Valid`; manage-users-api `EmailDomainController.kt:137-150`, external-users-api `EmailDomainController.kt:66-77`):\n  - `@NotBlank` name, `@Size(6..100)`\n  - description is optional, maximum 200\n- **Database:** `name varchar(100)` with constraint `email_domain_name_unique`, and `description varchar(200)` (`hmpps-external-users-api/src/main/resources/db/migration/auth/V1_0__create_tables.sql:121-129`).\n\n**Decision.** `EmailDomainService.addDomain` (`hmpps-external-users-api/.../service/EmailDomainService.kt:41-53`) runs two checks:\n1. It adds a `%` prefix if missing, then `findByName`. A match throws `EmailDomainAdditionBarredException(name, \"already exists\")`.\n2. `EmailDomainExclusions.contains(name)` (`config/EmailDomainExclusions.kt:10`) does an exact, case-sensitive match against `application.email.domain.exclude` (`application.yml:82`). That list includes `gmail.com`, `hotmail.com`, `yahoo.co.uk` and others. A match throws with \"is present in the excluded list\".\n\nNeither check normalises case, and neither treats `gmail.com` and `%gmail.com` as the same for the exclusion check. Whether other environments override `application.email.domain.exclude` is not visible in this repository.\n\n**Storage.** The domain is saved as `EmailDomain(name = \"%<domain>\", description)` in table `email_domain` (`repository/entity/EmailDomain.kt:8-17`). When it is read back, the `%` and a leading `.` are removed (`EmailDomainService.kt:70`). A `EmailDomainCreateSuccess` telemetry event is recorded (`EmailDomainController.kt:43`). The UI then writes the `CREATE_EMAIL_DOMAIN` audit event (`createRouter.ts:66-72`).\n\n**What the admin sees.**\n- The exception handler returns 409 with `userMessage` set to the exception message (`HmppsExternalUsersApiExceptionHandler.kt:190-202`).\n- manage-users-api passes the status and body through unchanged (`ManageUsersApiExceptionHandler.kt:65-76`).\n- The UI redirects back to the form with what was typed still filled in. A GOV.UK error summary titled \"There is a problem\" (`create.njk:22-26`) shows, linked to `#name`, one of:\n  - \"Unable to add email domain: Email domain gmail.com is present in the excluded list\"\n  - \"Unable to add email domain: Email domain <name> already exists\"\n- The UI falls back to \"This email domain already exists\" only if `userMessage` is missing (`createRouter.ts:59-62`).\n- Any other API error, such as a 400 validation failure, is re-thrown and reaches the generic error page. I did not check exactly what that page shows.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\", \"hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/EmailDomainController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/EmailDomainService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/EmailDomainExclusions.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/resources/application.yml\"]}\n```"
+}

@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m22",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:52:25.179Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1545012,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2061,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022009999999999998
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 5892,
+      "cacheRead": 74971,
+      "cacheWrite": 21960,
+      "costUsd": 0.1542811
+    }
+  },
+  "firstCallCacheRead": 5503,
+  "wallMs": 35187,
+  "durationMs": 34596,
+  "durationApiMs": 34516,
+  "numTurns": 21,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 4,
+    "Grep": 11,
+    "Read": 5
+  },
+  "fetched": [
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Next is the write-up. I've read the starter, both publishers and the audit listener.\n\n**Path:** the publishing service builds an `HmppsAuditEvent` and `HmppsAuditService.publishEvent` sends it to its `audit` SQS queue. hmpps-audit-api listens on `auditqueue`. The two queues are the same physical queue only if the provisioning matches, and I couldn't establish that from these repos.\n\n**Starter configuration**\n- The `HmppsAuditService` bean exists only if `hmpps.sqs.queues` has a queue whose id is exactly `audit` (`AUDIT_ID`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt:36`). The bean is defined at `HmppsSqsConfiguration.kt:115-122` and gated by `ConditionalOnAuditQueueDefinition` (`:140-147`).\n- The bean is `@ConditionalOnMissingBean`. It takes `spring.application.name` as the default service name.\n- When an `audit` queue is defined, the starter also drops the `hmppsQueueResource` bean if `audit` is the only queue (`ConditionalOnNonAuditQueueDefinition`, `:130-138`).\n\n**What goes on the queue** (`hmpps-spring-boot-sqs/.../audit/HmppsAuditService.kt:34-42`)\n- The body is the JSON of `HmppsAuditEvent` (`:78-87`). Its fields are `what`, `subjectId`, `subjectType`, `correlationId`, `when`, `who`, `service` and `details`.\n- `when` defaults to `Instant.now()`. `subjectId`, `subjectType`, `correlationId` and `details` default to null. `what`, `who` and `service` are required.\n- The only message attribute is `eventType=\"hmpps-audit-event\"`, as a String. `noTracing` is not set (`HmppsQueueService.kt:370-373`).\n- There is no retry or back-off in `publishEvent`: it is a single `sendMessage(...).await()`. A failure propagates to the caller.\n\n**Values each service sets**\n- **manage-users-api** (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:99-114`):\n  - It calls `publishEvent` inside `runBlocking`.\n  - `what` is the `event` argument, whose value comes from callers I didn't trace.\n  - `who` is `message.requestedBy`, `subjectId` is the username, and `subjectType` is `\"USERNAME\"`.\n  - `correlationId` is null and `service` is `\"hmpps-manage-users-api\"`.\n  - `details` is JSON with `role`, `bulkUserJobId`, `jiraReference` and `error`.\n  - Config is `audit: asyncQueueClient: true` in `application.yml:190`. `application-dev.yml:86-89` adds `queueName: audit-queue` and `dlqName: auditDlq`. Helm injects `HMPPS_SQS_QUEUES_AUDIT_QUEUE_NAME` from the `sqs-hmpps-audit-secret` secret.\n- **external-users-api** (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:201-210`):\n  - `publishEvent` is called from a suspend function.\n  - `what` is `\"ADD_ROLE\"`, `who` is `maintainerName`, `subjectId` is the user UUID, and `subjectType` is `\"USER_ID\"`.\n  - `correlationId` is null and `service` is `\"hmpps-external-users-api\"`.\n  - `details` is the JSON of `AddedRoles(roleCodes)`.\n  - The `audit` queue is declared in `application-dev.yml:23-24` (`audit-queue`) and `application-localstack.yml:4-6`. I found no non-dev `audit` entry in its `src/main/resources`.\n\n**How hmpps-audit-api reads it**\n- `HMPPSAuditListener.onAuditEvent` is an `@SqsListener(\"auditqueue\", factory = \"hmppsQueueContainerFactoryProxy\")` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21-30`).\n- It takes the body as a `String`. It does not use the `eventType` attribute.\n- If `subjectType` is missing or null, it sets it to `\"NOT_APPLICABLE\"` (`:56-65`).\n- It deserialises the body into `AuditEvent`. A `details` value that isn't valid JSON is wrapped as `{\"details\":\"...\"}` (`:67-72`).\n- It then calls `auditServiceFactory.getAuditService(AuditEventType.STAFF).saveAuditEvent(...)`.\n- The queue is declared in `application.yml:119` with `asyncQueueClient: true`. `application-dev.yml:32` names it `mainQueue`.\n\n**Not established**\n- The production queue names and the AWS or Helm wiring that makes the publishers' `audit` queue the same queue as audit-api's `auditqueue`.\n- Whether the SQS client behind `HmppsQueue.sqsClient` is the async one that `.await()` needs. I assumed it is, given `asyncQueueClient: true`.\n- The `AuditEvent` model fields, which I didn't read.\n\n```json\n{\"repos\": [\"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-manage-users-api/src/main/resources/application-dev.yml\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\", \"hmpps-external-users-api/src/main/resources/application-dev.yml\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\"]}\n```"
+}

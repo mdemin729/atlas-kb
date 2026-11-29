@@ -1,0 +1,53 @@
+{
+  "suite": "pilot",
+  "run": "pilot1",
+  "task": "p04",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-fable-5-2",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T18:34:15.417Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-fable-5-2",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.42666689999999996,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1741,
+      "output": 196,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002721
+    },
+    "claude-fable-5-2": {
+      "input": 10,
+      "output": 3905,
+      "cacheRead": 62654,
+      "cacheWrite": 16099,
+      "costUsd": 0.42639479999999996
+    }
+  },
+  "firstCallCacheRead": 6849,
+  "wallMs": 34169,
+  "durationMs": 33573,
+  "durationApiMs": 34558,
+  "numTurns": 19,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Read": 12,
+    "Grep": 4,
+    "Glob": 2
+  },
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Why the hook reaches routes outside the plugin**\n\n- `@fastify/cors` exports `fp(fastifyCors, { fastify: '5.x', name: '@fastify/cors' })` (`fastify-cors/index.js:311`).\n- `fastify-plugin` sets `fn[Symbol.for('skip-override')] = options.encapsulate !== true` (`fastify-plugin/index.js:53`).\n- Fastify's `override` sees that flag and returns the parent instance instead of creating a child (`fastify/lib/plugin-utils.js:62`, `fastify/lib/plugin-override.js:32-35`). So inside the plugin, `fastify` is the root instance.\n- `fastify.addHook('onRequest', handleCors)` (`fastify-cors/index.js:63`) therefore lands in the root `kHooks` and is copied to every child (`fastify/fastify.js:651-653`).\n- Each route builds its hook arrays from `this[kHooks]` at `preReady` (`fastify/lib/route.js:394-399`), so routes declared before the plugin loaded also get the hook.\n\n**Which route matches**\n\nThe plugin registers `fastify.options('*', …)` on the root (`fastify-cors/index.js:78`). With only GET and POST routes defined by the app, this wildcard is the only OPTIONS route. The matching itself happens in the `find-my-way` router, which is outside these repositories, so I could not confirm it in source.\n\n**Who sends the response**\n\nThe hook does, not the route handler.\n\n1. The route's `onRequest` hooks run first (`fastify/lib/route.js:595-601`), calling `addCorsHeadersHandler`.\n2. With default options (`origin: '*'`, `preflight: true`, `strictPreflight: true`, `preflightContinue: false`), it sets `Access-Control-Allow-Origin`, then the preflight headers (`fastify-cors/index.js:190-201`).\n3. It sends `204` with `Content-Length: 0` and returns without calling `next` (`fastify-cors/index.js:203-211`).\n4. Because `next` is never called, the hook runner stops (`fastify/lib/hooks.js:234-250`), and later hooks and the wildcard handler never run.\n\nTwo variations:\n\n- A preflight missing `Origin` or `Access-Control-Request-Method` gets `400 Invalid Preflight Request` from the hook (`fastify-cors/index.js:194-196`).\n- Only with `preflightContinue: true` does the wildcard handler's `reply.send()` run (`fastify-cors/index.js:85`).\n\n**When `origin` resolves to `false`**\n\n- The hook calls `next()` before adding any CORS headers and before setting `req.corsPreflightEnabled` (`fastify-cors/index.js:181-183`).\n- The lifecycle continues into the wildcard handler, where the flag still has its decorated default `false` (`fastify-cors/index.js:45`), so it calls `reply.callNotFound()` (`fastify-cors/index.js:79-82`).\n- `notFound` swaps the route context for the 404 context, runs that context's `preHandler` hooks, then the not-found handler (`fastify/lib/reply.js:1053-1072`).\n- The client gets a 404 with no CORS headers. `onRequest` hooks are not re-run.\n\n```json\n{\"repos\": [\"fastify\", \"fastify-plugin\", \"fastify-cors\"], \"files\": [\"fastify-cors/index.js\", \"fastify-plugin/index.js\", \"fastify/lib/plugin-override.js\", \"fastify/lib/plugin-utils.js\", \"fastify/fastify.js\", \"fastify/lib/route.js\", \"fastify/lib/hooks.js\", \"fastify/lib/reply.js\"]}\n```"
+}

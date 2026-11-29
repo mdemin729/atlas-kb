@@ -1,0 +1,68 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m34",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:19:49.397Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1084823,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1604,
+      "output": 175,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002479
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2682,
+      "cacheRead": 69784,
+      "cacheWrite": 18603,
+      "costUsd": 0.10823440000000001
+    }
+  },
+  "firstCallCacheRead": 5784,
+  "wallMs": 22664,
+  "durationMs": 21929,
+  "durationApiMs": 22565,
+  "numTurns": 8,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The API is `hmpps-manage-users-api`. The Manage Users UI (`hmpps-manage-users`) is only the client. I did not read the SQS listener that consumes the job event, so how items are processed after publishing is not covered.\n\n**Rules applied to the upload**\n\n`POST /bulk-jobs/user-role-additions` is multipart with parts `userCsv` and `bulkJobDetails` (`BulkJobsController.kt:42-58`).\n- The caller needs `ROLE_MANAGE_USER_BULK_JOBS` (`BulkJobsController.kt:43`).\n- `jiraReference` must be present, then be 4–266 characters. `roles` must be non-empty. Required checks run before Format checks (`BulkJobsController.kt:143-154,266`).\n- The CSV file must not be empty, and its filename must end in `.csv` (case-insensitive) (`BulkJobsController.kt:121-128`). Otherwise it throws a `ValidationException`.\n- Every CSV row must have exactly one column. A first row equal to `userId` (case-insensitive) is dropped as a header. At least one user row must remain (`BulkUserJobService.kt:165-187`). Values are trimmed.\n\nI found no cap on the number of rows, no de-duplication of users or roles, and no check that the roles exist at creation time.\n\n**Number of work items**\n\nOne item is created per user and role pair, so the count is users × roles (`BulkUserJobService.kt:121-125`). The job and all its items are saved in one `@Transactional` method (`BulkUserJobService.kt:47-58`).\n\n**Very large jobs**\n\nLarge jobs are not rejected. If the item count is above `application.bulk-jobs.throttling.large-batch-warning-threshold`, the service emits a warning after the transaction commits (`BulkUserJobService.kt:130-163`). That is a `BulkRoleAssignmentLargeBatch` telemetry event plus a `log.warn`. The threshold is 5000 in `application.yml:126`, and the service requires it to be positive (`BulkUserJobService.kt:38-40`).\n\n**Queue unavailable**\n\n- After commit, `publishAfterCommit` calls `BulkJobPublisher.publishBulkUserJobEvent` (`BulkUserJobService.kt:60-79`). This sends one SQS message, `BulkUserJobEvent(jobId)`, to the `bulkuserjobqueue` queue (`BulkJobPublisher.kt:18-37`).\n- If publishing fails, the exception is caught and logged. The caller still gets 202 with the job id, and the job and its items stay persisted (`BulkUserJobService.kt:66-72`).\n- `BulkUserJobReconciler` is scheduled with `reconciliation-interval: PT5M` (`application.yml:117`). It calls `BulkUserJobReconciliationService.reconcileBulkJob` for each incomplete job.\n- That method republishes stale `CLAIMED` items and `PUBLISHED` items. It processes `CREATED` items whose job was requested before the stale threshold. It then marks the job complete once every item is terminal (`BulkUserJobReconciliationService.kt:26-34,62-86`).\n- If a transaction synchronisation isn't active, the publish happens inline, and a failure there is not caught (`BulkUserJobService.kt:76-78`).\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/scheduled/BulkUserJobReconciler.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\"]}\n```"
+}

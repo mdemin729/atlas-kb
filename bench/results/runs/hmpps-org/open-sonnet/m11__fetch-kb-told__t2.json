@@ -1,0 +1,75 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m11",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:55:35.343Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1637624,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1634,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017590000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 4744,
+      "cacheRead": 138985,
+      "cacheWrite": 25553,
+      "costUsd": 0.1635865
+    }
+  },
+  "firstCallCacheRead": 6649,
+  "wallMs": 33850,
+  "durationMs": 33264,
+  "durationApiMs": 33267,
+  "numTurns": 18,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 9,
+    "mcp__workspace__list_repositories": 1,
+    "Read": 3
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Caller identity decides which token goes to nomis-user-roles-api, and that service applies the local-admin restriction.\n\n**Entry point.** `GET /prisonusers/search` is `UserSearchController.getUsers` in `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt:63`. It requires `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN`, `ROLE_MAINTAIN_ACCESS_ROLES` or `ROLE_STAFF_SEARCH`. It builds a `PrisonUserFilter` (`UserController.kt:131-143`) and calls `UserService.findUsersByFilter` (`service/prison/UserService.kt:156`). That calls `adapter/nomis/UserApiService.findUsersByFilter` (`UserApiService.kt:229`).\n\n**Which token is sent.** `UserApiService.kt:230-237` picks the client:\n- **`serviceWebClientUtils`:** used when the caller has `ROLE_STAFF_SEARCH` and has neither `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN` nor `ROLE_MAINTAIN_ACCESS_ROLES`. The qualifier is `nomisWebClientUtils`, and the bean is built with `getWebClient(builder, authorizedClientManager)` (`config/NomisWebClientConfiguration.kt:25,40`). I did not read the body of `getWebClient`, so I infer a system client-credentials token rather than having confirmed it.\n- **`userWebClientUtils`:** used for everyone else. The qualifier is `nomisUserWebClientUtils`, and the bean uses `getWebClientWithCurrentUserToken` (`NomisWebClientConfiguration.kt:31,46`). That forwards the caller's own bearer token, taken from `UserContext.getAuthToken()` (`config/AbstractWebClientConfiguration.kt:188`).\n\n**Translation to the NOMIS request.** The call is `GET /users` on nomis-user-roles-api, with `mapPrisonUserFilterToMap(filter) + mapPageRequest(pageRequest)` as query parameters (`UserApiService.kt:238-242`).\n- Filter names:\n  - `nameFilter` is `filter.name`.\n  - `status` is dropped when it is `ALL`.\n  - `activeCaseload` and `caseload` are `activeCaseloadId` and `caseloadId`.\n  - `accessRoles` is `roleCodes` joined with commas, and is omitted when empty.\n  - `nomisRole`, `inclusiveRoles` and `showOnlyLSAs` are passed through. The two booleans are sent only when true (`UserApiService.kt:266-275`).\n- Paging: `page` is `pageNumber`, `size` is `pageSize`, and `sort` is a list of `property,DIRECTION` (`UserApiService.kt:277-281`). The default sort is `lastName`, `firstName` ascending.\n- `localAdministratorUsername` is set in the manage-users-api controller (`UserController.kt:134`, `:341`). It is not in the query map, so it is never sent downstream.\n\n**Who restricts a local admin.** nomis-user-roles-api does.\n- `UserResource.getUsers` (`nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt:358-445`) sets `localAdministratorUsername` from `localAdministratorUsernameWhenNotCentralAdministrator` (`:589`). That is null if the token has `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN` or `ROLE_NOMIS_MANAGE_USERS__USER_ACCOUNTS__RO`. Otherwise it is the username in the token.\n- `UserSpecification.kt:70` and `:176` then limit results to users administered by that username.\n\n**Consequences and gaps.**\n- A `ROLE_STAFF_SEARCH`-only caller sends a service token, so the username is not in the token. It is also not a central-admin role holder unless the service token itself carries `ROLE_NOMIS_MANAGE_USERS__USER_ACCOUNTS__RO`. I did not verify which roles that token has, so I cannot say whether such callers are filtered or see everyone.\n- manage-users-api also computes a username filter that is never used, which is misleading.\n- I did not read the Manage Users UI code, so I did not check how it calls this endpoint.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/specification/UserSpecification.kt\"]}\n```"
+}

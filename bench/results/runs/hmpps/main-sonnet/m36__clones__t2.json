@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m36",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:41:22.841Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0614423,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1965,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020700000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2670,
+      "cacheRead": 38433,
+      "cacheWrite": 7668,
+      "costUsd": 0.0612353
+    }
+  },
+  "firstCallCacheRead": 5644,
+  "wallMs": 19719,
+  "durationMs": 19161,
+  "durationApiMs": 19473,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The endpoint is `POST {username}/authenticate` in nomis-user-roles-api. It checks the password only and ignores account status.\n\n**Role:** the caller needs `ROLE_MANAGE_NOMIS_USER_ACCOUNT`. This is enforced by `@PreAuthorize(\"hasRole('ROLE_MANAGE_NOMIS_USER_ACCOUNT')\")` at `nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserManagementResource.kt:353`. The handler is at `:354-365`, and the request body is an `Authentication` object with a `password` field.\n\n**Where the stored password comes from:** `UserService.authenticateUser` (`service/UserService.kt:773`) loads the `UserPassword` entity through `userPasswordRepository.findByIdOrNull(username)`. That entity maps the Oracle table `SYS.\"USER$\"`. `NAME` is the id and the `SPARE4` column is the password (`jpa/UserPassword.kt:9-16`). The service then calls `passwordEncoder.matches(password, stored)`. The injected `PasswordEncoder` is declared at `UserService.kt:75`. `OracleSha1PasswordEncoder` is the only encoder implementation I found, so it is presumably the one injected. I did not trace the bean wiring.\n\n**Hash scheme and stored format:** this is Oracle's salted SHA-1 (`config/OracleSha1PasswordEncoder.kt:11-37`).\n- The stored value is `S:` + 40 uppercase hex characters of SHA-1 + 20 uppercase hex characters of salt, 62 characters in all.\n- The digest is SHA-1 over the password's bytes followed by the salt decoded from hex.\n- `matches` takes the salt from characters 42 to 62 (`:53-57`). It re-digests the raw password with that salt and compares the whole string.\n- The comparison is a length-aware, constant-time-style loop in `config/PasswordEncoderUtils.kt:34-46`.\n- If the stored value is null or shorter than 62 characters, the salt becomes `\"\"`. The re-digested string then can't equal the stored value, so the check returns false.\n\n**Wrong password:** `authenticateUser` returns false and the controller throws `UnauthorisedException(\"User with username $username failed authentication\")` (`UserManagementResource.kt:362-363`). `NomisUserRolesApiExceptionHandler.kt:310-317` turns that into HTTP 401 with an `ErrorResponse` body whose status is 401. A correct password returns an empty 200. An unknown username also gives 401, because the stored password is null.\n\n**Account status:** the check does not look at it. `authenticateUser` reads only the password column. It never looks at locked or expired status, which would live in the account-detail data. A locked or expired account with the right password therefore still gets 200. If callers need a status check, they must do it separately. I did not look at how callers such as hmpps-manage-users-api use this endpoint.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserManagementResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPassword.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/OracleSha1PasswordEncoder.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/PasswordEncoderUtils.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\"]}\n```"
+}

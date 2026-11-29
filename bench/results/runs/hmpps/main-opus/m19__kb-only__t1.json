@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m19",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:16:03.179Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.282451,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2011,
+      "output": 17,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020960000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 20,
+      "output": 3456,
+      "cacheRead": 138807,
+      "cacheWrite": 23160,
+      "costUsd": 0.28224140000000003
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 42605,
+  "durationMs": 42031,
+  "durationApiMs": 42400,
+  "numTurns": 13,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__atlas__search": 8,
+    "mcp__atlas__read_page": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I could confirm most of this. Two things I couldn't check in code: the exact query string the aggregator's adapter builds, and where its current default of 10 is set.\n\n**What the aggregator sends today**\n\n`hmpps-manage-users-api` serves `GET /externalusers/search` in `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt:120-187`. It passes the call through to hmpps-external-users-api's `GET /users/search` using `adapter/external/UserSearchApiService.kt`. That upstream endpoint (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt:264`) accepts only `name`, `roles`, `groups`, `status` (`ACTIVE`/`INACTIVE`/`ALL`), `page` and `size`. The UI already sends those same fields to the aggregator (`hmpps-manage-users/server/data/manageUsersApiClient.ts:126-159`), and it asks for page size 20. I couldn't confirm the exact parameter names the adapter writes.\n\n**Page size 20 by default: aggregator only**\n\n`size` is already passed upstream, so this change belongs in `UserSearchController.kt` in the aggregator. Raise its default to 20, for example on its `@PageableDefault` or `@RequestParam(defaultValue=…)`, then check that the adapter keeps passing `size` through. Clients that send `size` explicitly won't notice.\n\n**Sort order: needs hmpps-external-users-api work**\n\nThe order is fixed in the SQL. `repository/UserFilter.kt` always appends `ORDER BY u.last_name, u.first_name LIMIT size OFFSET offset`. `service/UserSearchService.findUsers` uses `defaultSortOrder()` only to label the returned `PageImpl` as sorted, and nothing reads a client sort. If the aggregator accepted `sort` on its own, it would be silently ignored. So you need to:\n- add a `sort` input to `UserController.kt:264`;\n- map sort properties to columns through a whitelist in `UserFilter`, as `RoleFilter` does (`roleName` → `r.role_name`), so sort input can't inject SQL;\n- keep last/first name as the fallback;\n- then forward `sort` from the aggregator.\n\nBe aware that `UserFilter` writes values straight into the SQL string. Role and group codes aren't escaped, so any new input must use the whitelist.\n\n**Group-manager restriction**\n\nThis is enforced only in hmpps-external-users-api, in `UserSearchService.limitGroupSearchCodesByUserAuthority` (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserSearchService.kt`). For a caller without `ROLE_MAINTAIN_OAUTH_USERS`, it cuts the requested group codes down to the caller's own groups. A caller with neither role would get an empty list, which means an unrestricted search. In practice `@PreAuthorize` on `/users/search` already requires `MAINTAIN_OAUTH_USERS` or `AUTH_GROUP_MANAGER`.\n\nThe aggregator doesn't filter by group itself; it forwards the caller's JWT. The UI only offers the user's own groups via `/externalusers/me/assignable-groups`, but that is just what the screen shows, not a security check. Neither change affects this restriction.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-manage-users\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserSearchApiService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserSearchService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserFilter.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserSearchRepository.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/RoleFilter.kt\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\"]}\n```"
+}

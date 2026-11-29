@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m27",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:48:53.791Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1285368,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2060,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021650000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 4104,
+      "cacheRead": 51523,
+      "cacheWrite": 20527,
+      "costUsd": 0.1283203
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 26198,
+  "durationMs": 25507,
+  "durationApiMs": 25698,
+  "numTurns": 15,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 4,
+    "Grep": 7,
+    "Read": 3
+  },
+  "fetched": [
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Renaming `audit` to `auditqueue` would break auditing in both services. The sender's queue id doesn't have to match the one hmpps-audit-api uses, and `audit` is the id the library requires.\n\n**What breaks**\n- hmpps-spring-boot-sqs hard-codes the id: `AUDIT_ID = \"audit\"` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt:36`).\n- `HmppsAuditService` is only created when a queue with that id exists (`HmppsSqsConfiguration.kt:117-122` and `:140-147`). After the rename the bean disappears.\n- Anything that injects `HmppsAuditService` then fails at startup. That covers `BulkUserJobItemRoleAssignmentService` in hmpps-manage-users-api and `UserRoleService` in hmpps-external-users-api. Their unit tests mock the class, so they won't catch it.\n- If it were created anyway, `findByQueueId(AUDIT_ID)` (`HmppsAuditService.kt:27`) would not find the queue.\n\n**hmpps-manage-users-api**\n- The queue is defined in `src/main/resources/application.yml:190` (`audit: asyncQueueClient: true`).\n- It is also defined in `application-dev.yml:86` and `src/test/resources/application-test.yml:96`.\n- It has two other queues, `bulkuserjobqueue` and `bulkuserjobitemqueue`. `ConditionalOnNonAuditQueueDefinition` treats the renamed queue as a normal one (`HmppsSqsConfiguration.kt:130-137`). That has two effects:\n  - The queue-admin resource would then expose purge for the audit queue. The library currently excludes it via `findQueueToPurge`, which checks `it.id != AUDIT_ID` (`HmppsQueueService.kt:299`).\n  - Spring would also try to build a listener container for it, which would be wrong for a send-only queue.\n\n**hmpps-external-users-api**\n- The queue is defined in `src/main/resources/application-dev.yml:23`, `application-localstack.yml:4` and `src/test/resources/application-test.yml:49`.\n- Its only queue is the audit one. With no queue named `audit`, the `HmppsAuditService` bean and the queue-admin endpoints would both be missing.\n\n**Configuration outside the YAML**\n- Helm values carry the id as an environment-variable name. Both services map `sqs-hmpps-audit-secret` to `HMPPS_SQS_QUEUES_AUDIT_QUEUE_NAME`:\n  - `hmpps-manage-users-api/helm_deploy/hmpps-manage-users-api/values.yaml:110`\n  - `hmpps-external-users-api/helm_deploy/hmpps-external-users-api/values.yaml:42`\n- These would have to become `HMPPS_SQS_QUEUES_AUDITQUEUE_QUEUE_NAME`, or the queue name would never be injected.\n- I could not see the Cloud Platform environments repo that provisions that secret. Any local-stack or test setup that looks up `\"audit\"` by id would need the same change.\n\n**Does the id have to match hmpps-audit-api?**\nNo. The id is only a local key into `hmpps.sqs.queues`. hmpps-audit-api uses `auditqueue` as its own key (`hmpps-audit-api/src/main/resources/application-dev.yml:31`). What the services must share with it is the physical queue name, from `queueName` or the secret. For example, dev uses `audit-queue` here (`hmpps-manage-users-api/src/main/resources/application-dev.yml:87`). hmpps-audit-api's dev config lists `Digital-Prison-Services-dev-hmpps_audit_queue` in `helm_deploy/values-dev.yaml:30`. I could not confirm how those two names relate.\n\nMy recommendation is not to rename. If you want consistency, change hmpps-audit-api's key instead.\n\n```json\n{\"repos\":[\"hmpps-spring-boot-sqs\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\",\"hmpps-audit-api\"],\"files\":[\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\",\"hmpps-manage-users-api/src/main/resources/application.yml\",\"hmpps-manage-users-api/helm_deploy/hmpps-manage-users-api/values.yaml\",\"hmpps-external-users-api/src/main/resources/application-dev.yml\",\"hmpps-external-users-api/helm_deploy/hmpps-external-users-api/values.yaml\",\"hmpps-audit-api/src/main/resources/application-dev.yml\"]}\n```"
+}

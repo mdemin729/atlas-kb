@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m20",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:30:52.346Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.23616459999999997,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1589,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017240000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 5256,
+      "cacheRead": 168322,
+      "cacheWrite": 41642,
+      "costUsd": 0.23599219999999999
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 37768,
+  "durationMs": 37099,
+  "durationApiMs": 37279,
+  "numTurns": 19,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "Grep": 7,
+    "Read": 10
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Every call to NOMIS `GET /users/{username}` from `hmpps-manage-users-api` goes through `adapter/nomis/UserApiService.kt`. Those calls all use the `nomisWebClientUtils` client, which sends the service's own client-credentials token, not the end user's token. The \"nomis\" client registration and `nomisWebClient` (`config/NomisWebClientConfiguration.kt:25`, `AbstractWebClientConfiguration.kt:45-67`) set that up. So the new role will have to be granted to the manage-users-api client. Roles held by the Manage Users admin UI user won't help. I didn't check the `hmpps-manage-users` UI repo.\n\nI did not read the NOMIS side (`nomis-user-roles-api`), so I couldn't confirm the new role name or that the endpoint exists as described.\n\n**What happens on a 403, by method**\n\n| Method | Behaviour on 403 |\n|---|---|\n| `findUserByUsername` (`:92-98`) | Uses `getIgnoreError`, which turns any error into `null`. A 403 therefore looks the same as \"user not found\". |\n| `findUserByUsernameIfPresent` (`:100-106`) | Only a 404 becomes `null` (`WebClientUtils.kt:54-60`). A 403 is thrown. |\n| `findUserByUsernameWithError` (`:151-157`) | `get` throws the 403. |\n| `findUserDetailsByUsername` (`:159-165`) | `get` throws the 403. |\n\nRetries only cover timeouts (`WebClientUtils.kt:159-172`), so a 403 is not retried.\n\nA thrown `WebClientResponseException` is returned to the caller as the same 403 status with NOMIS's response body (`ManageUsersApiExceptionHandler.kt:65-76`).\n\n**Operations affected**\n\n- **Enable and disable a prison user** (`PUT /prisonusers/{username}/enable-user` and `/disable-user`, `resource/prison/UserController.kt:673-713`): the controller calls `service/prison/UserService.kt:64-76`, which first calls `findUserByUsername` and only then the lock or unlock call. The 403 is swallowed there, so callers get **404** \"Prison username … not found\". The lock and unlock calls (`/users/{username}/unlock-user` and `/lock-user`, `UserApiService.kt:219-227`) use the user's token (`userWebClientUtils`) and are never reached. This is a misleading error and probably the main thing to fix.\n- **Read a prison user** (`GET /prisonusers/{username}`, `resource/prison/UserController.kt:434-452`): this goes through `findUserByUsernameWithError`, so callers get **403** with NOMIS's body. `GET /prisonusers/{username}/details` (`:474`) behaves the same way through `findUserDetailsByUsername`.\n- **Role lookup by username** (`GET /users/{username}/roles`, `resource/UserController.kt:178-207`): this runs `service/UserService.kt:110-115`. It calls the external-users lookup first, then the NOMIS `findUserByUsername`. A NOMIS 403 becomes `null`, so it falls through to Azure and Delius. If they find nothing either, the caller gets **404** \"Account for username … not found\". A NOMIS-only user therefore appears not to exist.\n- **`POST /users/has-role`** (`UserService.kt:98-117`): this uses `findUserByUsernameIfPresent`, so the 403 propagates and the whole request fails with **403**. A NOMIS 403 is never reported as `hasRole=false`.\n\n**Other callers of the same NOMIS endpoint**\n\n- `UserService.findMasterUser` (`:68-77`, used by `findUserEmail`) and `changeEmail` (`service/prison/UserService.kt:42`) also use `findUserByUsername`, so they degrade to \"not found\".\n- `SyncService.kt:13` calls `findUserByUsername` too, but I didn't read it, so I can't say how it degrades.\n\n**Not affected:** `prison/UserRolesService.getUserRoles` calls NOMIS `/users/{username}/roles` (`RolesApiService.kt:60`), a different endpoint.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

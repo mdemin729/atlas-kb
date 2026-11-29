@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m04",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:10:49.823Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3366224,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2123,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002258
+    },
+    "claude-opus-5-5": {
+      "input": 34,
+      "output": 5636,
+      "cacheRead": 287143,
+      "cacheWrite": 20764,
+      "costUsd": 0.3363966
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 68737,
+  "durationMs": 68172,
+  "durationApiMs": 66889,
+  "numTurns": 22,
+  "modelCalls": 17,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 4,
+    "Grep": 10,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-manage-users",
+    "hmpps-external-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "In both cases hmpps-manage-users-api first reads the role from hmpps-external-users-api (`RolesService.updateRoleAdminType`, `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt:54-69`). It then decides whether to call nomis-user-roles-api, and always finishes with `PUT /roles/{roleCode}/admintype` to hmpps-external-users-api (line 68).\n\n**Case A (EXT_ADM only, tick DPS Central Admin).** EXT_ADM is shown as a disabled checkbox, so the form sends it as a hidden input. The submission is `[EXT_ADM, DPS_ADM]`.\n- `isDpsRoleAdminTypeChanging` (lines 74-79) is false because the original role has neither DPS_ADM nor DPS_LSA.\n- The `else if` branch (line 58) applies, because the role is not yet a DPS role and the new set has a DPS type. It calls `prisonRolesApiService.createRole`, which sends `POST /roles` with `code`, the name cut to 30 characters, and `adminRoleOnly = true` because there is no DPS_LSA (`adapter/nomis/RolesApiService.kt:26-36, 92`).\n- nomis-user-roles-api stores this as `roleFunction = ADMIN` (`nomis-user-roles-api/.../service/RoleService.kt:34`).\n- The auth role ends up as `EXT_ADM,DPS_ADM`.\n\n**Case B (has DPS LSA, untick it).** DPS_ADM is always present alongside LSA (`addDpsAdmTypeIfRequired`) and is disabled, so it is re-sent as a hidden input.\n- The second clause of `isDpsRoleAdminTypeChanging` is true: LSA was there, LSA is now gone, DPS_ADM remains.\n- `updateRoleAdminType` sends `PUT /roles/{roleCode}` with `{adminRoleOnly: true}` (`adapter/nomis/RolesApiService.kt:49-58`). NOMIS changes from GENERAL to `ADMIN` (`nomis-user-roles-api/.../RoleService.kt:99`).\n- The auth role keeps DPS_ADM and any EXT_ADM, without DPS_LSA.\n\n**Can EXT_ADM or DPS_ADM be removed? No.** This is enforced in two places:\n1. **UI:** `adminTypeImmutableMap` marks EXT_ADM and DPS_ADM as immutable, and `adminTypeItemsDisablingImmutable` disables any of them already set (`hmpps-manage-users/server/presentation/roles.ts:44-57`). `changeAdminType.njk:19-24` adds hidden inputs so they are still submitted. This only affects the browser.\n2. **Server:** hmpps-external-users-api `RoleService.updateRoleAdminType` adds back every stored type except DPS_LSA (`immutableTypes`). This also keeps IMS_HIDDEN (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt:143-163`).\n\nhmpps-manage-users-api itself does not check this, and nothing in this flow deletes a NOMIS role.\n\n**Gap:** take a crafted request that drops DPS_ADM from a role that has `DPS_ADM,DPS_LSA`, for example sending `[EXT_ADM]`. Neither NOMIS branch fires, so no NOMIS call is made and NOMIS stays GENERAL. Meanwhile auth puts DPS_ADM back and removes LSA, so the two systems disagree. I did not check whether `validateRoleAdminType` or nomis-user-roles-api rejects any of these inputs.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-manage-users/server/presentation/roles.ts\", \"hmpps-manage-users/server/views/pages/roles/changeAdminType.njk\", \"hmpps-manage-users/server/routes/roles/changeAdminTypeRouter.ts\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt\"]}\n```"
+}

@@ -1,0 +1,71 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m15",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:28:44.496Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.4597571000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2086,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022210000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 4909,
+      "cacheRead": 295575,
+      "cacheWrite": 37769,
+      "costUsd": 0.4595350000000001
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 55177,
+  "durationMs": 54579,
+  "durationApiMs": 54358,
+  "numTurns": 16,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 7,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced both endpoints in hmpps-manage-users-api. They ask the same four sources in the same order. What differs is how they treat downstream errors.\n\n**Order and tokens** (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:110-120`)\n1. **hmpps-external-users-api**, `GET /users/username/{userName}/roles`. This forwards the **caller's own token** (`externalUsersUserWebClientUtils` → `getWebClientWithCurrentUserToken`, `config/ExternalUsersWebClientConfiguration.kt:26`).\n2. **nomis-user-roles-api**, `GET /users/{USERNAME}` (username upper-cased). Uses a **client-credentials token** (`nomisWebClientUtils` → `getWebClient`, `config/AbstractWebClientConfiguration.kt:45-58`). It is skipped if the username contains `@` (`adapter/nomis/UserApiService.kt:92-106`).\n3. **HMPPS Auth**, `GET /api/azureuser/{username}`. Client-credentials token. Only called if the username parses as a UUID (`adapter/auth/AuthApiService.kt:63-77`).\n4. **Delius**, `GET /user/{username}`. Client-credentials token. Skipped for `@` usernames. The `ROLE_` prefix is stripped from the returned roles (`adapter/delius/UserApiService.kt:23-38`).\n\n**When it stops:** at the first source that returns a non-null body. The steps are chained with `?:`, so a user that exists with an empty role list still stops the chain. Auth and Delius are not part of this system's repositories, so I can't say how they behave internally.\n\n**Timeouts (both endpoints):** `withRetryPolicy` retries only read/connect timeouts, up to `max-retry-attempts: 2` (`adapter/WebClientUtils.kt:159-172`). The configured timeouts are 5s for nomis, external-users and delius (`src/main/resources/application.yml:157-181`). For hmpps-auth, `application.yml:139` sets 1s and `:146` sets 8s; I couldn't work out which one Spring actually uses.\n\n**GET /users/{username}/roles** (`resource/UserController.kt:202-207`)\n- Every call uses `getIgnoreError` (`WebClientUtils.kt:43-52`). It turns **any** error (404, 403, 5xx, or a timeout after retries run out) into \"not found\", logs a warning and moves on to the next source.\n- So a 403 from external-users with the caller's token, or a NOMIS timeout, can make the lookup fall through to the wrong source.\n- If every source comes back empty, the endpoint returns `NotFoundException` → **404**, even when the real cause was an outage.\n\n**POST /users/has-role** (`UserController.kt:224-234`, `UserService.kt:98-108`)\n- Requires `ROLE_INTEL_ADMIN`. Duplicate usernames are removed, then only the requested page (size 1–50) is looked up, one username at a time.\n- Every call uses `getIfPresent` (`WebClientUtils.kt:54-61`). Only a **404** means \"not here, try the next source\". A user who is never found gets `hasRole=false`.\n- A **403** or other HTTP error raises `WebClientResponseException`. The handler at `config/ManageUsersApiExceptionHandler.kt:65-76` passes that status and body straight back to the caller.\n- A **timeout** after retries run out raises Reactor's retry-exhausted exception. I believe that is not a `WebClientException`, so it would be caught by the generic `Exception` handler (`:108-115`) and return **500**. I did not run this to confirm it.\n- Either way the **whole page fails**. No partial results are returned, which keeps a user from being reported as lacking the role when the check never actually succeeded.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/auth/AuthApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/delius/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

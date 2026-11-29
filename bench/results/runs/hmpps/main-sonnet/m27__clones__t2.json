@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m27",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:44:12.595Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1441265,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2035,
+      "output": 180,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00029350000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 3854,
+      "cacheRead": 55810,
+      "cacheWrite": 24924,
+      "costUsd": 0.143833
+    }
+  },
+  "firstCallCacheRead": 5714,
+  "wallMs": 24998,
+  "durationMs": 24389,
+  "durationApiMs": 25545,
+  "numTurns": 10,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Renaming `audit` to `auditqueue` would break auditing in both services at startup. It is not needed to match hmpps-audit-api, because the queue id is only a local key.\n\n**What breaks**\n- The library hard-codes the audit id: `AUDIT_ID = \"audit\"` (hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt:36).\n- `HmppsAuditService` looks its queue up with `findByQueueId(AUDIT_ID)` (`audit/HmppsAuditService.kt:27`).\n- The bean is only created under `ConditionalOnAuditQueueDefinition`, which needs a key equal to `audit` (`HmppsSqsConfiguration.kt:117-122`, `:140-147`).\n- After the rename, `hmppsAuditService` is never registered.\n- hmpps-external-users-api injects `HmppsAuditService` in `UserRoleService.kt:39`, so it fails at wiring time.\n- hmpps-manage-users-api does the same in `BulkUserJobItemRoleAssignmentService.kt:24`, so it fails too.\n- I did not check whether other classes inject it.\n- If something did create the bean anyway, the lazy lookup would return null and the `as HmppsQueue` cast would fail on the first publish.\n\n**Side effect that differs between the two**\n- The queue-admin resources are only created when a non-`audit` queue exists (`HmppsSqsConfiguration.kt:95-105`, `:130-137`).\n- hmpps-external-users-api defines only the audit queue. Renaming it would newly expose the queue-admin endpoints for it, and the audit queue would be treated as an ordinary queue.\n- hmpps-manage-users-api already has `bulkuserjobqueue` and `bulkuserjobitemqueue`, so it only loses the audit bean.\n- In hmpps-manage-users-api, `asyncQueueClient: true` is under `audit` in `application.yml:190`. It would have to move with the key.\n\n**Configuration outside the YAML that must follow**\n- Helm env vars in `helm_deploy/<service>/values.yaml`:\n  - hmpps-manage-users-api: `values.yaml:110`.\n  - hmpps-external-users-api: `values.yaml:42`.\n  - Both set `HMPPS_SQS_QUEUES_AUDIT_QUEUE_NAME`, which would have to become `HMPPS_SQS_QUEUES_AUDITQUEUE_QUEUE_NAME`.\n  - The secret name `sqs-hmpps-audit-secret` is independent of the id.\n- Other YAML profiles that also key on `audit`:\n  - hmpps-manage-users-api: `application-dev.yml:86`, `src/test/resources/application-test.yml:96`.\n  - hmpps-external-users-api: `application-dev.yml:23`, `application-localstack.yml:4`, `src/test/resources/application-test.yml:49`.\n- I did not check the other helm env files, such as per-environment values.\n\n**Does the id have to match hmpps-audit-api?**\nNo. The id (the key under `hmpps.sqs.queues`) is a local label inside each service. hmpps-audit-api's own config uses `auditqueue` (`hmpps-audit-api/src/test/resources/application-test.yml:29`), but it is the consumer. A sender only needs the actual SQS queue name, which comes from the secret via `queueName` or the env var. The sender's id must be `audit` for this library to work.\n\nI did not verify hmpps-audit-api's main (non-test) config or the real queue names. The helm values in hmpps-audit-api list queues such as `hmpps_audit_queue`.\n\n```json\n{\"repos\": [\"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\", \"hmpps-manage-users-api/helm_deploy/hmpps-manage-users-api/values.yaml\", \"hmpps-external-users-api/helm_deploy/hmpps-external-users-api/values.yaml\", \"hmpps-external-users-api/src/main/resources/application-localstack.yml\", \"hmpps-audit-api/src/test/resources/application-test.yml\"]}\n```"
+}

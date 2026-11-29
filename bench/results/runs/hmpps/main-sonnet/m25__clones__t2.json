@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m25",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:36:12.531Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1299841,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2021,
+      "output": 41,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002226
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3872,
+      "cacheRead": 76295,
+      "cacheWrite": 20847,
+      "costUsd": 0.1297615
+    }
+  },
+  "firstCallCacheRead": 5700,
+  "wallMs": 25504,
+  "durationMs": 24943,
+  "durationApiMs": 25138,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've finished reading the code, so here is the answer.\n\nWith the flag on, the only UI change is that the sign-in gate starts calling token-verification-api. `/health` also gains a `tokenVerification` component. The `/switch-account` revocation call already runs with the flag off.\n\n**UI behaviour**\n- `config.apis.tokenVerification.enabled` is set from `TOKEN_VERIFICATION_ENABLED === 'true'` (`hmpps-manage-users/server/config.ts:79`).\n- `VerificationClient.verifyToken` returns `true` straight away when the flag is off (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49-52`).\n- With the flag on, it POSTs `/token/verify` as the user (`VerificationClient.ts:60-70`).\n  - It sets `request.verified = true` on an active result, and later requests in that session skip the call (`VerificationClient.ts:54-56,72-75`).\n  - Any API error is caught and treated as `{active:false}` (`VerificationClient.ts:64-67`).\n- The gate in `hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119` redirects any inactive or errored result to `/sign-in` and stores `returnTo`.\n\n**`/health`**\n- `setUpHealthChecks.ts:11-16` builds one `endpointHealthComponent` per entry in `config.apis`. Each entry gets its own `enabled` value, and `tokenVerification` is the only one that sets it.\n- `HealthCheck` only runs components whose `isEnabled()` is true (`hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts:9-12`). So `tokenVerification` is absent from `/health` while the flag is off.\n- Once the flag is on, `/health` probes `TOKEN_VERIFICATION_API_URL` + `/health/ping`, with up to 3 attempts per `health.spec.ts`. The overall status becomes `DOWN` if that probe fails (`HealthCheck.ts:16`).\n\n**Already running with the flag off**\n- A `VerificationClient` is built unconditionally (`setUpAuthentication.ts:49`).\n- When `featureSwitches.switchAccount.enabled` is set, `/switch-account` calls `DELETE /token/self` with the user's token (`setUpAuthentication.ts:72-86`). It ignores failures and only logs a warning. That call does not use the `enabled` check, so it already hits the API.\n\n**What token-verification-api must satisfy**\n- `POST /token/verify` must return `{active:true}` for the user's token (`token-verification-api/.../resource/TokenResource.kt:56-62`).\n- That requires the token's `jti` to already be stored. `TokenService.verifyToken` returns active only if `findById(jti)` finds a row (`TokenService.kt:15-22`).\n- The `jti` and `sub` claims must be present, and the token must decode with the API's `JwtDecoder` (`TokenService.kt:59-74`).\n- Rows are created by `POST /token` and `POST /token/refresh`, which need the `AUTH_TOKEN_VERIFICATION` role (`TokenResource.kt:65-79`). Whatever registers tokens must therefore be running in that environment, or every user will be bounced to sign-in.\n- The URL must be reachable, with `/health/ping` and `/token/verify` responding within the 5s default timeouts (`config.ts:74-77`).\n\n**Not established**\n- I found no code in these repositories that calls `POST /token` for manage-users sessions. I expect hmpps-auth does it at login, but hmpps-auth isn't among the repositories, so I couldn't confirm it.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"token-verification-api\"],\"files\":[\"hmpps-manage-users/server/config.ts\",\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\",\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\"]}\n```"
+}

@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m17",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:50:02.759Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1937295,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2019,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002119
+    },
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 5831,
+      "cacheRead": 155076,
+      "cacheWrite": 29915,
+      "costUsd": 0.1935176
+    }
+  },
+  "firstCallCacheRead": 6938,
+  "wallMs": 39643,
+  "durationMs": 39027,
+  "durationApiMs": 38324,
+  "numTurns": 24,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 9,
+    "Read": 12
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Five operations in hmpps-manage-users-api reach `GET /validate/email-domain`. All five forward the caller's own token, so a new role check would be evaluated against the roles of whoever called manage-users-api. I did not check what role the prison `POST /prisonusers` (create) requires. I also did not check the other repositories, such as the hmpps-manage-users front end, to see how they handle the resulting responses.\n\n**Call path**\n- `VerifyEmailDomainApiService.validateEmailDomain` makes the call (`hmpps-manage-users-api/.../adapter/external/VerifyEmailDomainApiService.kt:9`).\n- It uses the `externalUsersUserWebClientUtils` bean (`config/ExternalUsersWebClientConfiguration.kt:26,35`). That client sets `Authorization` from `UserContext.getAuthToken()` (`config/AbstractWebClientConfiguration.kt:186-188`). It is not a client-credentials token.\n\n**Operations and their tokens**\n- `VerifyEmailService.validateEmailAddressExcludingGsi` calls the endpoint (`service/external/VerifyEmailService.kt:83`). Three operations reach it through `requestVerification` or `validateEmailAddress`:\n  - `POST /externalusers/create` (`resource/external/UserController.kt:171`) needs ROLE_MAINTAIN_OAUTH_USERS or ROLE_AUTH_GROUP_MANAGER.\n  - `POST /externalusers/{userId}/email` (`resource/external/UserController.kt:132`) needs the same two roles.\n  - `POST /prisonusers/{username}/email` (`resource/prison/UserController.kt:367`, via `service/prison/UserService.kt:46`) needs ROLE_MAINTAIN_ACCESS_ROLES_ADMIN or ROLE_MAINTAIN_ACCESS_ROLES.\n- `POST /prisonusers` (`resource/prison/UserController.kt:405`) calls it directly from `service/prison/UserService.kt:80`.\n- `POST /linkedprisonusers/*` never reaches it, because `createLinkedCentralAdminUser` does not call it.\n- Any role you add would therefore have to be held by all of those callers' tokens.\n\n**What callers see if the new check fails**\n- external-users-api returns 403. `WebClientUtils.get` (`adapter/WebClientUtils.kt:36-41`) throws `WebClientResponseException`. The retry policy only retries timeouts (`:166-172`), so there is no retry.\n- No caller in the chain catches that exception. `ManageUsersApiExceptionHandler.handleWebClientResponseException` (`config/ManageUsersApiExceptionHandler.kt:65-76`) rethrows it as the same status with the downstream body. All five operations return **403** with external-users-api's error body.\n- That includes `POST /externalusers/create`. Its `try/catch` handles only `ValidEmailException` (`service/external/UserService.kt:33-37`).\n\n**What callers see today for a disallowed domain**\n- `ValidationController.isValidEmailDomain` returns 200 with `false` (`hmpps-external-users-api/.../resource/ValidationController.kt:44`). It only documents 200 and 401.\n- Each operation then throws its own validation error:\n  - The email-change and external-create paths get `ValidEmailException(\"domain\")`, which `handleValidEmailException` returns as **400** with \"Validation failure: …domain\" (`ManageUsersApiExceptionHandler.kt:117-122`).\n  - External create wraps it in `EmailException(\"email:Email address failed validation\")`, which is also **400** (`:124-129`).\n  - `POST /prisonusers` throws `HmppsValidationException`, which returns **409** with errorCode `BASIC_VALIDATION_FAILURE` (`:202-216`).\n\nA role failure would therefore look like a 403 \"forbidden\" to the caller. Today a bad domain looks like a 400 or 409 validation failure.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/ValidationController.kt\"]}\n```"
+}

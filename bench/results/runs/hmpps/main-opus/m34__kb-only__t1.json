@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m34",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:26:52.660Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1205749,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1981,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020810000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 10,
+      "output": 2165,
+      "cacheRead": 37894,
+      "cacheWrite": 8681,
+      "costUsd": 0.12036680000000001
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 24667,
+  "durationMs": 24053,
+  "durationApiMs": 24529,
+  "numTurns": 5,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 2,
+    "mcp__atlas__read_page": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Where it lives:** `hmpps-manage-users-api`, under `src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/`. The endpoint is `POST /bulk-jobs/user-role-additions` in `resource/bulkjob/BulkJobsController.kt` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt:42`). It needs `ROLE_MANAGE_USER_BULK_JOBS`. The body is multipart with two parts: `userCsv` and `bulkJobDetails` (`jiraReference`, `roles`). The UI sends this from `hmpps-manage-users` via `createBulkUserRoleAdditionsJob`.\n\n**Rules checked before the job is accepted**\n- In `BulkJobsController.validateCsvFile`, `userCsv` must not be empty and its filename must end in `.csv`.\n- In `BulkUserJobService.parseFileForUsers` (`service/bulkjob/BulkUserJobService.kt`):\n  - every row must have exactly one column;\n  - an optional first-row header `userId` (any case) is dropped;\n  - at least one user must remain.\n- `requestedBy` is taken from `authentication.name`, not from the request body.\n\nI don't have line numbers for these methods, and I couldn't confirm which HTTP status a rule failure returns, or whether role codes in `bulkJobDetails` are checked at upload time.\n\n**How many work items:** one per user per role (users × `bulkJobDetails.roles`). The job is saved as `PENDING` and all its items as `CREATED` in one transaction. The caller then gets `202 {id}`.\n\n**Very large jobs:** nothing is rejected or split. If the item count is above `application.bulk-jobs.throttling.large-batch-warning-threshold` (default `5000`, must be > 0, set in `config/BulkJobThrottlingConfiguration.kt` / `application.yml`), the service records a `BulkRoleAssignmentLargeBatch` telemetry event after commit. The job still runs as normal. Large jobs are only slowed down later, during processing:\n- each pod has a `RateLimiter` (`api-permits-per-second`, default 5);\n- the item listener handles at most 3 messages at once.\n\n**If the job can't be queued straight away:** `publishAfterCommit` sends `BulkUserJobEvent { jobId }` to `bulkuserjobqueue` through `event/BulkJobPublisher.kt` after the commit. If that send fails, it logs and swallows the error, so the caller still gets the job id and the items stay `CREATED`. Recovery comes from `scheduled/BulkUserJobReconciler.kt`, which calls `service/bulkjob/BulkUserJobReconciliationService.kt`. It runs every `reconciliation-interval` (`PT5M`) on every pod, with no lock. For each unfinished job it:\n- processes `CREATED` items of jobs requested more than `stale-claimed-threshold` (`PT1H`) ago;\n- republishes `CLAIMED` or `PUBLISHED` items whose `claimed_at` is older than that threshold.\n\nSo a job whose event failed to publish may wait about an hour or more before it starts. Status changes are compare-and-set (`updateStatusIfCurrent`), which makes duplicate deliveries and races between pods safe.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-manage-users\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/BulkJobThrottlingConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/scheduled/BulkUserJobReconciler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\"]}\n```"
+}

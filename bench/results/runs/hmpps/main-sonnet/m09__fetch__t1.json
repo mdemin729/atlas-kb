@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m09",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:59:15.270Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1347813,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2021,
+      "output": 16,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021009999999999998
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3944,
+      "cacheRead": 75832,
+      "cacheWrite": 21881,
+      "costUsd": 0.1345712
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 27892,
+  "durationMs": 27266,
+  "durationApiMs": 27081,
+  "numTurns": 14,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The assumption is wrong. hmpps-manage-users-api doesn't wrap downstream errors. I'm writing up what I found from the code now.\n\n**Passthrough, not wrapping.** `handleWebClientResponseException` in hmpps-manage-users-api returns the downstream status and the raw body bytes: `.body(e.responseBodyAsByteArray)` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt:65-76`). So a renamed field in hmpps-external-users-api reaches the UI unchanged. hmpps-external-users-api defines the field in `ErrorResponse` (`hmpps-external-users-api/.../config/HmppsExternalUsersApiExceptionHandler.kt:450`) and sets it in about 30 handlers.\n\nhmpps-manage-users-api has its own `ErrorResponse` with `userMessage` (`ManageUsersApiExceptionHandler.kt:260`). It uses that for errors it raises itself, such as `UserExistsException`, validation failures and `NotFound`. If the field is renamed only upstream, the two APIs would emit different shapes.\n\n**hmpps-manage-users screens that would change.** The UI reads `userMessage` from `err.data` and falls back to a hard-coded string when it's missing. After a rename, these screens show the fallback:\n- **Role change name, description and admin type:** `server/routes/roles/changeNameRouter.ts:67-68`, `changeDescriptionRouter.ts:67-68` and `changeAdminTypeRouter.ts:74-75`. On a 400 they show \"Unable to change the role name\", \"…description\" or \"Unable to change the role administrator type\" instead of the validation text.\n- **Group change name:** `server/routes/groups/changeNameRouters.ts:80-81`. On a 400 it shows \"Unable to change the group name\".\n- **Email domain create:** `server/routes/emailDomains/createRouter.ts:61`. On a 409 it shows \"This email domain already exists\" instead of the API's message.\n\n**Screens that stay the same.**\n- **External user create, 409:** it shows the fixed text \"Email already exists\" (`server/routes/externalUser/createRouter.ts:86-87`).\n- **Group and role create, 409:** the fixed texts \"Group code already exists\" (`groups/createRouters.ts:114-115`) and \"Role code already exists\" (`roles/createRouter.ts:65-66`).\n\n**External-user 400s on email.** `server/presentation/errors.ts:5-12` handles these for external user create (`createRouter.ts:84-85`) and the shared change-email handler (`userCommon/changeEmailHandlers.ts:77-78`).\n- The \"domain not allowed\" and \"already assigned\" messages come from matching `developerMessage`, so they stay as they are.\n- Only the final `return userMessage` would become `undefined`. That affects other 400s, such as format validation.\n\nThe DPS create screens read `userMessage` too (`createDpsUserRouter.ts:84`, `createLinkedDpsUserRouter.ts:60,94,98`). I haven't confirmed whether they call hmpps-external-users-api or nomis-user-roles-api, which I didn't check out. Assume they're unaffected.\n\n**What I didn't establish.** I didn't trace which downstream API each service call in hmpps-manage-users-api targets, and the change-email handler is shared with DPS users. So the exact list of affected screens is inferred from the route and file names, not from that trace. The Cypress mocks in `hmpps-manage-users/integration_tests/mockApis/manageUsersApi.ts` and the hmpps-external-users-api integration tests assert on `userMessage`, so they would also need updating.\n\n**Recommendation.** Rename only after hmpps-manage-users accepts both `message` and `userMessage`. Alternatively, add a translation layer in hmpps-manage-users-api.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-manage-users/server/presentation/errors.ts\", \"hmpps-manage-users/server/routes/externalUser/createRouter.ts\", \"hmpps-manage-users/server/routes/roles/changeNameRouter.ts\", \"hmpps-manage-users/server/routes/groups/changeNameRouters.ts\", \"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\", \"hmpps-manage-users/server/routes/userCommon/changeEmailHandlers.ts\"]}\n```"
+}

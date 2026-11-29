@@ -1,0 +1,75 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m19",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:36:28.240Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1736679,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 26,
+      "output": 4496,
+      "cacheRead": 222392,
+      "cacheWrite": 26536,
+      "costUsd": 0.1733952
+    },
+    "claude-haiku-5-5": {
+      "input": 1592,
+      "output": 227,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002727
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 35738,
+  "durationMs": 35187,
+  "durationApiMs": 35570,
+  "numTurns": 18,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 5,
+    "Read": 7,
+    "mcp__workspace__list_repositories": 1
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The aggregator is `hmpps-manage-users-api`. The service downstream that runs the search is `hmpps-external-users-api`. I read the downstream URL and the `size` defaults from the code, but I did not check the deployed base-URL configuration.\n\n**What the aggregator sends today**\n- `GET /externalusers/search` takes `name`, `roles`, `groups`, `status` (default `ALL`), `page` (default 0) and `size` (default 10) (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt:91-118`). There is no sort parameter.\n- The controller builds `PageRequest.of(page, size)`, so any sort in the request is lost. `service/external/UserSearchService.kt:22-28` passes it on.\n- `adapter/external/UserSearchApiService.kt:31-48` calls downstream `GET /users/search`. The query parameters are `name`, `roles` (comma-joined), `groups` (comma-joined), `status`, `page` and `size`. It sends no sort.\n\n**Page size 10 to 20: aggregator only**\n- Change `defaultValue = \"10\"` to `\"20\"` at `UserSearchController.kt:111`.\n- The aggregator always sends `size` explicitly, so the downstream default never applies on this path.\n- The downstream controller has its own default of 10 (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt:310`). Change it only if other callers should also get 20.\n\n**Sort order: needs downstream work**\n- Downstream sorting is hard-coded as `ORDER BY u.last_name ASC, u.first_name ASC` (`hmpps-external-users-api/.../repository/UserFilter.kt:81-86`, appended at line 138).\n- `UserFilter` uses only `pageable.pageSize` and `pageable.offset` (line 139). It ignores the sort of the `Pageable`.\n- `UserSearchService.findUsers` labels the response page with a fixed `defaultSortOrder()` (`hmpps-external-users-api/.../service/UserSearchService.kt:70-77, 97-102`). That label would need to follow the real sort.\n- `UserController.searchForUser` (line 290) has no sort or `Pageable` parameter.\n- The aggregator can accept and forward a `sort` parameter, but it has no effect until downstream does four things:\n  - accepts the parameter;\n  - validates it against an allow-list of columns;\n  - injects it into `ORDER_BY`;\n  - reports it in the response page.\n- `RoleFilter` in the same repo (`.../repository/RoleFilter.kt:57, 121-130`) already builds a dynamic `ORDER BY` from the `Pageable`, so it is a pattern to copy.\n\n**Where group managers are restricted to their own groups**\n- The restriction is applied downstream, in `limitGroupSearchCodesByUserAuthority` (`hmpps-external-users-api/.../service/UserSearchService.kt:107-118`), called at line 62.\n- A caller with `ROLE_MAINTAIN_OAUTH_USERS` gets the requested groups unchanged.\n- A caller with `ROLE_AUTH_GROUP_MANAGER` gets the groups from `userGroupService.getAssignableGroups(...)`. If groups were requested, they are intersected with that list.\n- Any other caller gets an empty list.\n- The aggregator only checks that the caller has one of the two roles (`UserSearchController.kt:88-90`). It does no group filtering.\n- An empty group list means `UserFilter` adds no group filter (`UserFilter.kt:113`). A group manager with no assignable groups, or whose requested groups don't overlap theirs, may therefore see unrestricted results. I did not test this. Check it before you rely on the restriction.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserSearchApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserSearchService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserSearchService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserFilter.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/RoleFilter.kt\"]}\n```"
+}

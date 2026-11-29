@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m17",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:57:43.238Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1241323,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2824,
+      "cacheRead": 63135,
+      "cacheWrite": 22306,
+      "costUsd": 0.12380150000000001
+    },
+    "claude-haiku-5-5": {
+      "input": 2008,
+      "output": 260,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003308
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 21162,
+  "durationMs": 20530,
+  "durationApiMs": 21878,
+  "numTurns": 9,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__search": 4,
+    "mcp__atlas__read_page": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Atlas's wiki for these commits doesn't say which token `VerifyEmailDomainApiService` uses, so I can't tell you whose token the call carries. I'm flagging that first because it decides whether the new check breaks anything.\n\n**Callers of `GET /validate/email-domain`** (all through `adapter/external/VerifyEmailDomainApiService` in hmpps-manage-users-api):\n\n1. `POST /prisonusers` (`hmpps-manage-users-api/.../resource/prison/UserController.kt:405`, `ROLE_CREATE_USER`). `service/prison/UserService` checks the domain before it creates the NOMIS account.\n2. `POST /externalusers/create` (`resource/external/UserController.kt:171`).\n3. `POST /externalusers/{userId}/email` (`resource/external/UserController.kt:132`).\n\nOperations 2 and 3 are inferred. The wiki says external-user create and amend-email run `VerifyEmailService.validateEmailAddress`, and that its `domain` rejection comes from external-users. Neither it nor the interfaces page names the endpoint, so I'm assuming the `domain` rejection is this call. Those two operations need `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER`.\n\nI also couldn't tell whether `POST /prisonusers/{username}/email` or the linked-account endpoints (`/linkedprisonusers/*`) call it. The wiki doesn't say.\n\n**Whose token.** `ExternalUsersWebClientConfiguration` has two clients: `externalUsersWebClient` (a client-credentials service token) and `externalUsersUserWebClient` (it forwards the caller's token). The new `@PreAuthorize` role has to be on whichever one this adapter uses:\n- With the caller's token, the role would have to go on every `ROLE_CREATE_USER`, `ROLE_MAINTAIN_OAUTH_USERS` and `ROLE_AUTH_GROUP_MANAGER` holder, or those operations fail.\n- With the service token, the role has to be granted to the manage-users-api client.\n\n**If the role check fails.**\n- external-users returns 403.\n- `WebClientResponseException` passes the upstream status and body through unchanged (`ManageUsersApiExceptionHandler.kt`).\n- All three callers would therefore see a 403 with external-users' error body. That says nothing about the email domain, and it would hit every create or amend, not just disallowed domains.\n\n**What callers see today for a disallowed domain.**\n- The endpoint returns 200 with `false`.\n- `POST /prisonusers` throws `HmppsValidationException`, which the handler turns into 409 \"Invalid Email domain\".\n- The external-user flows reject with reason code `domain`. The handler maps `ValidEmailException` to 400, but I couldn't confirm that exception is what these flows throw.\n\n**Net difference.**\n- A disallowed domain gives a 409 on prison-user create. A failed role check would give a 403.\n- A disallowed domain on the external-user flows gives a validation rejection, probably a 400. A failed role check would give a 403.\n- The hmpps-manage-users UI may treat 409 or 400 as a form error and 403 as an access error. I didn't check the UI.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-manage-users\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ExternalUsersWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt\"]}\n```"
+}

@@ -1,0 +1,73 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m24",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:18:52.546Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13851239999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2056,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021710000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3708,
+      "cacheRead": 89113,
+      "cacheWrite": 23070,
+      "costUsd": 0.13829529999999998
+    }
+  },
+  "firstCallCacheRead": 6975,
+  "wallMs": 26877,
+  "durationMs": 26226,
+  "durationApiMs": 26002,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 5,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-typescript-lib",
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Tracing is done, so I'm writing up the answer now.\n\n**Middleware.** `setupAuthentication()` builds `new VerificationClient(config.apis.tokenVerification, logger)` (`hmpps-manage-users/server/middleware/setUpAuthentication.ts:49`). After the sign-in, sign-out and similar routes, it registers a `router.use` guard (`setUpAuthentication.ts:113-119`). The guard calls `req.isAuthenticated()` and then `tokenVerificationClient.verifyToken(req)`. If both pass, it calls `next()`.\n\n**Client.** `VerificationClient.verifyToken` (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:46-78`) works in this order:\n1. If `config.enabled` is false, it returns `true` without any call. `enabled` comes from `TOKEN_VERIFICATION_ENABLED`, which defaults to `'false'` (`hmpps-manage-users/server/config.ts:79`). The check only runs where that variable is set to `true`.\n2. If `request.verified` is already set, it returns `true`.\n3. Otherwise it sends `POST {TOKEN_VERIFICATION_API_URL}/token/verify` with no body (`data: undefined`). It authenticates with `asUser(user.token)`, which sets `Authorization: Bearer <user's HMPPS Auth access token>`.\n4. It returns `true` only if the response has `active: true`, and then sets `request.verified = true`.\n\n**rest-client.** `RestClient.requestWithBody` (`hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:201-267`) sends the request with superagent. It uses a keep-alive agent and `.auth(token, {type:'bearer'})`. The timeouts are 5000 ms response and 5000 ms deadline by default (`config.ts:74-77`). `post` has `retry = false` by default, so this call is not retried. Any error is sanitised and passed to the `errorHandler` that `VerificationClient` supplies.\n\n**API.** `TokenResource.verifyToken` handles `POST /token/verify` (`token-verification-api/.../resource/TokenResource.kt:56-62`). It uses the request body as the JWT if one is present, and otherwise the part of the `Authorization` header after `\"Bearer \"`. `TokenService.verifyToken` (`.../service/TokenService.kt:15-22`) then does the following:\n- It decodes and validates the JWT with `jwtDecoder`.\n- It requires non-blank `jti` and `sub` claims.\n- It calls `tokenRepository.findById(jti)`. If a row exists it returns `TokenDto(active = true)`. Otherwise it returns `TokenDto(active = false)`.\n\nAn unknown token therefore gets HTTP 200 with `active:false`. An invalid or expired JWT gets 400, according to the OpenAPI annotation (`TokenResource.kt:44-46`). I did not trace how the decoder's exceptions are mapped to 400.\n\n**Frequency.** `request.verified` is set on the Express `req` object, not on the session. Each page request therefore starts with `verified` unset, and every request that reaches this guard makes a fresh `POST /token/verify`. The only exception is when verification is disabled. I found no caching in the client. Whether static assets pass through this guard depends on the router order in the app setup, which I did not check.\n\n**What the user sees.**\n- **Token unknown (`active:false`) or missing `active`:** `verifyToken` returns false. The guard stores `req.session.returnTo = toSameOriginPath(req.originalUrl)` and redirects to `/sign-in` (`setUpAuthentication.ts:117-118`). The user is sent through the OAuth flow and then back to the page they asked for.\n- **Verification API failure** (5xx, timeout, 400, network error): the client's `errorHandler` logs the error and returns `{active:false}` (`VerificationClient.ts:64-67`). The result is the same redirect, so the check fails closed. The user gets no error page.\n\n**Not established:** the exact `TokenDto` JSON shape, and how the API's exception handler formats 400 responses.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"token-verification-api\"], \"files\": [\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\", \"hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\"]}\n```"
+}

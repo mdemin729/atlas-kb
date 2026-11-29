@@ -1,0 +1,111 @@
+import type { StoreManifest } from "./store.ts";
+import type { Arm, Suite, Task } from "./types.ts";
+
+// The one prompt of the benchmark. Every arm gets the same text, except for the sentence that says
+// where the checkouts are: in place, to be fetched, or not available. The prompt does not mention the
+// knowledge bases: an arm that has them learns it from the MCP server, as any agent would. The two
+// arms that are `told` are the exception, and exist to measure what that sentence changes.
+//
+// An open suite has a prompt of its own: it names no repository, says how many there are, and asks
+// the task's `openQuestion`. Finding the repositories a question concerns is then part of the work.
+
+export const ARMS: Record<Arm["id"], Arm> = {
+  /** No files and no tools: what the model answers from memory. Tasks it solves measure nothing. */
+  closed: { id: "closed", clones: false, fetch: false, mcp: false },
+  /** The control: the checkouts and the tools to read them. */
+  clones: { id: "clones", clones: true, fetch: false, mcp: false },
+  /** The treatment: the same, plus the Atlas MCP server. */
+  kb: { id: "kb", clones: true, fetch: false, mcp: true },
+  /** No checkout to start with: the session fetches the repositories it decides it needs. */
+  fetch: { id: "fetch", clones: false, fetch: true, mcp: false },
+  /** The same, plus the Atlas MCP server: the wiki as the map of what to fetch. */
+  "fetch-kb": { id: "fetch-kb", clones: false, fetch: true, mcp: true },
+  /**
+   * The two arms with the knowledge bases again, with one sentence more in the prompt: what a team
+   * would put in its agent instructions. They show what the wikis are worth when they are used.
+   */
+  "kb-told": { id: "kb-told", clones: true, fetch: false, mcp: true, told: true },
+  "fetch-kb-told": { id: "fetch-kb-told", clones: false, fetch: true, mcp: true, told: true },
+  /** The wikis and no code at all: how far their content alone carries an answer. */
+  "kb-only": { id: "kb-only", clones: false, fetch: false, mcp: true, told: true },
+};
+
+/** The sentence of the arms that are told. It names no tool: the MCP server describes its own. */
+export const TOLD =
+  "Architecture wikis of these repositories and of the system as a whole are served by the `atlas` tools. Start with them to find where the answer lies, then confirm the details in the code.";
+
+/** The same for the arm that has the wikis and nothing else. */
+export const TOLD_ONLY = "Architecture wikis of these repositories and of the system as a whole are served by the `atlas` tools.";
+
+/** The same two for an open suite, where the wikis cover an organisation and not one system. */
+export const TOLD_OPEN =
+  "Architecture wikis of these repositories and of the systems they form are served by the `atlas` tools. Start with them to find where the answer lies, then confirm the details in the code.";
+export const TOLD_OPEN_ONLY = "Architecture wikis of these repositories and of the systems they form are served by the `atlas` tools.";
+
+/** The in-process server and the tool a session without checkouts gets them from. */
+export const WORKSPACE_SERVER = "workspace";
+export const FETCH_TOOL = "fetch_repository";
+/** The tool of an open suite that says which repositories there are. */
+export const LIST_TOOL = "list_repositories";
+
+/** The opening of a prompt in an open suite: how many repositories there are, and nothing about which matter. */
+function openPrompt(suite: Suite, task: Task, arm: Arm): string[] {
+  if (!task.openQuestion) throw new Error(`Task ${task.id} has no openQuestion, and suite ${suite.id} is open.`);
+  const listed = arm.clones || arm.fetch || arm.mcp;
+  return [
+    `You are helping an engineer in an organisation with ${suite.repos.length} git repositories.` +
+      (listed ? " The tool `" + LIST_TOOL + "` lists them with their descriptions." : ""),
+    "",
+    arm.clones
+      ? "The checkouts of all of them are in `repos/<name>` under the current directory."
+      : arm.fetch
+        ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository into `repos/<name>` under the current directory."
+        : arm.mcp
+          ? "You have no access to their code in this session."
+          : "You have no access to their code in this session; answer from what you know.",
+    ...(arm.told ? ["", arm.clones || arm.fetch ? TOLD_OPEN : TOLD_OPEN_ONLY] : []),
+    "",
+    "Question:",
+    "",
+    task.openQuestion,
+  ];
+}
+
+export function taskPrompt(suite: Suite, manifest: StoreManifest, task: Task, arm: Arm): string {
+  const repos = suite.repos.map((id) => {
+    const kb = manifest.kbs.find((candidate) => candidate.id === id);
+    return `- ${id}: ${kb?.url ?? "unknown remote"} at commit ${kb?.commit?.slice(0, 12) ?? "unknown"}`;
+  });
+  const opening = suite.open
+    ? openPrompt(suite, task, arm)
+    : [
+        "You are helping an engineer who works on a system made of these git repositories:",
+        "",
+        ...repos,
+        "",
+        arm.clones
+          ? "Their checkouts are in `repos/<name>` under the current directory, at exactly these commits."
+          : arm.fetch
+            ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository, at exactly this commit, into `repos/<name>` under the current directory."
+            : arm.mcp
+              ? "You have no access to their code in this session."
+              : "You have no access to their code in this session; answer from what you know.",
+        ...(arm.told ? ["", arm.clones || arm.fetch ? TOLD : TOLD_ONLY] : []),
+        "",
+        "Question:",
+        "",
+        task.question,
+      ];
+  return [
+    ...opening,
+    "",
+    "Write the answer for an engineer who will act on it:",
+    "",
+    `- Be specific and correct for ${suite.open ? "the code as it is checked out" : "these commits"}. Say what you could not establish instead of guessing.`,
+    "- Name the repositories, files and identifiers involved, and cite source code as `<repo>/<path>:<line>`.",
+    "- Describe the code, not how you found the answer: do not mention tools, searches or documents you consulted.",
+    "- At most 350 words of prose.",
+    "- End with a fenced `json` block of this shape, and nothing after it:",
+    '  {"repos": ["<each repository the answer involves>"], "files": ["<repo>/<path>", "up to 8 source files that are the evidence"]}',
+  ].join("\n");
+}

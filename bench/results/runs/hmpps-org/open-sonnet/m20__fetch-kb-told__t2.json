@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m20",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:51:05.964Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.21338999999999997,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5630,
+      "cacheRead": 181090,
+      "cacheWrite": 34659,
+      "costUsd": 0.213081
+    },
+    "claude-haiku-5-5": {
+      "input": 1665,
+      "output": 285,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00030900000000000003
+    }
+  },
+  "firstCallCacheRead": 6680,
+  "wallMs": 39741,
+  "durationMs": 39117,
+  "durationApiMs": 40216,
+  "numTurns": 19,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 7,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Every call to NOMIS `GET /users/{username}` in `hmpps-manage-users-api` goes through the same bean, `nomisWebClientUtils`. That bean's client uses a **client-credentials (service) token**, not the logged-in user's token (`config/NomisWebClientConfiguration.kt:25`, `config/AbstractWebClientConfiguration.kt:42-58`, `adapter/nomis/UserApiService.kt:34`). The role that NOMIS will require is therefore a role on the manage-users-api client, not on the end user. I did not look at that client's configured roles, so I can't say whether it already has the new role.\n\n**Operations that call the endpoint** (all in `adapter/nomis/UserApiService.kt`, uppercased username, skipped if it contains `@`):\n- `findUserByUsernameWithError` (`:151-157`) uses `get`, which does not swallow errors. It backs `GET /prisonusers/{username}` (`resource/prison/UserController.kt:434-452`).\n- `findUserDetailsByUsername` (`:159-165`) uses `get`. It backs `GET /prisonusers/{username}/details` (`UserController.kt:474-511`). It is also used by the local-admin check in `changeEmail` (`service/prison/UserService.kt:55`).\n- `findUserByUsername` (`:92-98`) uses `getIgnoreError`. Its callers are enable and disable (`service/prison/UserService.kt:64-76`), `changeEmail` (`:42`) and `SyncService.syncEmailWithNomis` (`service/prison/SyncService.kt:13`).\n- `findUserByUsernameIfPresent` (`:100-106`) uses `getIfPresent`, which only swallows 404. It is used by `usersHaveIMSRole` (`service/UserService.kt:118`).\n\n**What callers would see on a 403:**\n- **Reading a prison user, or its details:** the `WebClientResponseException` is passed through by `config/ManageUsersApiExceptionHandler.kt:65-76`. Callers get a 403 carrying NOMIS's response body.\n- **Enable/disable** (`PUT /prisonusers/{username}/enable-user` and `/disable-user`, `UserController.kt:674-748`): `getIgnoreError` (`adapter/WebClientUtils.kt:43-52`) turns every error into empty. `enableUser` and `disableUser` then throw `EntityNotFoundException(\"Prison username … not found\")`, which becomes a 404 (`ManageUsersApiExceptionHandler.kt:102-104`). The caller sees \"not found\" and the user is not changed. The later `unlock-user` and `lock-user` calls (`:219-227`) never run, and they use the user token.\n- **Role lookups by username, `GET /users/{username}/roles`** (`resource/UserController.kt:178-207`): `findRolesByUsername` uses the NOMIS lookup via `getIgnoreError` (`service/UserService.kt:112`). A 403 makes NOMIS look like \"user absent\", so the lookup falls through to Azure, then Delius. A NOMIS-only user ends in `NotFoundException`, which is a 404, and the roles are silently missing.\n- **`POST /users/has-role`**: `usersHaveIMSRole` uses `getIfPresent`, so the 403 is not swallowed (`service/UserService.kt:95-96, 117-118`). The whole request fails with 403 rather than returning `hasRole=false`.\n- **`GET /users/{username}/email`** (`UserController.kt:105`): `findMasterUser` (`service/UserService.kt:68-77`) behaves like the roles lookup and silently falls through.\n\n**Not affected:**\n- `GET /users/{username}` in manage-users-api calls NOMIS `/users/basic/{username}` instead (`service/UserService.kt:57-59`, `UserApiService.kt:115-125`).\n- `RolesApiService.getUserRoles` calls `/users/{username}/roles` (`adapter/nomis/RolesApiService.kt:60`), a different endpoint.\n\n**Not established:** which UI screens call these operations (I only read the backend), whether `withRetryPolicy` retries on 403, and the client's current roles.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\"]}\n```"
+}

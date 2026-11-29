@@ -1,0 +1,54 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m15",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:57:05.376Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.5218752,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2005,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000211
+    },
+    "claude-opus-5-5": {
+      "input": 32,
+      "output": 6521,
+      "cacheRead": 357141,
+      "cacheWrite": 39961,
+      "costUsd": 0.5216642
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 79496,
+  "durationMs": 78876,
+  "durationApiMs": 78536,
+  "numTurns": 29,
+  "modelCalls": 16,
+  "toolCalls": {
+    "Grep": 13,
+    "Read": 14,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both endpoints check the same four systems in the same fixed order. The difference is error handling: GET treats any downstream failure as \"user not found here\" and moves on, while POST only does that for a 404.\n\n**The lookup chain** (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:110-120`):\n1. hmpps-external-users-api `GET /users/username/{userName}/roles` (`adapter/external/UserRolesApiService.kt:35,37`).\n2. nomis-user-roles-api `GET /users/{USERNAME}`, with the username upper-cased; it is skipped if the username contains `@` (`adapter/nomis/UserApiService.kt:92-106`).\n3. HMPPS Auth `GET /api/azureuser/{username}`, called only if the username parses as a UUID (`adapter/auth/AuthApiService.kt:63-77`).\n4. Delius `GET /user/{username}`, skipped if the username contains `@`; the `ROLE_` prefix is removed from the roles it returns (`adapter/delius/UserApiService.kt:23-39`).\n\nThe chain stops at the first non-null result. An empty role list from external-users counts as a result, so it stops there too. External-users returns 404 when it has no such user (`hmpps-external-users-api/.../service/UserRoleService.kt:135-136`).\n\n**Tokens:**\n- External-users is called with the caller's own token, forwarded through `externalUsersUserWebClientUtils` and `UserContext.getAuthToken()` (`config/ExternalUsersWebClientConfiguration.kt:26,35`, `config/AbstractWebClientConfiguration.kt:186-191`). The caller therefore also needs one of external-users' roles (`UserRoleController.kt:336`).\n- NOMIS, Auth and Delius are called with manage-users-api's own client-credentials token (`nomisWebClientUtils`, `authWebClientUtils`, `deliusWebClientUtils`, set up in `getWebClient`, `AbstractWebClientConfiguration.kt:45-68`).\n\n**Retries:** for both endpoints, only connect or read timeouts are retried, up to `max-retry-attempts: 2`, with no backoff (`adapter/WebClientUtils.kt:159-172`). The per-call timeouts are 5s for NOMIS, external-users and Delius. Auth has both `endpoint.timeout: 1s` and `8s` in `application.yml:139,146`, and I could not tell which one takes effect.\n\n**GET `/users/{username}/roles`** uses `getIgnoreError` (`WebClientUtils.kt:43-52`), which turns every error into \"empty\". So a 404, a 403, a 5xx or a timeout (after retries) all just move on to the next system. If all four come back empty, it returns 404 \"Account … not found\" (`resource/UserController.kt:206-207`). Two consequences:\n- A 403 from external-users (caller's token lacks the role) or an outage can return a wrong answer, either another system's roles for the same username or a false 404.\n- A timeout can cost up to three attempts per system.\n\n**POST `/users/has-role`** (`UserController.kt:225-233`) removes duplicate usernames, then looks up only the requested page, one username at a time, using `getIfPresent` (`WebClientUtils.kt:54-60`):\n- Only a 404 moves on to the next system.\n- A username that is found nowhere gets `hasRole=false`.\n- A 403 or other 4xx/5xx raises `WebClientResponseException`. `ManageUsersApiExceptionHandler.kt:65-76` passes that downstream status and body back, and the whole page fails.\n- A timeout that is still failing after retries raises `WebClientRequestException`, which hits the generic handler and returns 500 (`ManageUsersApiExceptionHandler.kt:108-115`).\n\nSo neither 403 nor a timeout is ever reported as \"user lacks the role\". This is deliberate (KDoc at `UserService.kt:95-96`).\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserRoleController.kt\"]}\n```"
+}

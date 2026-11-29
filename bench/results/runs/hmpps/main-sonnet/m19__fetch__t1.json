@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m19",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:01:53.171Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1009968,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2022,
+      "output": 18,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002112
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3802,
+      "cacheRead": 55136,
+      "cacheWrite": 14307,
+      "costUsd": 0.1007856
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 24854,
+  "durationMs": 24199,
+  "durationApiMs": 24028,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 3,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Checking is nearly done. I've traced the aggregator's call and the external-users-api side, and I'm writing up the answer now.\n\n**What the aggregator sends today.** `GET /externalusers/search` in hmpps-manage-users-api takes `name`, `roles`, `groups`, `status` (default `ALL`), `page` (default 0) and `size` (default 10). It builds `PageRequest.of(page, size)` with no sort. That is at `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt:110-118`. The call passes through `service/external/UserSearchService.kt:22-28` to `adapter/external/UserSearchApiService.kt:31-48`. That sends `GET /users/search` to hmpps-external-users-api with these query parameters:\n- `name`\n- `roles`, comma-joined\n- `groups`, comma-joined\n- `status`\n- `page`\n- `size`\n\nNo sort parameter is sent. The `Pageable`'s sort is never read.\n\n**Page size: aggregator only.** hmpps-external-users-api honours whatever `size` it receives (`UserController.kt:310` is only its own default of 10). Changing `defaultValue = \"10\"` to `\"20\"` at `UserSearchController.kt:111` in the aggregator is enough, since the aggregator always forwards `size`.\n\n**Sort order: needs work in hmpps-external-users-api.**\n- Its `UserController.searchForUser` (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt:264-317`) has no sort parameter. It builds `PageRequest.of(page, size)` unsorted.\n- The ordering is hard-coded in the SQL as `ORDER BY u.last_name ASC, u.first_name ASC` (`.../repository/UserFilter.kt:81-86`). `LIMIT/OFFSET` is appended at `UserFilter.kt:139`.\n- `UserSearchService.findUsers` (`.../service/UserSearchService.kt:70-77`) only labels the response page as sorted by `last_name` and `first_name` (`defaultSortOrder()`, lines 97-102). It doesn't sort anything.\n\nSo the sort needs these changes:\n1. Add a sort parameter, with a whitelist of columns, to the external-users-api controller and `UserFilter`.\n2. Make `UserFilter` build `ORDER BY` from it. Whitelisting matters because the SQL is built by string formatting.\n3. Add the parameter to the aggregator's controller and to the `mapOf` in `UserSearchApiService.kt:40-47`.\n\nI didn't check whether the aggregator's or external-users-api's tests, or the hmpps-manage-users front end, depend on the current order or page size.\n\n**Group manager restriction.** It is applied in hmpps-external-users-api, not in the aggregator. `UserSearchService.limitGroupSearchCodesByUserAuthority` (`.../service/UserSearchService.kt:107-118`) is called from `findUsers` at line 62.\n- A caller with `ROLE_MAINTAIN_OAUTH_USERS` gets the requested `groups` unchanged.\n- A caller with `ROLE_AUTH_GROUP_MANAGER` gets `userGroupService.getAssignableGroups(username, authorities)`. If they asked for specific groups, those are intersected with their assignable groups.\n- Any other caller gets an empty list.\n\nThe aggregator only gates the endpoint with `@PreAuthorize` on `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER` (`UserSearchController.kt:88-90`). I did not check how the caller's token reaches external-users-api, so I can't say whose identity `authenticationFacade.getUsername()` returns on that call.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserSearchService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserSearchApiService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserSearchService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserFilter.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserSearchRepository.kt\"]}\n```"
+}

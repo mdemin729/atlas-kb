@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m35",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:30:50.738Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1224518,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2021,
+      "output": 18,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021109999999999998
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3256,
+      "cacheRead": 60247,
+      "cacheWrite": 20909,
+      "costUsd": 0.12224070000000001
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 21577,
+  "durationMs": 20967,
+  "durationApiMs": 21474,
+  "numTurns": 10,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both operations are in `UserGroupService`, and the two endpoints in `UserGroupController` use the same `@PreAuthorize`. The user-id lookups never return 404 in the group-manager path, and the cause is in the third step below.\n\n**Endpoints** (`hmpps-external-users-api/.../resource/UserGroupController.kt`)\n- `PUT /users/{userId}/groups/{group}` adds a group (`:141`, calls the service at `:192`).\n- `DELETE /users/{userId}/groups/{group}` removes one (`:84`, calls the service at `:137`).\n- Both return 204 and require `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER` (`:86`, `:143`). A caller with neither role gets a 403 from Spring Security. I did not check the security config for this.\n\n**Add: `addGroupByUserId`** (`service/UserGroupService.kt:82`), in order for a group manager:\n1. The group code is trimmed and upper-cased, then looked up. If it isn't found, `UserGroupException` gives **400** (`:88`).\n2. If the user already has the group, `UserGroupException` gives **400** (`:92`). The controller's OpenAPI annotation says 409, but the handler returns 400.\n3. `checkGroupModifier` (`:195`) must find the group among the manager's own groups, otherwise `UserGroupManagerException` gives **400** (`:101`). `ROLE_MAINTAIN_OAUTH_USERS` skips this check.\n4. `MaintainUserCheck.ensureUserLoggedInUserRelationship` (`security/MaintainUserCheck.kt:40`) requires the manager and the target to share at least one group. If not, `UserGroupRelationshipException` gives **403**.\n\n**Remove: `removeGroupByUserId`** (`:131`):\n1. If the user doesn't hold the group, `UserGroupException` gives **400** (`:140`).\n2. If the manager isn't in that group, `UserGroupManagerException` gives **400** (`:143`).\n3. If it is the user's only group and the caller lacks `ROLE_MAINTAIN_OAUTH_USERS`, `UserLastGroupException` gives **403** (`:146`).\n\nRemove does not call `ensureUserLoggedInUserRelationship`. Step 2 is the only authorisation check, and a group-membership check on the target user is missing. That could be intentional, but I can't tell from the code.\n\nA missing user id gives no 404 in the service. The lookup uses `findById(...)?.let`, so it silently does nothing and the endpoint returns 204. Only the `UsernameNotFoundException` handler (404) exists, and nothing throws it on this path. The comment \"already checked that user exists\" suggests an earlier check, but I found none.\n\n**Other changes on the user**\n- **Add:** after `userGroupRepository.insertUserGroup` (`:109`), the service finds the group's automatic roles with `roleRepository.findAutomaticGroupRolesByGroupCode`. It subtracts the roles the user already has and calls `userRoleService.addRolesByUserId` for the rest (`:112-119`).\n  - That call re-runs the user-relationship check and verifies each role is assignable (`UserRoleService.kt:80-111`). It can therefore throw `UserRoleException`. I did not check which status that maps to.\n  - It also inserts the user roles, sends `ExternalUserRoleAddSuccess` events and publishes an audit event.\n- **Add:** it also sends the `ExternalUserGroupAddSuccess` telemetry event.\n- **Remove:** it only calls `userGroupRepository.deleteUserGroup` and sends `UserGroupRemoveSuccess`. Roles that came from the group are **not** removed.\n\n```json\n{\"repos\": [\"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/security/MaintainUserCheck.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\"]}\n```"
+}

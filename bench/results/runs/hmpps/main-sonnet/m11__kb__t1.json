@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m11",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:49:13.860Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1787921,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1972,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002102
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4604,
+      "cacheRead": 147899,
+      "cacheWrite": 29430,
+      "costUsd": 0.17858190000000002
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 30157,
+  "durationMs": 29480,
+  "durationApiMs": 29545,
+  "numTurns": 16,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`GET /prisonusers/search` in hmpps-manage-users-api reaches nomis-user-roles-api as `GET /users`. The local-administrator restriction is applied by nomis-user-roles-api, not by manage-users-api. I did not read `AbstractWebClientConfiguration.kt` past its method signatures, so the exact token mechanics are partly inferred from bean and method names.\n\n**Entry point.** `UserSearchController.getUsers` is in `hmpps-manage-users-api/.../resource/prison/UserController.kt:62-144`. It requires `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN`, `ROLE_MAINTAIN_ACCESS_ROLES` or `ROLE_STAFF_SEARCH`. It builds a `PrisonUserFilter` and calls `UserService.findUsersByFilter` (`service/prison/UserService.kt:156`). That calls `UserApiService.findUsersByFilter` (`adapter/nomis/UserApiService.kt:229`).\n\n**Token sent downstream.**\n- The service-token client is used when the caller has `ROLE_STAFF_SEARCH` and has neither `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN` nor `ROLE_MAINTAIN_ACCESS_ROLES` (`UserApiService.kt:230-237`). That is `serviceWebClientUtils`, the `nomisWebClientUtils` bean.\n- In every other case the caller's own token is forwarded. That is `userWebClientUtils`, the `nomisUserWebClientUtils` bean, built with `getWebClientWithCurrentUserToken` (`config/NomisWebClientConfiguration.kt:30-46`).\n- I take the service client to be a client-credentials token, from `getWebClient` using an `OAuth2AuthorizedClientManager`. I did not confirm that.\n\n**Filter and paging translation.** `mapPrisonUserFilterToMap` (`UserApiService.kt:266-275`) and `mapPageRequest` (`:277-281`) produce the query string.\n- The filter becomes these parameters: `nameFilter`, `status`, `activeCaseload`, `caseload`, `accessRoles`, `nomisRole`, `inclusiveRoles` and `showOnlyLSAs`.\n- `status` is omitted when it is `ALL`.\n- `accessRoles` is sent comma-joined and omitted when empty.\n- `inclusiveRoles` and `showOnlyLSAs` are sent only when true.\n- Paging becomes `page`, `size` and `sort=property,DIRECTION`.\n- `localAdministratorUsername` is not mapped, so it is never sent as a parameter.\n\nOn the receiving side, `nomis-user-roles-api/.../resource/UserResource.kt:431-445` rebuilds a `UserFilter` from those parameters. `UserService.findUsersByFilter` (`service/UserService.kt:148-169`) forces sort by `username` when `inclusiveRoles` is true. Otherwise it maps the sort properties with `mapUserSummarySortProperties`. It then fetches a page of ids through `UserSpecification(filter)` and loads the entities for that page.\n\n**Who restricts a local system administrator.** Two places compute the restriction:\n- manage-users-api `localAdministratorUsernameWhenNotCentralAdministrator()` (`UserController.kt:341`) sets the username from the token unless the caller has `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN`. It lands in `PrisonUserFilter.localAdministratorUsername` (`:134`), but `mapPrisonUserFilterToMap` drops it. In this flow it has no effect on the downstream call.\n- The decision that takes effect is in nomis-user-roles-api, `UserResource.kt:589`. It returns `null` if the token has `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN` or `ROLE_NOMIS_MANAGE_USERS__USER_ACCOUNTS__RO`. Otherwise it returns the username from the token it receives. `UserSpecification.kt:176-178` then adds the `administeredBy` predicate.\n\nThis depends on the token that arrives. A forwarded user token carries the local administrator's username, so the filter applies. A service token has no username, so I could not establish how it would be filtered. A service-token caller with `ROLE_STAFF_SEARCH` only might get unfiltered results, or might get an error. I did not check how `hmppsAuthenticationHolder.username` behaves without a username.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/specification/UserSpecification.kt\"]}\n```"
+}

@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m25",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:53:18.636Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3669293,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2046,
+      "output": 41,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022510000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 32,
+      "output": 5278,
+      "cacheRead": 297641,
+      "cacheWrite": 25186,
+      "costUsd": 0.36670420000000004
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 66968,
+  "durationMs": 66322,
+  "durationApiMs": 65546,
+  "numTurns": 23,
+  "modelCalls": 16,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 7,
+    "Read": 11,
+    "Glob": 1
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "token-verification-api",
+    "hmpps-typescript-lib"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Turning on `TOKEN_VERIFICATION_ENABLED` only flips `config.apis.tokenVerification.enabled` (`hmpps-manage-users/server/config.ts:79`). It changes three things: every page request now waits on token-verification-api, any failure sends the user to sign-in, and `/health` can return 500 because of it.\n\n**UI behaviour**\n- The sign-in gate at `hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-118` calls `VerificationClient.verifyToken`. With the flag off, that method returns `true` straight away (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49-52`).\n- With the flag on, it sends `POST /token/verify` with the user's bearer token (`VerificationClient.ts:60-70`).\n- Any error, including a timeout, is turned into `{active:false}` (`:64-67`). The user is then sent to `/sign-in` with `returnTo` set. So it fails closed: an outage logs everyone out.\n- The `verified` marker is set on the request object, not the session (`:73`). Every authenticated request therefore makes one call, and each call can take up to 5000 ms (`config.ts:75-78`).\n\n**/health**\n- `setUpHealthChecks.ts:11-15` builds a health check for every entry in `config.apis`, passing its `enabled` value through. `HealthCheck.check` drops checks that are disabled (`hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts:9`), so today `tokenVerification` is not checked.\n- Once enabled, `components.tokenVerification` is added, using `<URL>/health/ping` with 2 retries (`EndpointHealthComponent.ts:41-48`).\n- If it is DOWN, the overall status is DOWN (`HealthCheck.ts:16`) and `/health` returns HTTP 500 (`MonitoringMiddleware.ts:40`).\n\n**Already running with the flag off**\n- The `VerificationClient` is created at startup (`setUpAuthentication.ts:49`), and `TOKEN_VERIFICATION_API_URL` is already required in production (`config.ts:72`).\n- If `SWITCH_ACCOUNT_ENABLED` is on, `/switch-account` already calls `DELETE /token/self` regardless of the flag (`setUpAuthentication.ts:72-86`). Failures there are only logged as a warning.\n- The health check object is created and logs its \"Monitoring health…\" line, but makes no calls.\n\n**What token-verification-api must already guarantee**\n- `/token/verify` needs an authenticated JWT (`token-verification-api/.../config/ResourceServerConfiguration.kt:38`). Its `JwtDecoder` must trust the same hmpps-auth issuer that the UI uses.\n- The token needs `jti` and `sub` claims. Without them the request fails validation, which the UI treats as inactive (`TokenService.kt:59-72`).\n- The token's `jti` must already be in Redis (`TokenService.kt:19-21`). It only gets there through `POST /token?authJwtId=` with `ROLE_AUTH_TOKEN_VERIFICATION` (`TokenResource.kt:65-68`), which hmpps-auth is expected to call when it issues the token. Entries expire after 86400 s (`TokenRepository.kt:15`).\n- I could not check that hmpps-auth in this environment registers tokens, because it isn't in the set. If it doesn't, everyone is bounced to sign-in in a loop.\n- `/health/**` is open without authentication (`ResourceServerConfiguration.kt:33`).\n\nNote that `helm_deploy/hmpps-manage-users/values.yaml:73` already sets the flag to `true`, so the environment you mean is probably overriding it. `docker-compose.yml:160` points the URL at `hmpps-auth:8080/auth`, which would be wrong there.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"token-verification-api\"], \"files\": [\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\", \"hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts\", \"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\"]}\n```"
+}

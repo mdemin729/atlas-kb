@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m35",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:21:49.767Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1466664,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4028,
+      "cacheRead": 96933,
+      "cacheWrite": 24109,
+      "costUsd": 0.1464413
+    },
+    "claude-haiku-5-5": {
+      "input": 1566,
+      "output": 137,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002251
+    }
+  },
+  "firstCallCacheRead": 4451,
+  "wallMs": 29755,
+  "durationMs": 29040,
+  "durationApiMs": 29886,
+  "numTurns": 14,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 5,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "In `hmpps-external-users-api`, add is `PUT /users/{userId}/groups/{group}` and remove is `DELETE /users/{userId}/groups/{group}`. Both return 204 on success. Both are guarded by `@PreAuthorize(\"hasAnyRole('ROLE_MAINTAIN_OAUTH_USERS','ROLE_AUTH_GROUP_MANAGER')\")` (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt:84-143`). The logic is in `UserGroupService.addGroupByUserId` and `removeGroupByUserId`.\n\nI did not check the status for a caller who has neither role. `AccessDeniedException` has its own handler, which I did not read.\n\n## Add (`.../service/UserGroupService.kt:82-127`)\nChecks for a group manager, in order:\n1. **Unknown user:** the code is `findById(userId)?.let { … }` with no else branch. A missing user therefore returns 204 and changes nothing. I found no 404 on this path.\n2. **Group code not found:** the code is trimmed and upper-cased, then looked up. If missing, it throws `UserGroupException` → **400**.\n3. **User already in the group:** `UserGroupException` → **400**. The controller's OpenAPI doc says 409, but the handler returns 400.\n4. **Caller not in the group:** `checkGroupModifier` throws `UserGroupManagerException(\"managerNotMember\")` → **400**. A group manager can only assign groups they belong to, via `getAssignableGroups`.\n5. **No group in common with the target user:** `MaintainUserCheck.ensureUserLoggedInUserRelationship` throws `UserGroupRelationshipException` → **403** (`.../security/MaintainUserCheck.kt:40-51`).\n\nThe 400 and 403 mappings are in `.../config/HmppsExternalUsersApiExceptionHandler.kt:260` (403), `:414` and `:428` (400).\n\nBesides the group membership, `insertUserGroup` writes the row, and then the user's roles change:\n- The code loads the group's automatic roles with `findAutomaticGroupRolesByGroupCode(groupCode)`. This call uses the raw `groupCode`, not the formatted one.\n- It removes the roles the user already has, then calls `userRoleService.addRolesByUserId`.\n- That call re-checks the user relationship and that each role is assignable (`.../service/UserRoleService.kt:80-132`). It can throw `UserRoleException` or `UserRoleExistsException`, and I did not trace their statuses.\n- It inserts the user-role rows and emits `ExternalUserRoleAddSuccess` telemetry and an audit event.\n- The group add also emits `ExternalUserGroupAddSuccess`.\n\n## Remove (`:129-163`)\n1. **Unknown user:** silent no-op, 204, as with add.\n2. **User not in the group:** `UserGroupException(\"Remove\",\"group\",\"missing\")` → **400**.\n3. **Caller not in the group:** `UserGroupManagerException` → **400**.\n4. **Last group:** if it is the user's only group and the caller lacks `ROLE_MAINTAIN_OAUTH_USERS`, `UserLastGroupException` → **403**. This check is specific to remove.\n\nRemove has no `ensureUserLoggedInUserRelationship` call. It only requires the caller to be in the group being removed.\n\nOn success it calls `deleteUserGroup` and emits `UserGroupRemoveSuccess`. It does not remove any roles that the group had auto-assigned. Nothing else on the user changes.\n\n```json\n{\"repos\": [\"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/security/MaintainUserCheck.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\"]}\n```"
+}

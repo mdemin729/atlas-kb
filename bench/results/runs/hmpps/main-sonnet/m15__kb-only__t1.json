@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m15",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:53:39.460Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0768417,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2019,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002129
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2230,
+      "cacheRead": 41248,
+      "cacheWrite": 12546,
+      "costUsd": 0.0766288
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 16338,
+  "durationMs": 15602,
+  "durationApiMs": 16090,
+  "numTurns": 8,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__search": 3,
+    "mcp__atlas__read_page": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both endpoints use the same lookup order. They differ in how they treat downstream errors. I worked from the architecture wiki for these commits, not the source. The file paths below come from the wiki's \"Based on\" lists, and I have no line numbers.\n\n**Order and stop condition (both endpoints)**\n- Sources are tried in this order: external-users-api, then nomis-user-roles-api, then HMPPS Auth, then hmpps-auth-and-delius.\n- The Auth step only runs when the username parses as a UUID (an Azure user). It calls `AuthApiService.findAzureUserByUsername`.\n- The NOMIS and Delius adapters return null without calling upstream when the username contains `@`.\n- The lookup stops at the first source that returns a non-null result.\n- If no source has the user, the user counts as not found.\n- Evidence: `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt` (`findRolesByUsername`, `usersHaveIMSRole`).\n- For Delius, role codes are mapped through `DeliusRoleMappings` and `ROLE_` is stripped.\n\n**Tokens**\n- I could not confirm the token for each individual role call.\n- The wiki says the plain `*WebClient` beans use a client-credentials service token, and that these are the clients used for \"finding a user in every source\".\n- The `*UserWebClient` beans forward the caller's JWT, which `UserContextFilter` stores.\n- I did not verify which bean the role adapters use, so check `adapter/external` and `adapter/nomis` (`RolesApiService`, `UserApiService`) before relying on this.\n- The user-lookup flow documents the external-users call with a service token.\n\n**GET /users/{username}/roles**\n- `findRolesByUsername` uses `getIgnoreError`, which turns any error into null. That covers 404, 403, 5xx and timeouts.\n- Any failing source is treated as \"not here\", and the next source is tried.\n- A timeout is retried first. `WebClientUtils` makes up to 2 retries on read or connect timeouts, with no backoff.\n- If every source fails or is empty, the endpoint most likely returns 404 (`NotFoundException`). The wiki states this for the user lookup and says roles use the same order. I did not confirm it for roles specifically.\n- A real outage can therefore show up as \"user not found\" or as roles from a later source.\n\n**POST /users/has-role**\n- `usersHaveIMSRole` removes duplicate usernames, keeps their order, and pages through them in memory.\n- For each username on the page it looks the user up and checks for `IMS_USER`.\n- It uses `getIfPresent`, so only a 404 counts as \"absent\" and the lookup moves to the next source.\n- A 403, a 5xx or a timeout (after the retries) is not swallowed.\n- `ManageUsersApiExceptionHandler` then passes the response through:\n  - A `WebClientResponseException`, such as a 403 from nomis-user-roles-api, reaches the caller with the upstream status and body unchanged.\n  - Other `WebClientException`s, such as timeouts and connection failures, become 500.\n- The whole request fails instead of returning `hasRole=false`.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/utils/UserContextFilter.kt\"]}\n```"
+}

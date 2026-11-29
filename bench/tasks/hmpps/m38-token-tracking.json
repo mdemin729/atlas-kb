@@ -1,0 +1,84 @@
+{
+  "id": "m38",
+  "category": "single-how",
+  "question": "token-verification-api keeps track of which JWTs are still active. How does it record an access token and its refresh token, answer a verify request, and revoke tokens? Cover where and for how long tokens are kept, which calls need which role, how a token is identified, and what a verify call returns for a token it does not know.",
+  "openQuestion": "The token verification service keeps track of which JWTs are still active. How does it record an access token and its refresh token, answer a verify request, and revoke tokens? Cover where and for how long tokens are kept, which calls need which role, how a token is identified, and what a verify call returns for a token it does not know.",
+  "reference": "Tokens live in Redis as the hash `token`, keyed by the JWT's `jti`, with `authJwtId` and `subject` indexed and a fixed time to live of 86400 seconds (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15`, `token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:19`). `POST /token?authJwtId=` with the JWT as body needs role `AUTH_TOKEN_VERIFICATION` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:65`). The service decodes the JWT, requires non-blank `jti` and `sub` claims, and saves `Token(jti, authJwtId, sub)` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:24`, `token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:59`). `POST /token/refresh?accessJwtId=` looks up the access token by id and saves the refresh token under the same `authJwtId`. If the access token is not stored, nothing is saved and no error is raised (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:32`). Spaces in those query ids are turned back into `+` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:95`). `POST /token/verify` needs only an authenticated caller and takes the JWT from the body, or from the bearer header when there is none (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:62`). It answers 200 with `active: true` if the `jti` is stored and `active: false` otherwise (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:19`). A JWT that the decoder rejects (the endpoint documents an invalid or expired JWT) or that lacks `jti`/`sub` gives 400 (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt:13`, `token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt:27`). `DELETE /token?authJwtId=` (same role) deletes every token with that `authJwtId`, access and refresh alike (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:42`). `DELETE /token/self` lets any caller revoke its own token by `jti` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:89`, `token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:49`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Tokens are stored in Redis keyed by the JWT's jti, with a fixed time to live of 86400 seconds (one day) that does not come from the token's exp claim.",
+      "vital": true,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:17"]
+    },
+    {
+      "id": "f2",
+      "text": "Each stored token records the authJwtId it belongs to and the subject (sub claim), both indexed; a token without a non-blank jti or sub is refused with 400.",
+      "vital": false,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:19", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:62", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:68", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt:13"]
+    },
+    {
+      "id": "f3",
+      "text": "A refresh token is stored under the authJwtId of the access token named by accessJwtId; if that access token is not stored, the refresh token is silently not saved.",
+      "vital": true,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:35", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:36", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:38"]
+    },
+    {
+      "id": "f4",
+      "text": "For a JWT that the decoder accepts and that has a jti and a sub, verify answers 200 with active true when its jti is stored and active false otherwise (an unknown or revoked token is not an error).",
+      "vital": true,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:19", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:21", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:56"]
+    },
+    {
+      "id": "f5",
+      "text": "Verify takes the JWT from the request body, falling back to the caller's own bearer token when the body is empty; it needs only an authenticated caller, no special role.",
+      "vital": false,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:62", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt:38"]
+    },
+    {
+      "id": "f6",
+      "text": "Adding tokens, adding refresh tokens and revoking by authJwtId require the role AUTH_TOKEN_VERIFICATION.",
+      "vital": false,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:65", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:72", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:82"]
+    },
+    {
+      "id": "f7",
+      "text": "Revoking by authJwtId deletes every stored token with that authJwtId, access and refresh tokens alike; DELETE /token/self revokes only the caller's own token by its jti.",
+      "vital": false,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:44", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:46", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:89", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:56"]
+    },
+    {
+      "id": "f8",
+      "text": "Spaces in the authJwtId and accessJwtId query parameters are replaced with '+' before use.",
+      "vital": false,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:95"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Verifying a token that is unknown or revoked returns 401 or 404.",
+      "why_false": "An unknown jti gives 200 with active false; only an undecodable JWT or one without jti/sub gives 400.",
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:21", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt:27"]
+    },
+    {
+      "id": "d2",
+      "text": "Each stored token expires at the time in the JWT's exp claim.",
+      "why_false": "The Redis hash has a fixed timeToLive of 86400 seconds for every token.",
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15"]
+    },
+    {
+      "id": "d3",
+      "text": "Registering a refresh token for an access token that is not stored fails with an error (for example 400 or 404).",
+      "why_false": "addRefreshToken only saves inside accessToken.ifPresent and otherwise returns normally.",
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:36"]
+    }
+  ],
+  "repos": ["token-verification-api"],
+  "files": [
+    ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt"],
+    ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt"],
+    ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt"],
+    ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt"]
+  ]
+}

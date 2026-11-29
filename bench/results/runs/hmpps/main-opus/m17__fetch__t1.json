@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m17",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:11:25.099Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.4538909,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2019,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002119
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 4869,
+      "cacheRead": 205695,
+      "cacheWrite": 39384,
+      "costUsd": 0.45367899999999994
+    }
+  },
+  "firstCallCacheRead": 4431,
+  "wallMs": 53945,
+  "durationMs": 53369,
+  "durationApiMs": 52938,
+  "numTurns": 19,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 9,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "hmpps-manage-users-api has four operations that call `GET /validate/email-domain`. They all go through `VerifyEmailDomainApiService.validateEmailDomain` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt:9`). If the role check fails, callers get a 403 instead of today's validation error.\n\n**Whose token:** the service uses `externalUsersUserWebClientUtils`, which is built by `getWebClientWithCurrentUserToken` (`.../config/ExternalUsersWebClientConfiguration.kt:26,35`). That client forwards the original caller's `Authorization` header from `UserContext.getAuthToken()` (`.../config/AbstractWebClientConfiguration.kt:187-188`). So the new role must be held by every end-user or client token that calls these operations, not by a manage-users-api service account.\n\n**The four operations:**\n\n| Operation | Role on it today | Call path to the domain check |\n|---|---|---|\n| `POST /externalusers/create` (`.../resource/external/UserController.kt:171`) | `MAINTAIN_OAUTH_USERS` or `AUTH_GROUP_MANAGER` | external `UserService.createUser` → `validateEmailAddress` (`.../service/external/UserService.kt:34`) |\n| `POST /externalusers/{userId}/email` (`UserController.kt:132`) | same | `amendUserEmailByUserId` → `requestVerification` or `validateEmailAddress` (`UserService.kt:80,92`) |\n| `POST /prisonusers/{username}/email` (`.../resource/prison/UserController.kt:367`) | `MAINTAIN_ACCESS_ROLES[_ADMIN]` | `changeEmail` → `requestVerification` (`.../service/prison/UserService.kt:46`) |\n| `POST /prisonusers` (`prison/UserController.kt:405`) | `CREATE_USER` | `createUser` (`prison/UserService.kt:80`) |\n\n**What callers see today when a domain is not allowed** (the endpoint returns `false`):\n- `VerifyEmailService` throws `ValidEmailException(\"domain\")` (`.../service/external/VerifyEmailService.kt:83-84`). The handler turns that into **400** with \"Validation failure: Validate email failed with reason: domain\" (`.../config/ManageUsersApiExceptionHandler.kt:117-122`).\n- External create is different: it rethrows as `EmailException`, so it returns **400** with \"email:Email address failed validation\" (`external/UserService.kt:35-36`, handler `:124-129`).\n- Prison create throws `HmppsValidationException`, which returns **409** `BASIC_VALIDATION_FAILURE` with \"Email domain not valid\" (`prison/UserService.kt:81`, handler `:202-216`).\n\n**What callers would see if the role check fails:**\n- `WebClientUtils.get` uses `retrieve()` (`.../adapter/WebClientUtils.kt:36-41`), so the 403 is raised as a `WebClientResponseException`. None of the four paths catches it; external create only catches `ValidEmailException`.\n- `handleWebClientResponseException` (`ManageUsersApiExceptionHandler.kt:65-76`) passes it through unchanged: **403**, with hmpps-external-users-api's error body copied verbatim. Callers would see a permissions error, not a validation failure.\n- The other email checks (blank, format, characters and so on) run before the domain call, so those inputs still get 400s. The user is not created or updated, because the check runs before any write.\n\n**Not established:** the exact shape of the 403 body that hmpps-external-users-api would return. Also not checked: how the hmpps-manage-users UI reacts to a 403 here, and whether any services other than hmpps-manage-users-api call this endpoint.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/ValidationController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ExternalUsersWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

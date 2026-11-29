@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m38",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:22:59.883Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13837310000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2046,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021610000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 10,
+      "output": 2579,
+      "cacheRead": 44565,
+      "cacheWrite": 9703,
+      "costUsd": 0.13815700000000003
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 26794,
+  "durationMs": 26169,
+  "durationApiMs": 26499,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Glob": 1,
+    "Read": 5,
+    "Grep": 1
+  },
+  "fetched": [
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "All of this is in **token-verification-api**. No other repository in the list is needed to explain it.\n\n**Storage and lifetime**\n- Tokens are Redis hashes, one entity class `Token` (`repos/token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15-23`).\n- The key is `@Id jwtId`, which is the JWT's `jti` claim. `authJwtId` and `subject` are `@Indexed`.\n- The annotation is `@RedisHash(value = \"token\", timeToLive = 86400)`, so every entry expires 24 hours after it is written, whatever the JWT's own `exp` says.\n- The repository has `findByAuthJwtId` and `findBySubject` (`TokenRepository.kt:10-13`). Nothing in the service calls `findBySubject`.\n- I found no Redis connection settings in the main `application.yml`. Only `application-local-redis.yml` mentions Redis, so the connection presumably comes from environment or Spring defaults. I did not confirm this.\n\n**How a token is identified**\n`TokenService.validateJwt` decodes the JWT with the configured `JwtDecoder`, then reads `jti` and `sub` (`TokenService.kt:59-75`). If either is blank it throws `ValidationException`. A JWT that won't decode throws `BadJwtException`. Both become an HTTP 400 `ErrorResponse` (`config/TokenVerificationExceptionHandler.kt:13-39`).\n\n**Endpoints** (`resource/TokenResource.kt`). Every request must carry a valid bearer JWT (`config/ResourceServerConfiguration.kt:38-40`).\n\n| Call | Role needed | What it does |\n|---|---|---|\n| `POST /token?authJwtId=…`, body = access JWT (`TokenResource.kt:64-69`) | `ROLE_AUTH_TOKEN_VERIFICATION` | Saves `Token(jti, authJwtId, sub)` (`TokenService.kt:24-30`) |\n| `POST /token/refresh?accessJwtId=…`, body = refresh JWT (`TokenResource.kt:71-79`) | `ROLE_AUTH_TOKEN_VERIFICATION` | Looks up the access token by `accessJwtId`. If found, saves the refresh token under its own `jti` with the access token's `authJwtId`. If not found, it does nothing and still succeeds (`TokenService.kt:32-40`) |\n| `DELETE /token?authJwtId=…` (`TokenResource.kt:81-86`) | `ROLE_AUTH_TOKEN_VERIFICATION` | Deletes every token with that `authJwtId`, i.e. the access and refresh tokens together (`TokenService.kt:42-47`) |\n| `DELETE /token/self` (`TokenResource.kt:88-93`) | Any authenticated caller, no role check | Deletes the caller's own bearer token by its `jti`. A blank `jti` gives 400 (`TokenService.kt:49-57`) |\n| `POST /token/verify` (`TokenResource.kt:56-62`) | Any authenticated caller, no role check | Checks the body JWT, or the caller's own bearer token if there is no body |\n\nIn the `authJwtId` and `accessJwtId` query parameters, spaces are turned back into `+` (`TokenResource.kt:95`).\n\n**Verify result**\n`verifyToken` validates the JWT first, then calls `findById(jti)` (`TokenService.kt:15-22`):\n- If the `jti` is stored, it returns `{\"active\": true}`.\n- If the `jti` is unknown (never added, revoked, or past the 24-hour TTL), it still returns **HTTP 200** with `{\"active\": false}` (`TokenDto`, `TokenResource.kt:98-99`). Callers must check the `active` flag, not the status code.\n- If the JWT is malformed, has a bad signature or has expired, or lacks `jti` or `sub`, it returns 400.\n\n```json\n{\"repos\": [\"token-verification-api\"], \"files\": [\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt\"]}\n```"
+}

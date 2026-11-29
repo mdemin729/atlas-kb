@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m03",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:22:39.273Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1023622,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2018,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002153
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3544,
+      "cacheRead": 71509,
+      "cacheWrite": 14883,
+      "costUsd": 0.1021469
+    }
+  },
+  "firstCallCacheRead": 5697,
+  "wallMs": 24735,
+  "durationMs": 24162,
+  "durationApiMs": 24314,
+  "numTurns": 14,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've traced the create-role flow through hmpps-manage-users-api and the UI. I'm writing it up now.\n\n**Flow in hmpps-manage-users-api**\n\n`RolesController.createRole` (`RolesController.kt:60-66`) validates `CreateRoleDto` (`:230`) and calls `RolesService.createRole` (`RolesService.kt:22-27`). The DTO strips a leading `ROLE_` from the code.\n\nFor `DPS_LSA` only, the service makes two calls in sequence:\n\n1. **nomis-user-roles-api, `POST /roles`.** This runs first because `hasDPSAdminType()` is true for DPS_ADM or DPS_LSA (`RolesService.kt:72`). The adapter is `adapter/nomis/RolesApiService.kt:26-36`. The payload is:\n   - `code`: the role code.\n   - `name`: the name truncated to 30 characters (`nomisRoleName()` = `take(30)`, `:90`), so a 60-character name is cut in half.\n   - `adminRoleOnly`: `false`, because `DPS_LSA` is in the set (`:92`).\n   - The description is not sent.\n2. **hmpps-external-users-api, `POST /roles`.** The adapter is `adapter/external/RolesApiService.kt:66-77`. The payload is:\n   - `roleCode`.\n   - `roleName`: the full 60 characters.\n   - `roleDescription`.\n   - `adminType`: `addDpsAdmTypeIfRequiredAsList()` (`:80`) adds `DPS_ADM` whenever `DPS_LSA` is present. So `DPS_LSA` becomes `[\"DPS_LSA\",\"DPS_ADM\"]` (order from set iteration).\n\nBoth calls use `WebClientUtils.postWithBody` (`WebClientUtils.kt:108-115`), which is a blocking call.\n\n**Code already taken**\n\n- A 409 from either downstream throws `WebClientResponseException`.\n- `ManageUsersApiExceptionHandler.kt:65-74` returns that same status and the downstream body to the caller.\n- In hmpps-manage-users, `createRouter.ts:63-70` catches an error with status CONFLICT and a body. It adds the error `{href:'#roleCode', text:'Role code already exists'}`, and the code after that (`:71-73`) flashes it and redisplays the form. Any other error is rethrown.\n- The UI can't tell which API returned the 409. I didn't read the downstream repos, so I can't say what each returns for a duplicate code.\n\n**Rollback**\n\nNothing undoes a partial creation. There is no try/catch, compensating delete or transaction in `RolesService.createRole`.\n\n- If the external call fails after the NOMIS call succeeded, the role stays in NOMIS and not in external-users. This includes a 409 from external, or any 5xx.\n- A retry then hits the NOMIS call first, which will probably conflict. The UI would show \"Role code already exists\" even though the role is missing from external-users. I didn't confirm that NOMIS returns 409 for duplicates.\n- The 30-character name truncation also leaves the NOMIS and external names out of step.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-manage-users\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users/server/routes/roles/createRouter.ts\", \"hmpps-manage-users/server/services/rolesService.ts\"]}\n```"
+}

@@ -1,0 +1,54 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m30",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:30:08.255Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.25705059999999996,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2054,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002179
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 7903,
+      "cacheRead": 176907,
+      "cacheWrite": 40019,
+      "costUsd": 0.25683269999999997
+    }
+  },
+  "firstCallCacheRead": 5733,
+  "wallMs": 53442,
+  "durationMs": 52899,
+  "durationApiMs": 52880,
+  "numTurns": 33,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 16,
+    "Glob": 1,
+    "Read": 15
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** the UI's `/health` only tells you that hmpps-manage-users-api's `/health/ping` answered 2xx. It says nothing about the API's downstream APIs or queues. Those appear only in the API's own `/health`, which the UI never calls.\n\n**UI side (hmpps-manage-users, hmpps-typescript-lib)**\n- `hmpps-manage-users/server/middleware/setUpHealthChecks.ts:11-20` builds one `endpointHealthComponent` for each entry in `config.apis`. It serves `/health`, `/info` and `/ping`.\n- `hmpps-manage-users/server/config.ts:56-90` defines three components, each with `healthPath: '/health/ping'`:\n  - `hmppsAuth` has 10000 ms response and 10000 ms deadline.\n  - `tokenVerification` has 5000/5000. It is only checked when `TOKEN_VERIFICATION_ENABLED=true`, which defaults to false (`:79`).\n  - `manageUsersApi` has 5000/5000. These come from `MANAGE_USERS_API_TIMEOUT_RESPONSE` and `_DEADLINE`.\n- Each component calls `${url}${healthPath}` (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:59,87-90`). The library defaults are 1500/2000 ms, 2 retries and enabled (`:41-48`), but the configured timeouts override them. Retries stay at 2, so there can be up to 3 attempts.\n- A retry happens on these error codes (`:16-25`):\n  - `ETIMEDOUT`\n  - `ECONNRESET`\n  - `EADDRINUSE`\n  - `ECONNREFUSED`\n  - `EPIPE`\n  - `ENOTFOUND`\n  - `ENETUNREACH`\n  - `EAI_AGAIN`\n- A retry also happens on `ECONNABORTED` with a timeout, on a cross-domain error, and on status 408, 413, 429, 500, 502, 503, 504, 521, 522 or 524 (`:27,92-118`).\n- A component is UP only for a final 2xx. Otherwise it is DOWN, with the attempt count in its details (`:131-134`, `:157-181`).\n- `config.ts` passes `agent:`, but the options type reads `agentConfig` (`EndpointHealthComponentOptions.ts:20`). The agent setting is therefore ignored.\n- Components run in parallel, and any DOWN makes the overall status DOWN (`HealthCheck.ts:9-16`). `MonitoringMiddleware.ts:40` returns 500 when the status is not UP, and 200 otherwise. It also returns 500 through `next(e)` if an exception escapes (`:44-46`).\n\n**API side (hmpps-manage-users-api, hmpps-kotlin-lib, hmpps-spring-boot-sqs)**\n- `management.endpoints.web.base-path: /` exposes `health` and `info` (`hmpps-manage-users-api/src/main/resources/application.yml:72-88`). It shows full details and caches for 2 s.\n- No code in the API serves `/health/ping`. I assume Spring Boot's built-in \"ping\" health contributor answers it. That is Boot behaviour and isn't in these clones, so I couldn't confirm it.\n- The kotlin-lib default unauthenticated paths include `/health/**` (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:57`). I didn't check the API's own security config.\n- Downstream APIs: `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/` has four beans that extend `HealthPingCheck`: `HmppsAuthHealthCheck`, `ExternalUsersApiHealthCheck`, `NomisApiHealthCheck` and `DeliusApiHealthCheck`.\n- Each bean GETs `/health/ping` and reports UP on success, or DOWN with the status and body on an error (`hmpps-kotlin-lib/.../health/HealthCheckHelpers.kt:10-28`).\n- They use `getHealthWebClient` with `*.health.timeout: 1s` (`AbstractWebClientConfiguration.kt:106-120`, `application.yml:145,156,169,179`). There are no retries.\n- Queues: `HmppsQueueFactory` registers `<id>-health` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:57`) for each queue (`bulkuserjobqueue`, `bulkuserjobitemqueue` and `audit`, from `application.yml:184-191`).\n- `HmppsQueueHealth.kt:20-76` reads the queue and DLQ attributes. It reports message counts. It goes DOWN on any SQS failure or a missing redrive policy.\n- No SNS topics are configured, so no topic health is registered. `HmppsTopicHealth` exists but isn't used here.\n\n**Not established**\n- Production queue names and DLQ settings, which come from the environment and helm.\n- Whether the 5 s deadline applies to each attempt or to all attempts together.\n- The worst-case time for the UI's `/health`.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"hmpps-manage-users-api\",\"hmpps-kotlin-lib\",\"hmpps-spring-boot-sqs\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/MonitoringMiddleware.ts\",\"hmpps-manage-users-api/src/main/resources/application.yml\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\"]}\n```"
+}

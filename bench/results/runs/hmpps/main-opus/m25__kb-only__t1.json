@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m25",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:10:19.709Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.266088,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2035,
+      "output": 41,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022400000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 3336,
+      "cacheRead": 89040,
+      "cacheWrite": 22660,
+      "costUsd": 0.26586400000000004
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 35970,
+  "durationMs": 35332,
+  "durationApiMs": 35815,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 8,
+    "mcp__atlas__read_page": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I could not confirm one point: whether `hmpps-manage-users/server/config.ts` puts `TOKEN_VERIFICATION_ENABLED` into the `enabled` option of `config.apis.tokenVerification`, the object used to build the health check. The rest is below.\n\n**Changes in the UI when the flag goes on**\n\n- **The sign-in gate starts calling the API.** After the auth routes in `hmpps-manage-users/server/middleware/setUpAuthentication.ts`, every request must pass both `req.isAuthenticated()` and `VerificationClient.verifyToken(req)`.\n  - With the flag off, `verifyToken` returns `true` without making a call (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:28`).\n  - With it on, it sends `POST /token/verify` with the user's bearer token and no body (`VerificationClient.ts:60`). It caches the result per request in `request.verified`, not per session, so this happens on every page load.\n- **It fails closed.** Its `errorHandler` logs and returns `{active:false}`. So a timeout, a 4xx/5xx or `active:false` all set `req.session.returnTo` to the same-origin path and redirect to `/sign-in`. You get no error page. Expect more latency and more traffic to token-verification-api.\n- **`/health`** (`hmpps-manage-users/server/middleware/setUpHealthChecks.ts`) builds one `endpointHealthComponent` per entry in `config.apis`, including `tokenVerification`, which pings `/health/ping`.\n  - `HealthCheck.check()` skips components whose `isEnabled()` is false (`hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts:8`), and `enabled` defaults to `true`.\n  - If `enabled` is not tied to the flag, the `tokenVerification` component is already in `/health`, and the flag changes nothing there.\n  - If it is tied, the component appears when the flag goes on, and an unreachable API turns `/health` into HTTP 500. `/ping` (the Kubernetes probe) is unaffected either way.\n\n**Already running with the flag off**\n\n- The `/health/ping` probe, if `enabled` is not tied to the flag (see above).\n- The best-effort `DELETE /token/self` on `/switch-account` (`setUpAuthentication.ts:82`), controlled by `SWITCH_ACCOUNT_ENABLED`. I could not establish whether that call also checks `TOKEN_VERIFICATION_ENABLED`.\n\n**What must already be true of token-verification-api**\n\n- `TOKEN_VERIFICATION_API_URL` points at it. The default is `http://localhost:8100`.\n- It accepts the user's JWT. Spring Security validates the bearer token against HMPPS Auth's JWKS. `TokenService` also needs `jti` and `sub`, otherwise it returns 400, which counts as not active.\n- The token's `jti` is in Redis. This is an allow-list: a token is `active` only if found (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:19`). HMPPS Auth must already be registering every token it issues in this environment via `POST /token` (`ROLE_AUTH_TOKEN_VERIFICATION`), and sharing the same Redis.\n- Records expire 24 hours after they are written (`data/TokenRepository.kt:15`). If Auth was not registering tokens before, users signed in before the switch will be bounced once and must sign in again.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"token-verification-api\"], \"files\": [\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\", \"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\", \"hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts\", \"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\"]}\n```"
+}

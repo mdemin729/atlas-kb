@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m28",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:07:00.488Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.21834820000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2037,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021470000000000001
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 5325,
+      "cacheRead": 105555,
+      "cacheWrite": 38576,
+      "costUsd": 0.2181335
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 32003,
+  "durationMs": 31385,
+  "durationApiMs": 31642,
+  "numTurns": 20,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A job moves through two queues. The first fans the job out into one message per item. The second runs one role assignment per message and sets the item's final status. I did not trace the nomis-user-roles-api controller route, and I did not read `findWithJobItemsById` closely, so the \"CREATED only\" point below is inferred.\n\n**Queue 1: `bulkuserjobqueue`**\n- `BulkUserJobService.createBulkUserRoleAdditionsJob` persists one item per user and role (`hmpps-manage-users-api/.../service/bulkjob/BulkUserJobService.kt:47-58`).\n- After the transaction commits, `BulkJobPublisher.publishBulkUserJobEvent` sends `BulkUserJobEvent(jobId)` (`.../event/BulkJobPublisher.kt:28-37`). If that publish fails, the error is only logged and the reconciler recovers the job (`BulkUserJobService.kt:66-72`).\n- `BulkUserJobListener.onBulkUserJobMessage` loads the job and calls `BulkUserJobItemService.processJobItem` for each item in `job.jobItems` (`.../event/BulkUserJobListener.kt:20-28`). I assumed that query returns only CREATED items, going by the log wording \"pending item(s)\". `processJobItem` skips any item that is no longer CREATED anyway.\n\n**Item statuses** (`BulkUserJobItemService.kt`)\n- CREATED to CLAIMED to PUBLISHED. Each step is a conditional `updateStatusIfCurrent`, so only one worker wins (`:22-34`, `:87-106`).\n- The item message goes out after the item is marked PUBLISHED.\n- The item listener then moves PUBLISHED to STARTED, and finally to SUCCESS or ERROR (`BulkUserJobItemRoleAssignmentService.kt:125-159`).\n- The reconciler (`BulkUserJobReconciliationService.kt:26-34`) re-publishes stale CLAIMED, CREATED and PUBLISHED items older than `stale-claimed-threshold` (PT1H). It then calls `markCompleteIfAllItemsTerminal`, which sets the job to COMPLETE. `BulkUserJobReconciler` runs it on a PT5M schedule (`application.yml:115-117`).\n\n**Queue 2: `bulkuserjobitemqueue`**\n- The message is `BulkUserJobItemMessage` with jobId, jobItemId, username, rolename, jiraReference and requestedBy (`.../event/BulkUserJobItemPublisher.kt:47-54`).\n- `BulkUserJobItemListener` consumes it with `maxConcurrentMessages=3` and `maxMessagesPerPoll=3` (`.../event/BulkUserJobItemListener.kt:11-19`, `application.yml:122-124`).\n\n**Throttling**\n- A Guava `RateLimiter` bean, `rolesApiRateLimiter`, is created at 5 permits per second (`config/BulkJobThrottlingConfiguration.kt:16-18`, `application.yml:120`).\n- `throttleRolesApi` blocks on `acquire()` before each call (`BulkUserJobItemRoleAssignmentService.kt:62`, `:118-123`).\n\n**Outcome of the nomis-user-roles-api call**\n- The call is `userRolesService.addRolesToUserAsSystem(username, [role], DPS_CASELOAD)`. It POSTs `/users/{username}/roles?caseloadId=…` (`adapter/nomis/RolesApiService.kt:74-80`).\n- A mismatch between the message and the stored item sets ERROR \"System issue\" before any call is made (`BulkUserJobItemRoleAssignmentService.kt:52-57`).\n- A 2xx response sends the SUCCESS audit event and sets SUCCESS (`:67-72`).\n- A 404 sets ERROR \"User not found\" (`:73-76`).\n- A 409 sets SUCCESS, with a REDUNDANT audit event (`:77-82`). nomis-user-roles-api produces that 409 from `UserCaseload.addRole`, which throws `UserRoleAlreadyExistsException` (`nomis-user-roles-api/.../jpa/UserCaseload.kt:66-69`). The exception handler maps it to CONFLICT (`NomisUserRolesApiExceptionHandler.kt:191-199`).\n- Any other exception sets ERROR \"System issue\" (`:83-88`).\n- Every outcome calls `reconcileBulkJob` for the job.\n\n**Sending**\n- Both publishers look the queue up with `HmppsQueueService.findByQueueId`, send a `SendMessageRequest` through the async SQS client, and call `.join()`. The queues are configured with `asyncQueueClient: true`.\n- Both listeners use the `hmppsQueueContainerFactoryProxy` bean from hmpps-spring-boot-sqs (`HmppsSqsConfiguration.kt:110-113`).\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-spring-boot-sqs\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobListener.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemPublisher.kt\",\"hmpps-manage-users-api/src/main/resources/application.yml\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserCaseload.kt\"]}\n```"
+}

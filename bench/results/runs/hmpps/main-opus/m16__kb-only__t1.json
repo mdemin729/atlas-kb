@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m16",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:24:44.384Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3039443,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2005,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002125
+    },
+    "claude-opus-5-5": {
+      "input": 20,
+      "output": 4210,
+      "cacheRead": 135659,
+      "cacheWrite": 24040,
+      "costUsd": 0.3037318
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 49672,
+  "durationMs": 49059,
+  "durationApiMs": 49774,
+  "numTurns": 15,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__atlas__search": 7,
+    "mcp__atlas__read_page": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced this through each layer. I couldn't establish a few details at these commits, and I mark them below.\n\n**Where the 409 starts (nomis-user-roles-api)**\n- Every create and link variant first runs `checkIfAccountAlreadyExists`, which returns 409 if the username already exists. It then returns 409 if the staff member already has an account of that type. Both come from `UserAlreadyExistsException`, which `config/NomisUserRolesApiExceptionHandler.kt` maps to 409.\n- Endpoints affected: `nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserAccountResource.kt:38` (create general), `:83` (create local admin), `:128` (create admin), `:173`, `:222` and `:271` (the three `link-*-account/{linkedUsername}` endpoints).\n\n**hmpps-manage-users-api**\n- **Create (`POST /prisonusers`):** the NOMIS adapter calls `WebClientUtils.postWithResponse(..., status, newException)` and turns a NOMIS **409** into `UserExistsException`. `config/ManageUsersApiExceptionHandler.kt` then returns 409 `USER_EXISTS`.\n  - After the change, the status no longer matches. The error becomes a plain `WebClientResponseException`, which the handler passes through unchanged. The UI would get **400 with the NOMIS body and new wording**, and `USER_EXISTS` would no longer appear.\n  - To keep the current contract, change the status given to `postWithResponse` to 400. Then every 400 from create, including validation errors, would be reported as `USER_EXISTS`. Check the full matching logic before doing this.\n- **Link (`POST /linkedprisonusers/admin|lsa|general`, `prison/UserController.kt:529-588`):** I couldn't confirm whether these calls map 409 the same way. The UI's check on the message text suggests the NOMIS body is passed through as is.\n\n**hmpps-manage-users**\n- **Create:** `server/routes/dpsUser/create/createDpsUserRouter.ts` shows \"Username already exists\" only for 409 with `errorCode` 601. I couldn't confirm that 601 is the code behind `USER_EXISTS`. After the change, the 400 branch would show the API's `userMessage`, so users would see the new NOMIS wording and not the current text.\n- **Link:** `server/routes/dpsUser/create/createLinkedDpsUserRouter.ts` matches 409 **and** a message containing `already exists for this staff member`. A 400, or new wording, breaks both conditions, so the existing-username field error disappears. I couldn't establish what the router falls back to.\n\n**Not affected (unless the shared 409 mapping is changed wholesale)**\n- `UserRoleAlreadyExistsException` and `CaseloadAlreadyExistsException` in nomis-user-roles-api. They use the same handler mapping, so change only `UserAlreadyExistsException`.\n- The manage-users-api 409 \"Invalid Email domain\" (`HmppsValidationException`, UI code 602), which manage-users-api raises itself.\n- The external-user \"Email already exists\" 409 (`POST /externalusers/create`) and the role-exists 409, both from hmpps-external-users-api.\n- `UserAlreadyExistsException` in hmpps-audit-api, which is a separate class.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\", \"hmpps-manage-users\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserAccountResource.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\", \"hmpps-manage-users/server/routes/dpsUser/create/createLinkedDpsUserRouter.ts\"]}\n```"
+}

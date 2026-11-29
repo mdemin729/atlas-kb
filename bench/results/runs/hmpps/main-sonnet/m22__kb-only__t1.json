@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m22",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:03:54.771Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1055323,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2050,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000219
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3446,
+      "cacheRead": 48173,
+      "cacheWrite": 16504,
+      "costUsd": 0.1053133
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 21924,
+  "durationMs": 21338,
+  "durationApiMs": 21798,
+  "numTurns": 11,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 6,
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__read_page": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "An audit event reaches hmpps-audit-api by way of a plain SQS message. Each producer calls the starter's `HmppsAuditService.publishEvent`. The starter sends a JSON body to the queue with id `audit`. hmpps-audit-api's `auditqueue` listener reads that queue.\n\nI had no source access, so I could not confirm line numbers. Citations below are file-level.\n\n**What the starter needs**\n- `HmppsAuditService` is registered only when `hmpps.sqs.queues` contains a queue with the id `audit` (`hmpps-spring-boot-sqs/.../sqs/HmppsSqsConfiguration.kt`, `.../sqs/audit/HmppsAuditService.kt`).\n- The real queue name comes from `HMPPS_SQS_QUEUES_AUDIT_QUEUE_NAME`. In deployment that value comes from a secret, for example `sqs-hmpps-audit-secret` in hmpps-external-users-api.\n- Both services declare `audit` in their config. hmpps-manage-users-api does it in `application.yml` under `hmpps.sqs.queues`. hmpps-external-users-api sets the queue name and `HMPPS_SQS_USE_WEB_TOKEN`.\n- `service` falls back to `spring.application.name`. If that is also unset, `service!!` throws.\n\n**What goes on the queue**\n- **Body:** a Jackson JSON serialisation of `HmppsAuditEvent`. Its fields are `what`, `subjectId`, `subjectType`, `correlationId`, `when`, `who`, `service` and `details`.\n- **Defaults:** `when` defaults to `Instant.now()`. `service` defaults to `spring.application.name`.\n- **Attributes:** the String attribute `eventType` is always `hmpps-audit-event`. W3C `traceparent` and `tracestate` are added by `TraceInjectingExecutionInterceptor`.\n- **Retries:** `publishEvent` is a suspend function that sends directly on the audit queue's `SqsAsyncClient`. It has no retry template. This differs from `HmppsQueue.sendMessage`, which does retry (the documented default for `HmppsTopic.publish` is 4 attempts with exponential back-off from 1000 ms).\n\n**Values each service sets**\n- **hmpps-manage-users-api** audits each role assignment in `service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:91`.\n  - `what` is one of `BULK_USER_ROLES_ASSIGN_ROLE_ATTEMPT`, `_SUCCESS`, `_FAILURE` or `_REDUNDANT`.\n  - `service` is `hmpps-manage-users-api` and `subjectType` is `USERNAME`.\n  - I could not establish what it puts in `who`, `subjectId`, `details` or `correlationId`.\n- **hmpps-external-users-api** audits role additions in `service/UserRoleService.kt:201`. It publishes one message per add call, not one per role.\n  - `what` is `ADD_ROLE` and `who` is the admin.\n  - `subjectId` is the userId and `subjectType` is `USER_ID`.\n  - `service` is `hmpps-external-users-api` and `details` is `{\"addedRoles\":[...]}`.\n\n**How hmpps-audit-api reads it**\n- `HMPPSAuditListener.onAuditEvent` listens on queue id `auditqueue`. It uses `factory = \"hmppsQueueContainerFactoryProxy\"` (`hmpps-audit-api/.../listeners/HMPPSAuditListener.kt`).\n- **Queue wiring:** `HMPPS_SQS_QUEUES_AUDITQUEUE_QUEUE_NAME` and `_DLQ_NAME` must point at the same queue the producers write to. I did not verify that this wiring matches in the deployed config.\n- **Parsing:** the listener first sets a missing or null `subjectType` to `NOT_APPLICABLE`. If `details` is not valid JSON, it wraps it as `{\"details\":\"…\"}`. It then deserialises to `listeners/model/AuditEvent.kt`.\n- **Saving:** `StaffAuditService.saveAuditEvent` saves the event to Postgres. If S3 saving is enabled, it first writes parquet to S3 and adds an Athena partition. It then tracks a telemetry event.\n- **Failures:** a message that throws is not acknowledged, so it is redelivered and eventually lands on the DLQ. A cronjob calls `PUT /queue-admin/retry-all-dlqs` to move DLQ messages back.\n\n```json\n{\"repos\": [\"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\", \"hmpps-manage-users-api/src/main/kotlin/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-external-users-api/src/main/kotlin/service/UserRoleService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\"]}\n```"
+}

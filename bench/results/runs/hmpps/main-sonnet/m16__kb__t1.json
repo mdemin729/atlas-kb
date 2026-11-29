@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m16",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:44:45.233Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1425156,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1991,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021160000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4723,
+      "cacheRead": 93700,
+      "cacheWrite": 21420,
+      "costUsd": 0.142304
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 30502,
+  "durationMs": 29845,
+  "durationApiMs": 30125,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've traced both callers and have what I need to write this up.\n\n**What nomis-user-roles-api returns today**\n- `UserAlreadyExistsException` maps to 409 with `userMessage = \"User already exists: ${e.message}\"` (`nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt:137-143`).\n- It is thrown from `service/UserService.kt:206-346` with \"General user already exists for this staff member\" or \"Admin user already exists for this staff member\".\n- It is also thrown at `UserService.kt:679` with \"User $username already exists\".\n\n**hmpps-manage-users-api: create paths (status-dependent)**\n- `createCentralAdminUser`, `createGeneralUser` and `createLocalAdminUser` pass `HttpStatus.CONFLICT` to `WebClientUtils.postWithResponse` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:53,70,87`). That overload rewrites a 409 into `UserExistsException` (`adapter/WebClientUtils.kt:137-146`).\n- `ManageUsersApiExceptionHandler.kt:78-89` turns that into 409, `errorCode` 601 and `userMessage` \"User already exists\". The nomis wording is dropped.\n- After the change, nomis sends 400, so the status check no longer matches. The raw `WebClientResponseException` passes through `handleWebClientResponseException` (`ManageUsersApiExceptionHandler.kt:65-76`). That handler forwards nomis's 400 status and body unchanged. Callers get the new nomis wording and no `errorCode` 601.\n\n**hmpps-manage-users-api: link paths (pass-through)**\n- `linkCentralAdminUser`, `linkLocalAdminUser` and `linkGeneralUser` use the overloads with no status mapping (`UserApiService.kt:190-217`). Today they forward nomis's 409 and body. After the change they forward 400 and the new body.\n\n**hmpps-manage-users (UI)**\n- **Create DPS user:** `server/routes/dpsUser/create/createDpsUserRouter.ts:85-86` shows \"Username already exists\" only for 409 with `errorCode` 601. After the change it gets 400 and falls into the 400 branch (line 83-84). It then shows the API `userMessage` text, with no `#username` anchor. Line 87-88 (602, \"Invalid Email domain\") is separate and unchanged.\n- **Create linked DPS user:** `server/routes/dpsUser/create/createLinkedDpsUserRouter.ts:97-101` matches 409 and checks that `userMessage` includes \"already exists for this staff member\". That picks \"Username already linked to another account\" on `#existingUsername`. Otherwise it shows \"Username already exists\" on `#username`.\n  - After the change, 400 hits lines 93-96 first. The user sees the raw reworded API message with no `href`, and the two friendly messages are lost.\n  - Even if the status were kept, rewording that drops the substring \"already exists for this staff member\" would break the check.\n- The tests that encode the old behaviour are `createDpsUserRouter.test.ts:157` and `createLinkedDpsUserRouter.test.ts:210-218`.\n\n**Not affected**\n- nomis role and caseload conflicts: `NomisUserRolesApiExceptionHandler.kt:193-199` and `:221-227`. They are separate exceptions and handlers.\n- manage-users-api's own `HmppsValidationException` 409 with code 602 (`ManageUsersApiExceptionHandler.kt:202-215`).\n- `BulkUserJobItemRoleAssignmentService.kt:77`, which treats a 409 as \"role already assigned\".\n- manage-users-api 409s for groups, email domains, user groups and user roles (`GroupsController`, `EmailDomainController`, `UserGroupController`, `UserRolesController`).\n- manage-users 409 handling for email domains, groups, roles, external-user email and group membership: `emailDomains/createRouter.ts:59`, `groups/createRouters.ts:114`, `roles/createRouter.ts:65`, `externalUser/createRouter.ts:86`, `externalUser/manage/selectGroupRouter.ts:88`.\n\n**Not established**\n- I didn't check whether other services call these nomis endpoints directly.\n- I didn't check whether the manage-users-api integration tests assert the old wording.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\", \"hmpps-manage-users\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\", \"hmpps-manage-users/server/routes/dpsUser/create/createLinkedDpsUserRouter.ts\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\"]}\n```"
+}

@@ -1,0 +1,73 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m16",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:14:16.805Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.161396,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2072,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021870000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4601,
+      "cacheRead": 120913,
+      "cacheWrite": 25762,
+      "costUsd": 0.1611773
+    }
+  },
+  "firstCallCacheRead": 5832,
+  "wallMs": 30682,
+  "durationMs": 29936,
+  "durationApiMs": 29586,
+  "numTurns": 19,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 7,
+    "Read": 8
+  },
+  "fetched": [
+    "nomis-user-roles-api",
+    "hmpps-manage-users-api",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Changing the nomis-user-roles-api conflict to a 400 would break the create flow, but the link flow would only change its message. The two flows go through different code in manage-users-api.\n\n**Source:** `UserAlreadyExistsException` becomes a 409 in `nomis-user-roles-api/.../config/NomisUserRolesApiExceptionHandler.kt:135-147`. Its `userMessage` is `\"User already exists: ${e.message}\"`. It is thrown from `UserService.kt` at lines 206, 233, 260, 288, 316, 346 (\"General/Admin user already exists for this staff member\") and at line 679 (\"User $username already exists\").\n\n**Create flow (`createGeneralUser`, `createCentralAdminUser`, `createLocalAdminUser`)**\n- Status dependency: `hmpps-manage-users-api/.../adapter/nomis/UserApiService.kt:53,70,87` pass `HttpStatus.CONFLICT` to `WebClientUtils.postWithResponse`. That helper only swaps in `UserExistsException` when the status matches (`WebClientUtils.kt:137-146`).\n- After the change, the swap no longer happens. The raw `WebClientResponseException` is passed through by `handleWebClientResponseException` (`ManageUsersApiExceptionHandler.kt:65-76`). The UI receives a 400 carrying nomis's new body, not the 409 with `errorCode` `USER_EXISTS` (601) and \"User already exists\" from lines 78-90.\n- UI impact: `hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts:83-86` shows the \"Username already exists\" error only for a 409 with `errorCode` 601. A 400 now goes to the first branch and shows `err.data.userMessage` as plain text, with no `#username` link. The new nomis wording would appear there, and it has to be user-friendly.\n- The message wording itself is not matched. Only the status and `errorCode` are.\n\n**Link flow (`linkCentralAdminUser`, `linkLocalAdminUser`, `linkGeneralUser`, `UserApiService.kt:190-217`)**\n- There is no status mapping here, so nomis's body and status pass straight through.\n- UI impact: `createLinkedDpsUserRouter.ts:93-101` handles 400 by showing `userMessage` verbatim. It handles 409 by checking whether `userMessage` contains `'already exists for this staff member'`.\n- After the change, \"already linked\" errors become 400. The UI would show the raw nomis text instead of \"Username already linked to another account\" (`#existingUsername`). Likewise \"Username already exists\" (`#username`) would be replaced by the raw text.\n- If the reworded message drops that phrase, the 409 branch would stop matching even if the status stayed 409.\n\n**Tests and stubs to update**\n- `hmpps-manage-users/integration_tests/mockApis/manageUsersApi.ts:411` and `:478`.\n- `integration_tests/specs/dpsUser/createLinked.spec.ts:135-164`.\n- `createLinkedDpsUserRouter.test.ts:211-218`.\n- `createDpsUserRouter.test.ts:158`.\n\n**Not affected**\n- In nomis-user-roles-api: `RoleAlreadyExistsException` and the caseload-exists handler (`NomisUserRolesApiExceptionHandler.kt:193-227`), both separate 409s.\n- In manage-users-api: `HmppsValidationException` 409 with `BASIC_VALIDATION_FAILURE` (602, handler at `ManageUsersApiExceptionHandler.kt:202-215`). The 409s documented for email domain, groups and roles on external-user endpoints (for example `UserController.kt:182` and `GroupsController.kt:233`) also come from other code. `BulkUserJobItemRoleAssignmentService.kt:77` catches `WebClientResponseException.Conflict` on role assignment, which is a different call.\n- In manage-users: the group, role and allow-list \"already exists\" messages.\n\n**Not established:** I did not trace which nomis endpoints raise the line-679 exception. I also did not check other consumers of nomis-user-roles-api, such as hmpps-external-users-api.\n\n```json\n{\"repos\":[\"nomis-user-roles-api\",\"hmpps-manage-users-api\",\"hmpps-manage-users\"],\"files\":[\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"hmpps-manage-users/server/routes/dpsUser/create/createLinkedDpsUserRouter.ts\",\"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\",\"hmpps-manage-users/integration_tests/mockApis/manageUsersApi.ts\"]}\n```"
+}

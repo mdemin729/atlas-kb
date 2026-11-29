@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m38",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:42:51.895Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0567608,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1965,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020850000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 6,
+      "output": 2330,
+      "cacheRead": 16163,
+      "cacheWrite": 7906,
+      "costUsd": 0.0565523
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 15496,
+  "durationMs": 14747,
+  "durationApiMs": 15372,
+  "numTurns": 6,
+  "modelCalls": 3,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "token-verification-api keeps one Redis record per active JWT. It answers verify calls with `{\"active\": true}` or `{\"active\": false}`, and revoking deletes the record.\n\n**Storage and lifetime**\n- `Token` is a `@RedisHash(\"token\", timeToLive = 86400)`, so every record expires after 24 hours (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15`).\n- The record holds `jwtId` (the `@Id`), `authJwtId` (indexed) and `subject` (indexed) (`TokenRepository.kt:16-23`).\n- `TokenRepository` is a `CrudRepository<Token, String>` with `findByAuthJwtId` and `findBySubject` (`TokenRepository.kt:10-13`).\n- Redis is the only store I found. The Redis connection config wasn't part of what I read.\n\n**Identification**\n- A token is identified by its `jti` claim, which becomes the record key. `validateJwt` decodes the JWT with `JwtDecoder`. It requires non-blank `jti` and `sub` claims and throws `ValidationException` otherwise (`.../service/TokenService.kt:59-75`).\n- The `authJwtId` ties an access token and its refresh tokens together as a group.\n\n**Recording tokens** (`.../resource/TokenResource.kt`)\n- `POST /token?authJwtId=…` with the JWT as the body saves `Token(jti, authJwtId, sub)` (`TokenResource.kt:66-69`, `TokenService.kt:24-30`).\n- `POST /token/refresh?accessJwtId=…` with the refresh JWT as the body looks up the access token by its `jti`. If it exists, the refresh token is saved under the access token's `authJwtId` (`TokenResource.kt:73-79`, `TokenService.kt:32-40`).\n- If the access token is unknown, the refresh call silently stores nothing and still succeeds.\n- Both calls replace spaces with `+` in the id parameter (`TokenResource.kt:95`).\n\n**Verify** (`POST /token/verify`)\n- The service decodes the JWT, then calls `findById(jti)`. A hit returns `active=true`, and a miss returns `active=false` (`TokenService.kt:15-22`).\n- A token it doesn't know therefore gets HTTP 200 with `{\"active\":false}`.\n- The body is used if present, and otherwise the Authorization header (`TokenResource.kt:62`).\n- A JWT that fails to decode or has no `jti` or `sub` is documented as a 400 (`TokenResource.kt:44-46`). I did not check `TokenVerificationExceptionHandler` to confirm the status mapping.\n\n**Revoke**\n- `DELETE /token?authJwtId=…` finds every token with that `authJwtId` and deletes them, which revokes the access token and its refresh tokens together (`TokenService.kt:42-47`).\n- `DELETE /token/self` deletes only the caller's own `jti`, taken from the already-validated bearer token (`TokenResource.kt:89-93`, `TokenService.kt:49-57`).\n\n**Roles** (`.../config/ResourceServerConfiguration.kt`)\n- `POST /token`, `POST /token/refresh` and `DELETE /token` require `hasRole('AUTH_TOKEN_VERIFICATION')` (`TokenResource.kt:65,72,82`). The role comes from the `authorities` claim through `AuthAwareTokenConverter` (`ResourceServerConfiguration.kt:45-64`). I did not check whether the claim values carry the `ROLE_` prefix that `hasRole` expects.\n- `verify` and `DELETE /token/self` have no role check. Any authenticated request is enough (`ResourceServerConfiguration.kt:38`). Only the health, info and swagger paths are public.\n\n```json\n{\"repos\": [\"token-verification-api\"], \"files\": [\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\"]}\n```"
+}

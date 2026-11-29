@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m03",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:25:16.282Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.11182489999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2043,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021780000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3326,
+      "cacheRead": 42391,
+      "cacheWrite": 18522,
+      "costUsd": 0.11160709999999999
+    }
+  },
+  "firstCallCacheRead": 5485,
+  "wallMs": 23160,
+  "durationMs": 22603,
+  "durationApiMs": 22230,
+  "numTurns": 13,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The request goes to nomis-user-roles-api first, then to hmpps-external-users-api. Nothing rolls back the first call if the second fails.\n\n**Path**\n1. The UI normalises the role code in `hmpps-manage-users/server/services/rolesService.ts:34-42`. It upper-cases and trims the code, strips a leading `ROLE_`, and turns `adminType` into an array. It then sends `POST /roles` to hmpps-manage-users-api (`hmpps-manage-users/server/data/manageUsersApiClient.ts:376-378`).\n2. `RolesController.createRole` (`hmpps-manage-users-api/.../resource/RolesController.kt:60-66`) calls `RolesService.createRole` (`service/RolesService.kt:22-27`).\n3. `DPS_LSA` counts as a DPS admin type, so the nomis call is made first and the external call second.\n\n**Call 1: nomis-user-roles-api, `POST /roles`** (`adapter/nomis/RolesApiService.kt:26-36`)\n- The payload is `{code, name, adminRoleOnly}`.\n- `name` is cut to its first 30 characters (`nomisRoleName()` = `take(30)`, line 90). Your ~60-character name is truncated here.\n- `adminRoleOnly` is `false`, because it is `DPS_LSA !in adminType` (line 92) and LSA is present.\n- The description is not sent.\n\n**Call 2: hmpps-external-users-api, `POST /roles`** (`adapter/external/RolesApiService.kt:66-77`)\n- The payload is `{roleCode, roleName, roleDescription, adminType}`.\n- `roleName` is the full, untruncated name.\n- `adminType` is `[DPS_LSA code, DPS_ADM code]`. `addDpsAdmTypeIfRequiredAsList` (line 80) adds `DPS_ADM` whenever `DPS_LSA` is present. I did not look up the literal code strings in `AdminType`.\n\n**Role code already taken**\n- Both calls go through `WebClientUtils.postWithBody` (`adapter/WebClientUtils.kt:108`). It has no conflict handling, so a downstream 409 surfaces as a `WebClientResponseException`.\n- `ManageUsersApiExceptionHandler.kt:65` handles that exception. I only read its first lines, so I did not confirm that it returns the downstream status and body unchanged.\n- The UI treats a 409 that carries a body (`err.data`) as \"role code already exists\". In `routes/roles/createRouter.ts:62-75` it adds the form error \"Role code already exists\" on `#roleCode`, flashes the form body and errors, and redirects back to the create page. Any other error is rethrown. On success it logs a `CREATE_ROLE` audit event and redirects to the role details page.\n- I did not check how the two downstream APIs signal a duplicate code. That means I can't say whether a 409 from the first call or from the second reaches the UI.\n\n**Rollback**\n- There is no compensation or transaction in `RolesService.createRole`. If the nomis call succeeds and the external call fails, the nomis role stays and the error propagates. The UI then shows either the duplicate-code error or a generic error.\n- A retry would hit the nomis call again. It would probably fail as a duplicate there, unless nomis-user-roles-api treats a repeat as a no-op. I did not check that.\n- If the nomis call fails, the external call never runs, so nothing is left behind in that case.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users/server/routes/roles/createRouter.ts\", \"hmpps-manage-users/server/services/rolesService.ts\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\"]}\n```"
+}

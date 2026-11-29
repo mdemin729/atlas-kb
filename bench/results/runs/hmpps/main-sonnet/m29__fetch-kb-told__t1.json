@@ -1,0 +1,77 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m29",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:21:16.348Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2628854,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2145,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022900000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 7351,
+      "cacheRead": 272224,
+      "cacheWrite": 40471,
+      "costUsd": 0.2626564
+    }
+  },
+  "firstCallCacheRead": 5832,
+  "wallMs": 46303,
+  "durationMs": 45680,
+  "durationApiMs": 45813,
+  "numTurns": 34,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 6,
+    "Grep": 18,
+    "Read": 5,
+    "Glob": 4
+  },
+  "fetched": [
+    "hmpps-kotlin-lib",
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api",
+    "hmpps-audit-api",
+    "hmpps-external-users-api",
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Two of the five services pick up both changes. Two are unaffected, and audit-api picks up only the `authorities` change (the `/info` change is covered below).\n\n**What the library does today**\n- `AuthAwareTokenConverter` calls `extractAuthorities` (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt:44-52`). That function adds every entry of the `authorities` claim as a `SimpleGrantedAuthority`.\n- `/info` is in `defaultUnauthorizedRequestPaths()` (`.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:55-59`). It is applied through `HmppsResourceServerConfiguration.kt:52`.\n\n**Would pick up both changes**\n- **hmpps-manage-users-api** and **nomis-user-roles-api**.\n  - Both depend on `hmpps-kotlin-spring-boot-starter:3.1.0` (`build.gradle.kts:18` and `:16`).\n  - Neither defines its own `SecurityFilterChain`, token converter or `ResourceServerConfigurationCustomizer`. They get the library defaults as they are.\n  - They will take the change when they bump the starter version.\n\n**Picks up only the converter change**\n- **hmpps-audit-api** (`build.gradle.kts:35`, starter 3.1.0) uses the library defaults.\n  - Its customizer only adds `/queue-admin/retry-all-dlqs` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt:10-15`). That is additive, so it does not keep `/info` open.\n  - Unless I'm wrong about how the defaults merge, `/info` would also become authenticated here. I did not check where `/info` is called without a token (for example probes or monitoring).\n\n**Would not pick up either change**\n- **hmpps-external-users-api** has no `hmpps-kotlin-spring-boot-starter` dependency. It depends on `hmpps-sqs-spring-boot-starter:7.6.0` (`build.gradle.kts:25`). Its `config/ResourceServerConfiguration.kt:17-37` hard-codes `/info` in `pathMatchers(...).permitAll()` and uses a `AuthAwareTokenConverter()` that is not imported, so it comes from the same package. I did not open that class.\n- **token-verification-api** has its own `AuthAwareTokenConverter` that still reads the `authorities` claim (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt:45-64`). It also hard-codes `/info` as `permitAll` (`:33`).\n\n**What breaks for manage-users-api, nomis-user-roles-api and audit-api**\n- **Role checks:** `@PreAuthorize` role checks depend on the `authorities` claim. Audit-api has `hasRole('ROLE_AUDIT_INTEGRATION_TEST')` and similar in the files under `resource/`. Manage-users-api has 71 `@PreAuthorize` usages across 15 files, and nomis-user-roles-api has 43 across 7. With the claim ignored, these checks would fail unless roles arrive another way (for example scopes).\n- **Authentication holder:** manage-users-api reads authorities through `HmppsAuthenticationHolder`, so it is affected too.\n- **Tests:** `WithMockAuthUser` and `JwtAuthorisationHelper.kt:83` put roles in the `authorities` claim. Integration tests that rely on this would need updating.\n- **`/info`:** unauthenticated calls to `/info` would get 401. To keep it open, add it back with `unauthorizedRequestPaths { addPaths = setOf(\"/info\") }`.\n- **To keep the old converter behaviour:** supply a custom converter through the customizer. I did not check whether the planned release will provide an opt-in.\n\n**Not established:** the lib version in the clone (the services pin 3.1.0), and whether any of the three keeps `/info` open elsewhere.\n\n```json\n{\"repos\":[\"hmpps-kotlin-lib\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-audit-api\",\"hmpps-external-users-api\",\"token-verification-api\"],\"files\":[\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\",\"hmpps-manage-users-api/build.gradle.kts\",\"nomis-user-roles-api/build.gradle.kts\",\"hmpps-audit-api/build.gradle.kts\"]}\n```"
+}

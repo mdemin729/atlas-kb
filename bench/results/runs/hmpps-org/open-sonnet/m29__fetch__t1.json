@@ -1,0 +1,69 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m29",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:29:00.693Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.20684850000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1678,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001798
+    },
+    "claude-sonnet-5-5": {
+      "input": 24,
+      "output": 7176,
+      "cacheRead": 191847,
+      "cacheWrite": 28919,
+      "costUsd": 0.2066687
+    }
+  },
+  "firstCallCacheRead": 4451,
+  "wallMs": 49381,
+  "durationMs": 48843,
+  "durationApiMs": 48118,
+  "numTurns": 33,
+  "modelCalls": 12,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 6,
+    "Grep": 21,
+    "Read": 4
+  },
+  "fetched": [
+    "hmpps-kotlin-lib",
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api",
+    "hmpps-audit-api",
+    "hmpps-external-users-api",
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Three of the five services pick up the changes: `hmpps-manage-users-api`, `nomis-user-roles-api` and `hmpps-audit-api`. The other two, `hmpps-external-users-api` and `token-verification-api`, don't. I didn't run anything, and I didn't check the deployment config (Helm values, Kubernetes probes) of any service.\n\n**Current library behaviour**\n- `AuthAwareTokenConverter` adds the JWT `authorities` claim to the granted authorities (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt:44-51`). That is what the change would remove.\n- `/info` is in the default open paths (`.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:55-59`).\n\n**Services that pick up the changes**\nAll three depend on `hmpps-kotlin-spring-boot-starter:3.1.0` (`build.gradle.kts`: manage-users-api line 18, nomis-user-roles-api line 16, audit-api line 35).\n\n- **`hmpps-manage-users-api`** (backend for the Manage Users UI): I found no security customisation and no converter of its own, so it gets both defaults.\n  - Role checks on `ROLE_*` authorities would fail. About 86 `@PreAuthorize` occurrences across 15 controllers are affected, for example `RolesController.kt:40` (`hasRole('ROLE_ROLES_ADMIN')`).\n  - `HmppsAuthenticationHolder.hasRoles(\"ROLE_STAFF_SEARCH\"…)` at `adapter/nomis/UserApiService.kt:230` would also break.\n  - `/info` would need a token. `InfoTest.kt` calls it without one.\n- **`nomis-user-roles-api`**: no customisation either, so the same two effects.\n  - Roles are checked in about 50 `@PreAuthorize` occurrences, for example `RoleResource.kt:39`.\n  - `UserService.kt:86` checks `ROLE_OAUTH_ADMIN`.\n  - `/info` would need a token.\n- **`hmpps-audit-api`** (central audit service): its `ResourceServerConfiguration.kt:10-15` only adds `/queue-admin/retry-all-dlqs` to the default open paths. It uses the default converter and keeps the default list, so both changes apply.\n  - Authority checks would fail: `ROLE_AUDIT`, `ROLE_PRISONER_AUDIT`, `ROLE_PERSON_ON_PROBATION_AUDIT` and `ROLE_AUDIT_INTEGRATION_TEST` in the `*Resource` and `*Controller` classes.\n  - `AuditAthenaClient.kt:25,222` reads `ROLE_QUERY_AUDIT__*` authorities, so that lookup would find none.\n  - `/info` would need a token.\n\n**Services that don't**\n- **`hmpps-external-users-api`**: it has its own `config/AuthAwareTokenConverter.kt:33-35`, which reads the `authorities` claim itself. Its `config/ResourceServerConfiguration.kt:20-34` hard-codes `/info` in `permitAll()`. It builds its own security chain, so it is unaffected. I didn't check whether it depends on the library at all; its build file has no `hmpps-kotlin-spring-boot-starter` dependency.\n- **`token-verification-api`**: it has its own `AuthAwareTokenConverter` (`config/ResourceServerConfiguration.kt:45-62`), a hard-coded `/info` at line 33, and its own filter chain at line 24. It is also unaffected.\n\n**Action**\nFor the three affected services, either keep the `authorities` claim (or re-map it to roles), or keep the behaviour through the library's DSL once the release defines a way to do so. I couldn't check that, because the release isn't in the repository. They also need `/info` added back, for example with `addPaths = setOf(\"/info\")` in `unauthorizedRequestPaths`. Otherwise `/info` returns 401, and anything that calls it without a token will fail.\n\n```json\n{\"repos\": [\"hmpps-kotlin-lib\", \"hmpps-manage-users-api\", \"nomis-user-roles-api\", \"hmpps-audit-api\", \"hmpps-external-users-api\", \"token-verification-api\"], \"files\": [\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\", \"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/AuthAwareTokenConverter.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\", \"hmpps-manage-users-api/build.gradle.kts\", \"nomis-user-roles-api/build.gradle.kts\"]}\n```"
+}

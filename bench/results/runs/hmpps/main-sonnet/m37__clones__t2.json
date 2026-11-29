@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m37",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:19:20.576Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0739658,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1983,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002098
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2596,
+      "cacheRead": 28160,
+      "cacheWrite": 11241,
+      "costUsd": 0.073756
+    }
+  },
+  "firstCallCacheRead": 5662,
+  "wallMs": 17130,
+  "durationMs": 16573,
+  "durationApiMs": 16950,
+  "numTurns": 7,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 1,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "When hmpps-audit-api takes an event off one of its three audit queues, it fills in a missing `subjectType` and may rewrite `details`. It then saves the event to a database table for that queue's event type. For staff and prisoner events it also saves to S3 when S3 storage is on. I did not check which queue names or bucket names the config sets.\n\n**Queue to event type** (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt`)\n- `auditqueue` is handled by `onAuditEvent` and goes to `AuditEventType.STAFF` (`:21-29`).\n- `prisonerauditqueue` is handled by `onPrisonerAuditEvent` and goes to `PRISONER` (`:32-41`).\n- `persononprobationauditqueue` is handled by `onPersonOnProbationAuditEvent` and goes to `PERSON_ON_PROBATION` (`:44-53`).\n- Each handler gets its service from `auditServiceFactory.getAuditService(type)` and calls `saveAuditEvent`.\n\n**Changes made to the message**\n- **Missing subject type:** `patchSubjectTypeIfMissing` sets `subjectType` to `\"NOT_APPLICABLE\"` (`:13`, `:56-65`). It does this when the field is absent or null. If the message can't be parsed as JSON, it is passed on unchanged.\n- **`details` that is not JSON:** `jsonString()` (`:67-72`) tries to parse `details` as JSON.\n  - If parsing throws an `IOException`, `details` becomes `{\"details\":\"<original>\"}`. The original text is not escaped, so embedded quotes will produce invalid JSON.\n  - If it parses, `details` is kept as it was.\n  - A blank `details` becomes null.\n  - A null `details` stays null.\n\n**Where the event is stored**\n- The event is always saved to the database. Staff events go through `StaffAuditRepository.save(...toStaffAuditEvent())` (`StaffAuditService.kt:48`). Prisoner events use `PrisonerAuditRepository` (`PrisonerAuditService.kt:48`). Person-on-probation events use `PersonOnProbationAuditRepository` (`PersonOnProbationAuditService.kt:46`).\n- A telemetry event is also sent, with or without `details` depending on `hmpps.applicationinsights.auditEventDetails`.\n\n**S3 storage** (when `hmpps.repository.saveToS3Bucket` is true)\n- **Which types go to S3:** only STAFF (`StaffAuditService.kt:41-46`) and PRISONER (`PrisonerAuditService.kt:41-46`).\n  - PERSON_ON_PROBATION does not. Its S3 block is commented out (`PersonOnProbationAuditService.kt:38-44`), so those events go only to the database.\n- **What happens first:** the service assigns a new random UUID as `id`. It then calls `AuditS3Client.save` with the bucket from `athenaPropertiesFactory.getProperties(type).s3BucketName`. After that it calls `auditAthenaClient.addPartitionForEvent`.\n- **Object format:** the event is written as a Parquet file, uploaded with a Content-MD5 header (`AuditS3Client.kt:26-39`).\n- **Object key layout** (`AuditS3Client.kt:66-70`): `year=<Y>/month=<M>/day=<D>/user=<who>/<id>.parquet`. The date comes from the event's `when`, converted with `ZoneId.systemDefault()`. Month and day are not zero-padded.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditS3Client.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/PrisonerAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/PersonOnProbationAuditService.kt\"]}\n```"
+}

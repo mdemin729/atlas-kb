@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m29",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:25:05.876Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1997889,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2064,
+      "output": 34,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002234
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 7392,
+      "cacheRead": 167335,
+      "cacheWrite": 27219,
+      "costUsd": 0.1995655
+    }
+  },
+  "firstCallCacheRead": 7604,
+  "wallMs": 44262,
+  "durationMs": 43744,
+  "durationApiMs": 43928,
+  "numTurns": 26,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 21,
+    "Glob": 1,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** hmpps-manage-users-api, nomis-user-roles-api and hmpps-audit-api would pick up both changes. hmpps-external-users-api and token-verification-api would pick up neither. I did not check which starter version carries the change, so the first three are exposed only on the next starter bump.\n\n**What the library does today**\n- `AuthAwareTokenConverter.extractAuthorities` adds the JWT `authorities` claim as `SimpleGrantedAuthority` entries (hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt:45-51). That claim is the one the change would stop honouring.\n- `UnauthorizedRequestPathsCustomizerBuilder.defaultUnauthorizedRequestPaths` lists `/info` among the paths open without a token (hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:55-59).\n- `HmppsResourceServerConfiguration.hmppsSecurityFilterChain` applies those paths with `permitAll` (hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt:52). It uses `customizer.oauth2Customizer.tokenConverter` as the JWT converter (same file, line 59).\n\n**Would pick up the changes**\n- **hmpps-manage-users-api** and **nomis-user-roles-api** both depend on `hmpps-kotlin-spring-boot-starter:3.1.0` (`build.gradle.kts:18` and `:16` respectively). Neither defines its own security chain, token converter or customizer in `src/main`. They therefore inherit both defaults.\n- **hmpps-audit-api** also uses starter 3.1.0 (`build.gradle.kts:35`). Its `ResourceServerConfiguration` only calls `unauthorizedRequestPaths { addPaths = setOf(\"/queue-admin/retry-all-dlqs\") }` (hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt:11-14). `includeDefaults` stays true, so it inherits both changes as well.\n\n**What would break for those three**\n- Any `@PreAuthorize`/`hasRole` check that relies on roles carried only in the `authorities` claim would start returning 403. This is likely in manage-users-api and nomis-user-roles-api, which have many such checks. I did not trace which of those checks depend on the claim rather than on scopes.\n- Tests that build tokens with the lib's `JwtAuthorisationHelper`, which sets the `authorities` claim (hmpps-kotlin-lib/hmpps-kotlin-spring-boot-test-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/test/kotlin/auth/JwtAuthorisationHelper.kt:83), would also fail.\n- `/info` would require a token. Anything calling it anonymously, such as monitoring, deployment checks or version scrapers, would get 401. Each service can restore it with `unauthorizedRequestPaths { addPaths = setOf(\"/info\") }`. I could not see the Helm or Kubernetes probe configuration, so I don't know what hits `/info` in practice.\n\n**Would not pick up the changes**\n- **hmpps-external-users-api** does not use the starter. It has its own `AuthAwareTokenConverter` (hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/AuthAwareTokenConverter.kt:33-36), which still reads the `authorities` claim. Its own chain hard-codes `/info` (hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt:25).\n- **token-verification-api** has no starter dependency either. Its own converter reads `authorities` (hmpps-token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt:53-56), and it lists `/info` as open (same file, line 33).\n- Both services keep today's behaviour regardless of the release. If you want them to follow the new defaults, they would have to migrate to the starter.\n\n```json\n{\"repos\": [\"hmpps-kotlin-lib\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-audit-api\",\"hmpps-external-users-api\",\"token-verification-api\"], \"files\": [\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\",\"hmpps-manage-users-api/build.gradle.kts\",\"nomis-user-roles-api/build.gradle.kts\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\"]}\n```"
+}

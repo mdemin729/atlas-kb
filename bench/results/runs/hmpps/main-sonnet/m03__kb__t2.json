@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m03",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:23:04.009Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.11966089999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2018,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002153
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3654,
+      "cacheRead": 106336,
+      "cacheWrite": 18061,
+      "costUsd": 0.11944559999999999
+    }
+  },
+  "firstCallCacheRead": 7558,
+  "wallMs": 24555,
+  "durationMs": 23950,
+  "durationApiMs": 24100,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced the request through the UI and the API. These are the findings.\n\n**UI → API.** The route in `hmpps-manage-users/server/routes/roles/createRouter.ts:54-85` is guarded by ROLES_ADMIN. It calls `rolesService.createRole`, which calls `manageUsersApiClient.createRole`. That sends `POST /roles` to hmpps-manage-users-api (`hmpps-manage-users/server/data/manageUsersApiClient.ts:376-377`). The body is `{roleCode, roleName, roleDescription, adminType}`. `RolesController.createRole` (`hmpps-manage-users-api/.../resource/RolesController.kt:60-66`) requires ROLE_ROLES_ADMIN and calls `RolesService.createRole`.\n\n**Downstream order** (`hmpps-manage-users-api/.../service/RolesService.kt:22-27`). `DPS_LSA` counts as a DPS admin type (`RolesService.kt:72`), so there are two calls, in this order:\n\n1. **nomis-user-roles-api `POST /roles`** (`adapter/nomis/RolesApiService.kt:26-36`). The payload is:\n   - `code`: the role code.\n   - `name`: the role name truncated to its first 30 characters (`nomisRoleName()` = `take(30)`, line 90). A 60-character name is cut in half here.\n   - `adminRoleOnly`: `false`, because it is true only when `DPS_LSA` is absent (line 92).\n   - The description is not sent.\n2. **hmpps-external-users-api `POST /roles`** (`adapter/external/RolesApiService.kt:66-77`). The payload is:\n   - `roleCode`.\n   - `roleName`: the full, untruncated name.\n   - `roleDescription`.\n   - `adminType`: `[\"DPS_LSA\", \"DPS_ADM\"]`. `DPS_ADM` is added automatically (line 80), and the values are each type's `adminTypeCode`.\n\nI did not open the receiving controllers in nomis-user-roles-api or hmpps-external-users-api. What they validate, and how they report a duplicate, is not established here.\n\n**Role code already taken.**\n- **API side:** `WebClientUtils.postWithBody` uses `retrieve()`, so a 4xx throws `WebClientResponseException`. `ManageUsersApiExceptionHandler.kt:65-76` passes that status and body straight back to the caller.\n- **UI side:** `createRouter.ts:65-66` shows \"Role code already exists\" on `#roleCode` only when the status is 409 and `err.data` is set. It then flashes the form body and errors and redirects back to the create page. Any other error is rethrown.\n- **Which call can return the 409:** I did not check whether nomis-user-roles-api or hmpps-external-users-api returns 409 for a duplicate code. If either returns a different status, the UI shows a generic error instead.\n\n**Rollback.** Nothing undoes a partial creation. There is no transaction, try/catch or compensating delete in `RolesService.createRole`. If the NOMIS call succeeds and the external call fails, the role stays in NOMIS. A retry then fails at the NOMIS call, probably with a conflict, so the external role is never created. If the NOMIS call fails, the external call never runs. The UI audit event (`EventType.CREATE_ROLE`) is only logged after a successful create.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/roles/createRouter.ts\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt\"]}\n```"
+}

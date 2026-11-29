@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m24",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:05:39.571Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.137071,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2031,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002151
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 3638,
+      "cacheRead": 53559,
+      "cacheWrite": 23776,
+      "costUsd": 0.1368559
+    }
+  },
+  "firstCallCacheRead": 7571,
+  "wallMs": 24176,
+  "durationMs": 23557,
+  "durationApiMs": 23886,
+  "numTurns": 11,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The UI checks the token on every request that reaches the authentication router. An unknown token, an API error or a timeout all send the user to `/sign-in`.\n\n**UI middleware**\n- `setUpAuthentication()` builds `new VerificationClient(config.apis.tokenVerification, logger)` (`hmpps-manage-users/server/middleware/setUpAuthentication.ts:49`).\n- The final `router.use` runs on each request that gets past the earlier routes (`/sign-in`, `/sign-out` and so on). It calls `req.isAuthenticated() && await tokenVerificationClient.verifyToken(req)` (`setUpAuthentication.ts:113-119`).\n- Passport's session middleware has already restored `req.user` from the session cookie by this point.\n\n**Config**\n- `tokenVerification.enabled` comes from `TOKEN_VERIFICATION_ENABLED` and defaults to `'false'` (`hmpps-manage-users/server/config.ts:79`).\n- Timeouts are 5000 ms for response and deadline, from `TOKEN_VERIFICATION_API_TIMEOUT_RESPONSE` and `TOKEN_VERIFICATION_API_TIMEOUT_DEADLINE` (`config.ts:74-77`).\n- When the flag is off, `verifyToken` returns `true` without calling the API (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49-52`). I did not check whether deployment values enable it.\n\n**Request**\n- `VerificationClient` extends `RestClient`.\n- `verifyToken` returns `true` immediately if `request.verified` is already set (`VerificationClient.ts:54`).\n- Otherwise it sends `POST {url}/token/verify` with an empty body and `Authorization: Bearer <user.token>`, using `asUser(user.token)` (`VerificationClient.ts:60-70`).\n- `RestClient.requestWithBody` sends it with superagent, the configured timeout and a keep-alive agent (`hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:201-267`).\n- `retry` defaults to `false`, so the retry handler returns `false` and this POST is not retried (`RestClient.ts:212, 252`).\n\n**API side**\n- `TokenResource.verifyToken` takes the body JWT if there is one. Otherwise it takes the `Authorization` header with `Bearer ` stripped (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:56-62`).\n- `TokenService.verifyToken` decodes the JWT and requires non-blank `jti` and `sub` claims (`.../service/TokenService.kt:59-75`).\n- It then calls `tokenRepository.findById(jti)`. A row means `{active: true}`. No row means `{active: false}` (`TokenService.kt:15-22`).\n- The token is \"known\" only if its `jti` was stored earlier by `addToken` or `addRefreshToken`. Revocation deletes the row (`TokenService.kt:42-57`).\n- I did not check the security rules on this endpoint, the datastore behind `TokenRepository`, or any expiry on stored rows.\n\n**Frequency**\n- `verified` is set on `req` after a successful check (`VerificationClient.ts:72-74`). `req` is a new object for each HTTP request, so the check runs on every request through this middleware.\n- I found no caching or session persistence of the result. I did not check whether Passport or the session store copies `verified` across requests.\n\n**Failure behaviour**\n- Unknown token, `{active:false}`: `verifyToken` returns `false`.\n- API error, timeout or an undecodable JWT: the `errorHandler` logs the error and returns `{active:false}` (`VerificationClient.ts:64-67`). The API fails closed, with no distinct error page.\n- In both cases the middleware stores `req.session.returnTo` as the same-origin path of the requested URL. It then redirects to `/sign-in`, which restarts the OAuth flow (`setUpAuthentication.ts:117-118`).\n- The user sees a redirect to HMPPS Auth, and a fresh login if their Auth session has expired. After login they return to the page they asked for.\n- The session is not explicitly destroyed here.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"token-verification-api\"], \"files\": [\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\", \"hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\"]}\n```"
+}

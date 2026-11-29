@@ -1,0 +1,360 @@
+# Are the Atlas knowledge bases worth using?
+
+A benchmark of 28 and 29 November 2026. The question it answers: does an architecture wiki of a set
+of repositories, served to a coding agent over MCP, make the agent's answers better, cheaper or
+faster than letting the agent read local checkouts of the same repositories?
+
+## Summary
+
+Two series of sessions on Claude Opus 5.5 and Claude Sonnet 5.5, 1,012 sessions in all, over 36
+questions about a system of nine little-known public repositories.
+
+1. **Quality.** With the code at hand, the wikis changed the quality of the answers in no setting
+   that was tried. Every paired difference in score is within ±0.03, and no interval excludes zero.
+2. **Use.** A session that has the code and is told nothing does not open the wikis: 1 session of
+   236 when the task names the repositories, 5 of 36 when it does not. With every checkout on disk
+   it does not open them when told either (3 of 108).
+3. **Where the wikis paid.** One setting: nothing checked out, an organisation of forty
+   repositories, none named in the task, and one sentence in the prompt telling the session to
+   start with the wikis. There 82% of the sessions used them, the score was the same
+   (−0.01 [−0.03, +0.02]) and a session cost 10% less (×0.90 [0.85, 0.96]) and took 12% less model
+   time (×0.88 [0.84, 0.92]). In money: $0.16 instead of $0.17, 30 seconds instead of 34.
+4. **Finding the repositories was not the problem.** Without any wiki a Sonnet session picked its
+   repositories out of forty from their names and descriptions: it fetched 2.5 of them, 99% of
+   those were needed, and it scored as well as with the repositories named.
+5. **The wikis alone are not a substitute for the code.** A session with the wikis and no code
+   scored 0.18 to 0.22 lower and asserted 0.3 to 0.4 false statements per answer, at about two
+   thirds of the cost and time. On questions about a single repository it was close to the code
+   (0.91 to 0.92 against 0.98 to 0.99).
+
+So for answering questions about code that an agent can read, these models do as well from local
+checkouts as with the wikis. What the wikis bought in this benchmark is a tenth of the cost and of
+the time, in the one setting where the agent starts with no code and is told to consult them.
+
+## What was compared
+
+The same question about a multi-repository system is answered by sessions of Claude Code that
+differ in one thing only: what they are given to look at. Each way of equipping a session is an
+"arm".
+
+| Arm | Code | Wikis over MCP | Prompt mentions the wikis |
+| --- | --- | --- | --- |
+| `closed` | none | no | – |
+| `clones` | every repository checked out | no | – |
+| `kb` | every repository checked out | yes | no |
+| `kb-told` | every repository checked out | yes | yes, one sentence |
+| `fetch` | none at the start; a tool checks out one repository on request | no | – |
+| `fetch-kb` | as `fetch` | yes | no |
+| `fetch-kb-told` | as `fetch` | yes | yes, one sentence |
+| `kb-only` | none | yes | yes |
+
+`clones` is the control: an agent with the repositories on disk and nothing else. `fetch` stands for
+an agent that clones what it decides it needs. `closed` measures what the model knows from its
+training, so that tasks it can answer from memory can be set aside. `kb-only` measures how much of
+an answer the wikis hold by themselves.
+
+The sentence of the arms that are told is: "Architecture wikis of these repositories and of the
+system as a whole are served by the `atlas` tools. Start with them to find where the answer lies,
+then confirm the details in the code." It is what a team would put in its agent instructions.
+
+### The sessions
+
+- Claude Code 2.1.322, driven through the Claude Agent SDK 0.3.322, on Windows. Every record keeps
+  the model and the version the session itself reported at its start.
+- Models: Claude Opus 5.5 and Claude Sonnet 5.5, each at its default effort.
+- Tools: `Read`, `Glob`, `Grep` and nothing else: no shell, no subagents, no web. The arms that
+  fetch have one tool more, which copies a prepared checkout into the session's directory.
+- No settings of the machine are loaded: no `CLAUDE.md`, memory, hooks, skills or other MCP servers.
+- The wikis are served by the Atlas MCP server as shipped, with its own instructions and its five
+  tools (`find_knowledge_base`, `get_overview`, `search`, `read_page`, `get_relationships`), loaded
+  from the first turn and not behind tool search.
+- The prompt is the same in every arm apart from the sentence that says where the code is, and asks
+  for at most 350 words with citations of `<repo>/<path>:<line>`.
+- Limits: 60 turns and $5 per session. No session reached either.
+
+### The repositories
+
+Nine public repositories of `github.com/ministryofjustice` that together manage the users of HMPPS
+services: a TypeScript user interface (`hmpps-manage-users`), five Kotlin services
+(`hmpps-manage-users-api`, `hmpps-external-users-api`, `nomis-user-roles-api`, `hmpps-audit-api`,
+`token-verification-api`) and three shared libraries (`hmpps-kotlin-lib`, `hmpps-spring-boot-sqs`,
+`hmpps-typescript-lib`). Each has between none and two stars and between 0.4 and 16 thousand lines
+of main code. They are really connected: HTTP calls from the interface to the aggregating API and on
+to three services, audit events over SQS, and libraries that the services build on.
+
+The set was chosen to be little known. A first pilot on five repositories of the fastify family had
+shown why that matters: there the model answered 0.78 of the expected facts with no code at all.
+
+### The wikis
+
+Atlas generated one wiki per repository and one system wiki over the nine, with Claude Opus 5.5 at
+its default effort: 104 pages, $32.04 of API-equivalent usage, 35 minutes. The pages are in
+`stores/hmpps/kbs/`, the commit and the cost of each in `stores/hmpps/manifest.json`.
+
+### The tasks
+
+36 questions, each with a reference answer, the facts a correct answer states (258 in all, 107 of
+them marked vital) and plausible statements that are false (108).
+
+| Kind | Tasks | What it asks |
+| --- | --- | --- |
+| `cross-flow` | 17 | Trace a request or an event through several repositories. |
+| `impact` | 12 | What a planned change in one repository breaks in others. |
+| `lookup` | 4 | A fact inside one repository. |
+| `single-how` | 3 | How one repository does something. |
+
+The tasks were written by agents on Claude Opus 5.5 that had the checkouts and no access to the
+wikis, and every fact was then checked against the code by other agents: two factual errors and
+about twenty imprecise statements were corrected, and four tasks that duplicated others were
+dropped. The author of this report did not have the tasks reviewed by a person.
+
+### Scoring
+
+A judge, Claude Opus 5.5, reads one answer and says for every fact and every false statement of the
+task whether the answer asserts it, contradicts it or says nothing. It sees the statements in random
+order without knowing which are true, it does not see the code or the arm, and words that would
+give the arm away ("wiki", "knowledge base", "Atlas", "MCP") are replaced first.
+
+`score` = the weighted share of facts asserted (a vital fact weighs twice), less the share of
+statements the answer got wrong (a fact contradicted, a false statement asserted). It runs from 0
+to 1. `correct` means every vital fact asserted and nothing false.
+
+Cost is the estimate of Claude Code at list prices. Time is the time the session waited for the
+model.
+
+Comparisons are paired by task: the mean of a task's trials in one arm against the same task in the
+other, then a 95% interval from the t distribution over the tasks and an exact sign-flip test.
+
+## Results when the task names the repositories
+
+In this series the prompt lists the nine repositories with their commits. 36 tasks; on Sonnet two
+trials of `clones`, `kb`, `fetch` and `fetch-kb` and one of the others; on Opus one full trial of
+every arm and ten tasks of a second trial of the four main arms. 760 sessions, all of which ended
+normally, all judged.
+
+### Claude Opus 5.5
+
+| Arm | Sessions | Score | False claims per answer | Fully correct | Cost | Model time | Called the wiki |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `closed` | 36 | 0.30 | 0.94 | 11% | $0.06 | 23 s | – |
+| `clones` | 46 | 0.92 | 0.02 | 96% | $0.38 | 55 s | – |
+| `kb` | 46 | 0.92 | 0.00 | 96% | $0.39 | 52 s | 0 of 46 |
+| `kb-told` | 36 | 0.91 | 0.00 | 94% | $0.36 | 49 s | 1 of 36 |
+| `fetch` | 46 | 0.91 | 0.00 | 98% | $0.38 | 54 s | – |
+| `fetch-kb` | 46 | 0.92 | 0.02 | 96% | $0.39 | 55 s | 0 of 46 |
+| `fetch-kb-told` | 36 | 0.92 | 0.03 | 94% | $0.37 | 52 s | 10 of 36 |
+| `kb-only` | 36 | 0.70 | 0.31 | 53% | $0.25 | 38 s | 36 of 36 |
+
+### Claude Sonnet 5.5
+
+| Arm | Sessions | Score | False claims per answer | Fully correct | Cost | Model time | Called the wiki |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `closed` | 36 | 0.09 | 0.78 | 3% | $0.02 | 12 s | – |
+| `clones` | 72 | 0.85 | 0.15 | 82% | $0.16 | 30 s | – |
+| `kb` | 72 | 0.84 | 0.11 | 89% | $0.15 | 27 s | 0 of 72 |
+| `kb-told` | 36 | 0.83 | 0.11 | 89% | $0.15 | 28 s | 0 of 36 |
+| `fetch` | 72 | 0.84 | 0.15 | 83% | $0.16 | 31 s | – |
+| `fetch-kb` | 72 | 0.87 | 0.08 | 93% | $0.15 | 30 s | 1 of 72 |
+| `fetch-kb-told` | 36 | 0.86 | 0.06 | 89% | $0.15 | 29 s | 17 of 36 |
+| `kb-only` | 36 | 0.66 | 0.39 | 50% | $0.10 | 20 s | 36 of 36 |
+
+### What the tables say
+
+**1. A session that has the code does not open the wiki unless told to.** Of 236 sessions that had
+both the wikis and a way to the code and were told nothing, one called a wiki tool. The MCP server
+was connected in every one of them and its tools were in the prompt from the first turn.
+
+**2. Telling it helps only when the code is not already on disk.** With every checkout in place and
+the sentence in the prompt, one session of 72 called the wiki. With nothing checked out and the same
+sentence, 27 of 72 did (Sonnet 17 of 36, Opus 10 of 36). The others fetched the repositories they
+judged necessary from the names and went straight to the code.
+
+**3. Quality with the wikis and without is the same.** Paired differences, treatment against
+control, 95% intervals:
+
+| Comparison | Model | Score | Cost | Model time |
+| --- | --- | --- | --- | --- |
+| `kb` vs `clones` | Opus | −0.00 [−0.02, +0.02] | ×1.01 [0.96, 1.07] | ×0.92 [0.88, 0.97] |
+| `kb` vs `clones` | Sonnet | −0.00 [−0.03, +0.02] | ×0.92 [0.86, 0.98] | ×0.92 [0.88, 0.96] |
+| `kb-told` vs `clones` | Opus | −0.01 [−0.04, +0.02] | ×0.96 [0.91, 1.01] | ×0.89 [0.85, 0.93] |
+| `kb-told` vs `clones` | Sonnet | −0.02 [−0.06, +0.02] | ×0.95 [0.88, 1.01] | ×0.92 [0.88, 0.96] |
+| `fetch-kb` vs `fetch` | Opus | +0.01 [−0.03, +0.04] | ×1.01 [0.96, 1.07] | ×1.00 [0.96, 1.04] |
+| `fetch-kb` vs `fetch` | Sonnet | +0.03 [−0.00, +0.06] | ×0.96 [0.91, 1.01] | ×0.96 [0.92, 1.00] |
+| `fetch-kb-told` vs `fetch` | Opus | +0.01 [−0.02, +0.04] | ×0.96 [0.90, 1.02] | ×0.96 [0.92, 1.00] |
+| `fetch-kb-told` vs `fetch` | Sonnet | +0.02 [−0.04, +0.08] | ×1.00 [0.92, 1.08] | ×0.93 [0.87, 0.99] |
+| `fetch` vs `clones` | Opus | −0.01 [−0.03, +0.02] | ×1.03 [0.97, 1.08] | ×0.99 [0.94, 1.04] |
+| `fetch` vs `clones` | Sonnet | −0.01 [−0.03, +0.01] | ×0.97 [0.92, 1.03] | ×1.03 [0.98, 1.07] |
+
+No score interval excludes zero. Two things in the table need a caution rather than a conclusion.
+The sessions of `kb` spent about 8% less model time than `clones` on both models although they never
+called the wiki: the only difference between those arms is that the MCP server and its instructions
+are present, so whatever shortens the session is not the content of the wikis. And `fetch-kb`
+scored 0.03 above `fetch` on Sonnet (p = 0.07) with the wiki called in one session of 72: a
+difference of that size appears here without any cause, which is the measure of how small an effect
+this benchmark can see.
+
+**4. Where the wiki was really used, the answer was the same and came somewhat sooner.** The
+sessions of `fetch-kb-told` that called the wiki, against `fetch` on the same tasks: on Sonnet
+(17 sessions) score −0.01 [−0.06, +0.03], cost ×0.93 [0.84, 1.02], model time ×0.87 [0.80, 0.94]; on
+Opus (10 sessions) score −0.02 [−0.10, +0.07], cost ×0.98, model time ×0.93 [0.85, 1.02]. The session
+chose by itself whether to call the wiki, so this is an observation and not an experiment. The
+number of repositories a session fetched did not fall with the wikis: about 2.5 per session in every
+arm that fetches, 99% of them repositories the task really needs.
+
+**5. The wikis alone are much worse than the code, and cheaper.** `kb-only` against `clones`:
+
+| Model | Score | Cost | Model time | Cross-repository tasks | Single-repository tasks |
+| --- | --- | --- | --- | --- | --- |
+| Opus | −0.22 [−0.30, −0.14] | ×0.67 [0.61, 0.72] | ×0.69 [0.65, 0.74] | 0.65 against 0.90 | 0.92 against 0.99 |
+| Sonnet | −0.18 [−0.25, −0.12] | ×0.61 [0.54, 0.69] | ×0.66 [0.61, 0.71] | 0.60 against 0.81 | 0.91 against 0.98 |
+
+An answer from the wikis alone asserts 0.3 to 0.4 false statements on average, against 0.02 (Opus)
+and 0.15 (Sonnet) with the code, and half of such answers are fully correct. The loss is in the
+questions that cross repositories and ask for detail: status codes, the order of checks, which
+field carries what. On questions about one repository the wiki holds almost the whole answer.
+
+**6. Part of this set is known to Opus.** Without code Opus scored 0.30 and answered nine tasks of
+36 at 0.6 or better; Sonnet scored 0.09 and answered one. On the 27 tasks Opus does not know the
+comparisons are the same: `kb` vs `clones` −0.01 [−0.03, +0.02], `kb-only` vs `clones` −0.26
+[−0.36, −0.15].
+
+### Noise
+
+On Sonnet the score of the same task in the same arm differs between two trials with a standard
+deviation of 0.08, and the per-task difference between two arms has a standard deviation of 0.07 to
+0.11. With 36 tasks a true difference of about 0.04 to 0.05 would be found four times out of five;
+anything smaller is beyond this benchmark.
+
+## Results when the task does not name the repositories
+
+The first series makes one thing easy: the prompt lists the nine repositories, so a session never
+has to find out where to look. The second series removes that.
+
+### What changed
+
+- **Forty repositories.** The nine and 31 others of the same organisation, chosen to be confusable
+  with them: other services about users, staff and authentication (`hmpps-prison-users-api`,
+  `hmpps-staff-lookup-service`, `hmpps-user-preferences`, `hmpps-launchpad-auth`), other aggregating
+  APIs, other front ends, the project templates, the shared front-end libraries.
+- **Nothing in the prompt says which matter.** The prompt says only that the organisation has forty
+  repositories. A tool, `list_repositories`, returns the name and the GitHub description of each, as
+  `gh repo list` would.
+- **The questions name no repository.** Each of the 36 questions was reworded by an agent on Opus
+  and reviewed: it names the product an engineer would name ("the Manage Users admin UI", "the
+  central HMPPS audit service") and none of the repositories, and the route an answer passes
+  through is left for the session to find. The facts a correct answer states are the same. A test
+  fails if a prompt of this suite contains a repository name.
+- **Wikis for all forty.** The nine keep their wikis. The 31 new ones were generated with Claude
+  Sonnet 5.5 ($15.79, 12 minutes), and two more system wikis were composed over groups of the new
+  repositories ($0.74), so that the system wiki of the nine is not the only one in the store. The
+  store holds 43 knowledge bases and 330 pages.
+- **Sonnet only**, 36 tasks, five arms; two trials of `fetch` and `fetch-kb-told`, one of the
+  others. 252 sessions, all ended normally, all judged.
+
+### Claude Sonnet 5.5, forty repositories
+
+| Arm | Sessions | Score | False claims per answer | Fully correct | Cost | Model time | Called the wiki | Repositories fetched |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `clones` | 36 | 0.86 | 0.08 | 86% | $0.17 | 32 s | – | all 40 on disk |
+| `kb-told` | 36 | 0.86 | 0.03 | 89% | $0.16 | 33 s | 2 of 36 | all 40 on disk |
+| `fetch` | 72 | 0.89 | 0.03 | 93% | $0.17 | 34 s | – | 2.5 |
+| `fetch-kb` | 36 | 0.89 | 0.00 | 92% | $0.17 | 33 s | 5 of 36 | 2.5 |
+| `fetch-kb-told` | 72 | 0.88 | 0.03 | 90% | $0.16 | 30 s | 59 of 72 | 2.5 |
+
+| Comparison | Score | Cost | Model time |
+| --- | --- | --- | --- |
+| `kb-told` vs `clones` | +0.01 [−0.03, +0.04] | ×0.96 [0.91, 1.01] | ×1.01 [0.94, 1.08] |
+| `fetch-kb` vs `fetch` | 0.00 [−0.02, +0.02] | ×0.98 [0.94, 1.03] | ×0.97 [0.94, 1.00] |
+| `fetch-kb-told` vs `fetch` | −0.01 [−0.03, +0.02] | ×0.90 [0.85, 0.96] | ×0.88 [0.84, 0.92] |
+| `fetch` vs `clones` | +0.03 [+0.00, +0.06] | ×1.02 [0.95, 1.09] | ×1.07 [1.01, 1.13] |
+
+### What the tables say
+
+**1. Not being told which repositories matter cost nothing.** A `fetch` session called
+`list_repositories` once, fetched 2.5 repositories of the forty, and 99% of what it fetched was
+needed; it had every repository the task needs in 58 sessions of 72, the same share as when the
+repositories were named (55 of 72). The scores are no lower than in the first series (0.86 to 0.89
+against 0.83 to 0.87 for the same model and arms). The names and one-line descriptions of the
+repositories were enough of a map.
+
+**2. Told to, a session without checkouts now uses the wiki.** 59 sessions of 72 (82%), against
+17 of 36 when the repositories were named. Untold it is 5 of 36, against 1 of 72. With all forty
+checkouts on disk the sentence still does not work: 2 sessions of 36.
+
+**3. Using the wiki made the session cheaper and shorter, not better.** `fetch-kb-told` against
+`fetch`, over 36 tasks with two trials each: the same score, 10% less cost (p = 0.001) and 12% less
+model time. The saving is the same on cross-repository tasks (cost ×0.92, time ×0.90) and larger on
+single-repository ones (×0.82 and ×0.81, seven tasks). A session that used the wiki made one search
+in it on average (60 calls of `search`, 14 of `read_page`, 2 of `get_relationships` in 72 sessions)
+and then needed fewer steps in the code: 8.2 model calls and 12.3 file-tool calls against 9.1 and
+15.0. It did not fetch fewer repositories.
+
+**4. All forty checkouts on disk were slightly worse than fetching.** `fetch` scored 0.03 above
+`clones` (p = 0.035) and took 7% more model time. The difference is at the edge of what this
+benchmark can see and is one of many comparisons made, so it is reported and not explained.
+
+### What it would take to pay for the wikis
+
+A reading of the numbers, not a measurement. The saving is about $0.017 and 4 seconds of model time
+per question on Sonnet. Generating the wikis cost $0.51 per repository on Sonnet and $3.16 on Opus.
+At Sonnet's price for both, the wikis of forty repositories ($20) are paid for after about 1,200
+questions asked by an agent that starts without the code and is told to use the wikis; with wikis
+written by Opus ($126) it is about 7,400. Wikis that go stale and have to be updated push those
+numbers up. The benchmark did not measure whether the wikis
+written by Sonnet serve as well as those written by Opus: here the nine repositories the questions
+are about had Opus wikis.
+
+## Cost of the benchmark
+
+API-equivalent usage as the harness counts it at list prices; the sessions ran on a subscription.
+
+| What | Model | Amount |
+| --- | --- | --- |
+| Wikis of the nine repositories and their system wiki | Opus 5.5 | $32.04 |
+| First series, 328 sessions | Opus 5.5 | $107.87 |
+| First series, 432 sessions | Sonnet 5.5 | $59.54 |
+| Wikis of 31 more repositories and two system wikis | Sonnet 5.5 | $16.53 |
+| Second series, 252 sessions | Sonnet 5.5 | $41.65 |
+| Trial sessions of the harness | Opus 5.5, Sonnet 5.5 | $2.05 |
+| Pilot on fastify, 45 sessions | Fable 5.2 | $15.45 |
+| **Recorded** | | **$275.13** |
+
+Not recorded by the harness: the judge (about 1,060 short calls to Opus 5.5) and the agents that
+wrote, checked and reworded the tasks (Opus 5.5).
+
+One session cost $0.38 on Opus and $0.16 on Sonnet with the code, and took 55 and 30 seconds of
+model time. A wiki cost $0.89 to $4.73 per repository on Opus (8,700 words on average) and $0.22 to
+$0.91 on Sonnet (3,000 words on average, for repositories that are smaller on the whole).
+
+## Limits
+
+- **Questions, not changes.** Every task asks for an explanation. No task changes code, plans a
+  migration or reviews a pull request, and none runs for hours.
+- **One harness.** Claude Code only, with read-only file tools. An agent with a shell would clone
+  and search differently; an agent of another vendor may treat an MCP server differently.
+- **One family of models, judge included.** The judge is Claude Opus 5.5, also where it grades
+  Opus. Every arm is graded by the same judge, so a bias of the judge is shared by the arms. On the
+  pilot the same answers were also graded by Gemini 3.8 Flash: the two judges gave the same verdict
+  on 414 of 425 statements.
+- **Small repositories.** The largest has 16 thousand lines. A session reads a few files and finds
+  what it needs; in a repository a hundred times larger that may not hold.
+- **The wikis were generated once, by one model, from the same commits the questions are about.**
+  Nothing here measures a stale wiki, or wikis written by another model.
+- **The second series is Sonnet only**, and its forty repositories are still few and well named:
+  one tool call lists them all, and a name such as `hmpps-audit-api` says what the repository is.
+  An organisation with thousands of repositories, or with names that say nothing, is a different
+  problem and was not measured.
+- **Two generators in one store.** In the second series the nine repositories the questions are
+  about have wikis written by Opus, the other 31 by Sonnet, which are about a third as long.
+- **Fetching is a local copy.** It takes no time, so an arm that fetches is not charged for cloning.
+- **The tasks were written by a model.** They were checked against the code by other agents, not by
+  a person who knows the system.
+- **Opus has one trial** of most arms, and a second trial of ten tasks in four of them.
+- **The MCP tools were always loaded.** A harness that defers MCP tools behind a search step gives
+  the wikis one more hurdle, not one fewer.
+
+## Reproducing
+
+`bench/README.md` describes the harness. The suites are `bench/suites/hmpps.json` and
+`bench/suites/hmpps-org.json`, the tasks `bench/tasks/hmpps/`. [README.md](README.md) in this folder
+says how to work the tables out again from the records without calling a model.

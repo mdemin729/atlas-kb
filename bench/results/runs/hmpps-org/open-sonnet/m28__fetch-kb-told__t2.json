@@ -1,0 +1,76 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m28",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:59:33.311Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13975400000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1696,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001806
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3908,
+      "cacheRead": 111054,
+      "cacheWrite": 22340,
+      "costUsd": 0.13957340000000001
+    }
+  },
+  "firstCallCacheRead": 6711,
+  "wallMs": 26234,
+  "durationMs": 25627,
+  "durationApiMs": 25434,
+  "numTurns": 16,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__atlas__read_page": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 3,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-spring-boot-sqs"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A bulk role-addition job runs on two SQS queues in `hmpps-manage-users-api`. Both queues are declared in `application.yml:185-189` and reached through `HmppsQueueService.findByQueueId` from `hmpps-spring-boot-sqs`. I read the main-path code and the library lookup. I did not read the repository SQL, the throttling config class, the helm values or the reconciler, so the per-pod rate figures and the recovery behaviour below are from the module's docs, not checked in code.\n\n**Queue 1, `bulkuserjobqueue`**\n- It carries `BulkUserJobEvent{jobId}` (`event/BulkJobPublisher.kt:41`).\n- `BulkUserJobListener.onBulkUserJobMessage` (`event/BulkUserJobListener.kt:20-29`) loads the job with its items.\n- It calls `BulkUserJobItemService.processJobItem` for each item.\n- `processJobItem` (`service/bulkjob/BulkUserJobItemService.kt:22-34`) claims the item `CREATED→CLAIMED`.\n- It then marks it `CLAIMED→PUBLISHED` before publishing, so a failed publish leaves a recoverable item. Per the module's docs, the scheduled `BulkUserJobReconciler` republishes it.\n\n**Queue 2, `bulkuserjobitemqueue`**\n- It carries `BulkUserJobItemMessage{jobId, jobItemId, username, rolename, jiraReference, requestedBy}` (`event/BulkUserJobItemPublisher.kt:47-54`).\n- `BulkUserJobItemListener` (`event/BulkUserJobItemListener.kt:11-19`) takes its concurrency and poll size from `application.bulk-jobs.throttling.max-concurrent-messages` and `max-messages-per-poll`.\n\n**Status moves**\n- Every move is a compare-and-set through `updateStatusIfCurrent` or `updateStatusAndResultIfCurrent`. A duplicate delivery that loses the update is skipped.\n- The path is `CREATED→CLAIMED→PUBLISHED→STARTED→SUCCESS` or `ERROR`.\n- `claimForAssignment` (`BulkUserJobItemRoleAssignmentService.kt:125-140`) moves `PUBLISHED→STARTED`, and also accepts an item that is already `STARTED`, which covers redelivery after a crash.\n- If the message's job, username or role doesn't match the saved item, the item goes to `ERROR` with \"System issue\" (`:52-57`).\n\n**Throttling**\n- A Guava `RateLimiter` is injected as `rolesApiRateLimiter`. `acquire()` is called before each NOMIS call (`:62`, `:118-123`).\n- The permits-per-second value is `application.bulk-jobs.throttling.api-permits-per-second` (default 5, from the module's docs). It applies per pod, so the overall rate scales with replica count.\n\n**NOMIS call and result** (`:64-88`)\n- The service writes an `ASSIGN_ROLE_ATTEMPT` audit event, then calls `userRolesService.addRolesToUserAsSystem(username, [role], DPS_CASELOAD)`.\n- Success writes the success audit, then `SUCCESS`.\n- A `WebClientResponseException.NotFound` writes the failure audit, then `ERROR` with \"User not found\".\n- A `Conflict` (409, the user already has the role) writes `ASSIGN_ROLE_REDUNDANT` and then `SUCCESS` (`:77-82`).\n- Any other exception writes the failure audit, then `ERROR` with \"System issue\".\n- Each branch then calls `reconcileBulkJob`, which marks the job complete once every item is terminal.\n\n**Sending**\n- Both publishers resolve the queue lazily with `findByQueueId`. They throw `QueueNotFoundException` if it is missing.\n- They build a `SendMessageRequest` with the Jackson JSON body and send it on the queue's `SqsAsyncClient` (`HmppsQueue.kt:21`). They block with `.join()` (`BulkJobPublisher.kt:28-37`, `BulkUserJobItemPublisher.kt:37-43`).\n- The job event is published after the transaction commits, per the module's docs.\n\n**Not established**\n- I did not verify the exact NOMIS URL. The module's docs give `POST /users/{username}/roles?caseloadId=NWEB`, so check `UserRolesService` and `nomis-user-roles-api`.\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"hmpps-spring-boot-sqs\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobListener.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemPublisher.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\",\"hmpps-manage-users-api/src/main/resources/application.yml\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\"]}\n```"
+}

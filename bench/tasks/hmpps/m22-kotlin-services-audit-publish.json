@@ -1,0 +1,82 @@
+{
+  "id": "m22",
+  "category": "cross-flow",
+  "question": "hmpps-manage-users-api audits each role assignment of a bulk user role job, and hmpps-external-users-api audits role additions to external users, both through hmpps-spring-boot-sqs (taken as cloned). How does an audit event get from these services to hmpps-audit-api? Explain what the starter needs to be configured to provide its audit service, what exactly it puts on the queue (body and attributes, defaults, retries), which values each of the two services sets, and how hmpps-audit-api reads such a message.",
+  "openQuestion": "The backend API behind the Manage Users admin UI audits each role assignment of a bulk user role job, and the service that owns external (non-prison) users audits role additions to external users, both through the shared HMPPS library they use for SQS (as it is in the organisation's repositories now). How does an audit event get from these services to the central HMPPS audit service? Explain what the starter needs to be configured to provide its audit service, what exactly it puts on the queue (body and attributes, defaults, retries), which values each of the two services sets, and how the central audit service reads such a message.",
+  "reference": "The starter registers `HmppsAuditService` only when `hmpps.sqs.queues` contains a queue with the id `audit` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:117`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:146`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt:36`); both services declare that id (`hmpps-manage-users-api/src/main/resources/application.yml:190`, `hmpps-external-users-api/src/main/resources/application-dev.yml:23`). `publishEvent` serialises an `HmppsAuditEvent` (what, subjectId, subjectType, correlationId, when, who, service, details) as the body and adds one message attribute, `eventType = hmpps-audit-event` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:34`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:38`). `when` defaults to now and `service` to `spring.application.name` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:56`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:58`). It calls the SQS client directly, without the retry template that `HmppsQueue.sendMessage` uses (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueue.kt:166`). The aggregator publishes `BULK_USER_ROLES_ASSIGN_ROLE_ATTEMPT` before calling the roles API and then SUCCESS, REDUNDANT or FAILURE (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:64`), with `who` the job's requester, `subjectType` 'USERNAME', `service` set explicitly to 'hmpps-manage-users-api' and details holding role, bulkUserJobId, jiraReference and error (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:99`). hmpps-external-users-api publishes one `ADD_ROLE` per request with `subjectType` 'USER_ID', `service` 'hmpps-external-users-api' and details `{\"addedRoles\": [...]}` (`hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:201`). hmpps-audit-api's listeners take the body as a plain string and map it to its `AuditEvent`; the queue a message arrives on decides where it is stored, and the eventType attribute is not read (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:29`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The starter creates HmppsAuditService only if a queue with the id 'audit' is configured under hmpps.sqs.queues, and both services configure that id.",
+      "vital": true,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:117", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:146", "hmpps-manage-users-api/src/main/resources/application.yml:190", "hmpps-external-users-api/src/main/resources/application-dev.yml:23", "hmpps-external-users-api/helm_deploy/hmpps-external-users-api/values.yaml:42"]
+    },
+    {
+      "id": "f2",
+      "text": "publishEvent sends the serialised HmppsAuditEvent (what, subjectId, subjectType, correlationId, when, who, service, details) as the message body with an eventType message attribute 'hmpps-audit-event'.",
+      "vital": true,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:37", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:38", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:78"]
+    },
+    {
+      "id": "f3",
+      "text": "hmpps-manage-users-api's BulkUserJobItemRoleAssignmentService publishes BULK_USER_ROLES_ASSIGN_ROLE_ATTEMPT before calling the roles API and then one of SUCCESS, REDUNDANT or FAILURE, with subjectType 'USERNAME', who = the job's requester and details containing role, bulkUserJobId, jiraReference and error.",
+      "vital": true,
+      "evidence": ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:31", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:64", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:101", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:103"]
+    },
+    {
+      "id": "f4",
+      "text": "The service field defaults to spring.application.name, but both services pass it explicitly ('hmpps-manage-users-api', 'hmpps-external-users-api').",
+      "vital": false,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:58", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:105", "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:208"]
+    },
+    {
+      "id": "f5",
+      "text": "hmpps-external-users-api sends one ADD_ROLE event per request with subjectType 'USER_ID' (the user's UUID) and details {\"addedRoles\": [...]}.",
+      "vital": false,
+      "evidence": ["hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:203", "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:206", "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:209"]
+    },
+    {
+      "id": "f6",
+      "text": "HmppsAuditService calls the audit queue's SQS client sendMessage directly, without the RetryTemplate (retry and back-off policy) that the starter's HmppsQueue.sendMessage wraps around a send.",
+      "vital": false,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:34", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueue.kt:166"]
+    },
+    {
+      "id": "f7",
+      "text": "hmpps-audit-api reads the message body as a string and maps it onto its AuditEvent; it does not look at the eventType attribute, and the queue the message arrives on decides where it is stored.",
+      "vital": false,
+      "evidence": ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:24", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:29"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "HmppsAuditService.publishEvent wraps the send in the starter's RetryTemplate, as HmppsQueue.sendMessage does.",
+      "why_false": "publishEvent calls auditSqsClient.sendMessage directly; the RetryTemplate exists only in the HmppsQueue.sendMessage extension. (The AWS SDK client's own default retries are not what this statement is about.)",
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:34", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueue.kt:166"]
+    },
+    {
+      "id": "d2",
+      "text": "hmpps-manage-users-api leaves the audit service name to default to its spring.application.name.",
+      "why_false": "It passes service = \"hmpps-manage-users-api\" explicitly.",
+      "evidence": ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:105"]
+    },
+    {
+      "id": "d3",
+      "text": "hmpps-audit-api routes incoming events to the staff, prisoner or probation store by the eventType message attribute.",
+      "why_false": "Each listener is bound to a queue and calls a fixed audit service type; the attribute is never read.",
+      "evidence": ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:32"]
+    }
+  ],
+  "repos": ["hmpps-manage-users-api", "hmpps-external-users-api", "hmpps-spring-boot-sqs", "hmpps-audit-api"],
+  "files": [
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueue.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt"],
+    ["hmpps-manage-users-api/src/main/resources/application.yml"],
+    ["hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt"],
+    ["hmpps-external-users-api/src/main/resources/application-dev.yml", "hmpps-external-users-api/src/main/resources/application-localstack.yml", "hmpps-external-users-api/helm_deploy/hmpps-external-users-api/values.yaml"],
+    ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt"]
+  ]
+}

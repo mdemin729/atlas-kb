@@ -1,0 +1,124 @@
+{
+  "id": "m15",
+  "category": "cross-flow",
+  "question": "A service calls hmpps-manage-users-api GET /users/{username}/roles to get the roles of a user whose type it does not know, and another calls POST /users/has-role to check a list of usernames for the IMS_USER role. Which downstream services are asked, in what order and with whose token, when does the lookup stop, and how do downstream errors (404, 403, a timeout) change the outcome in each of the two endpoints?",
+  "openQuestion": "A service calls GET /users/{username}/roles of the backend API behind the Manage Users admin UI to get the roles of a user whose type it does not know, and another calls POST /users/has-role on the same API to check a list of usernames for the IMS_USER role. Which downstream services are asked, in what order and with whose token, when does the lookup stop, and how do downstream errors (404, 403, a timeout) change the outcome in each of the two endpoints?",
+  "reference": "Both endpoints go through UserService in the aggregator. GET /users/{username}/roles (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt:178) asks hmpps-external-users-api GET /users/username/{username}/roles first, then NOMIS GET /users/{USERNAME} (taking its dpsRoleCodes), then the Azure user through HMPPS Auth, then Delius, where the ROLE_ prefix is cut off; the first non-null answer wins and nothing is merged (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:110, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:111, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:112, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:114, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/model/PrisonUser.kt:14). The external call forwards the caller's token (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt:13) and hmpps-external-users-api demands the same four roles as the aggregator and answers 404 for a username that is not an auth-source user (hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserRoleController.kt:336, hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:136); the NOMIS call uses the aggregator's service token and is skipped for names containing '@' (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:93, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:97). In this endpoint every error is treated as 'not here' because both calls use getIgnoreError, which swallows any failure after the timeout retries (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt:35, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt:48). An external user with no roles yields an empty list, which is not null, so NOMIS is not asked. POST /users/has-role needs ROLE_INTEL_ADMIN, de-duplicates the usernames keeping their order, pages them (size 1 to 50, default 10) and looks up only the current page (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt:224, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt:231, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:99). It uses the IfPresent variants, which treat only 404 as not found, so a 403 or a timeout fails the request instead of reporting false (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:117, hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt:59).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The lookup order is hmpps-external-users-api first, then nomis-user-roles-api, then Azure through HMPPS Auth, then Delius; the first source that returns a non-null answer is used and roles are not merged across sources.",
+      "vital": true,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:110",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:111",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:112",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:113",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:114"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "In GET /users/{username}/roles any downstream error from the external or NOMIS lookup (403, 500, a timeout after retries), not only 404, is swallowed and the next source is tried.",
+      "vital": true,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt:35",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:97",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt:48"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "In POST /users/has-role only a 404 counts as 'user not found' (hasRole false); any other downstream error fails the whole request.",
+      "vital": true,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:117",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:118",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt:37",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt:59"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "The external roles call forwards the end user's token, and hmpps-external-users-api requires one of ROLE_INTEL_ADMIN, ROLE_PCMS_USER_ADMIN, ROLE_PF_USER_ADMIN or ROLE_USER_PERMISSIONS__RO; the NOMIS lookup uses the aggregator's own service token.",
+      "vital": false,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt:13",
+        "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserRoleController.kt:336",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:34",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt:25"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "For a NOMIS user the roles returned are the dpsRoleCodes of NOMIS GET /users/{username}, called with the username upper-cased; usernames containing '@' are never sent to NOMIS.",
+      "vital": false,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/model/PrisonUser.kt:14",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:93",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt:97",
+        "nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/data/UserDetail.kt:44"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "An external user who exists but has no roles gets an empty list back, which stops the chain, so NOMIS is not consulted for that username.",
+      "vital": false,
+      "evidence": [
+        "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:134",
+        "hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt:137",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:111"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "POST /users/has-role requires ROLE_INTEL_ADMIN, removes duplicate usernames keeping their order, accepts a page size from 1 to 50 (default 10) and looks up only the users on the requested page.",
+      "vital": false,
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt:224",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt:231",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:99",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:103"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "NOMIS is asked first, and hmpps-external-users-api only when NOMIS has no such user.",
+      "why_false": "The external lookup is the first expression in the elvis chain; NOMIS is the fallback.",
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:111",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:112"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "The endpoint combines the roles a username has in all sources into one list.",
+      "why_false": "Each source is used only when the previous one returned null; the first non-null list is returned as it is.",
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:110"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "In POST /users/has-role a downstream 500 or timeout is reported as hasRole false for that user, like a user that is not found.",
+      "why_false": "The IfPresent lookups only turn WebClientResponseException.NotFound into an empty result; other errors propagate.",
+      "evidence": [
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt:59",
+        "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:117"
+      ]
+    }
+  ],
+  "repos": ["hmpps-manage-users-api", "hmpps-external-users-api", "nomis-user-roles-api"],
+  "files": [
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt"],
+    ["hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserRoleController.kt"],
+    ["hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/model/PrisonUser.kt", "nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/data/UserDetail.kt"]
+  ]
+}

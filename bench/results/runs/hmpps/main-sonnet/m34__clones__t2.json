@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m34",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:39:10.102Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0980923,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1967,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002067
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2778,
+      "cacheRead": 68136,
+      "cacheWrite": 15817,
+      "costUsd": 0.09788559999999999
+    }
+  },
+  "firstCallCacheRead": 5646,
+  "wallMs": 21100,
+  "durationMs": 20551,
+  "durationApiMs": 20828,
+  "numTurns": 9,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A bulk user role additions upload is checked, saved as one job, and then published to the `bulkuserjobqueue` queue only after the save commits. Large jobs are accepted and only trigger a warning. If publishing fails, the caller still gets the job id and a scheduled reconciler picks the job up later.\n\n**Rules applied before the job is accepted**\n- The endpoint is `POST /bulk-jobs/user-role-additions`. It is multipart, needs `ROLE_MANAGE_USER_BULK_JOBS`, and returns 202 (`hmpps-manage-users-api/.../resource/bulkjob/BulkJobsController.kt:42-58`).\n- The request needs two parts: `userCsv` and `bulkJobDetails`.\n- `jiraReference` must be present, then 4–266 characters. `roles` must be non-empty. Required is checked before Format (`BulkJobsController.kt:143-153,266`).\n- The file must be non-empty and its name must end in `.csv`, case-insensitively (`BulkJobsController.kt:121-128`).\n- Each CSV row must have exactly one column. Values are trimmed. A first row equal to `userId`, ignoring case, is dropped as a header. If no rows are left, the upload is rejected (`hmpps-manage-users-api/.../service/bulkjob/BulkUserJobService.kt:165-187`). These failures throw `ValidationException`.\n- I found no cap on row count and no check that the usernames or role codes exist at upload time. I did not look at how the listener handles invalid ones later.\n\n**Work items per job**\n- One job gets one `BulkUserJobItem` for every user and role pair, so users × roles (`BulkUserJobService.kt:115-128`). The CSV is not de-duplicated, so a repeated user gives repeated items.\n\n**Very large jobs**\n- A job is never rejected for size. If the item count is above `application.bulk-jobs.throttling.large-batch-warning-threshold` (5000 in `application.yml:126`), the service emits a `BulkRoleAssignmentLargeBatch` telemetry event and a warn log. This happens after commit (`BulkUserJobService.kt:130-163`).\n- The service fails at startup if the threshold is not positive (`BulkUserJobService.kt:38-40`).\n- Processing speed is throttled by `api-permits-per-second: 5`, `max-concurrent-messages: 3` and `max-messages-per-poll: 3` (`application.yml:118-126`). I did not read `BulkJobThrottlingConfiguration.kt` to confirm how these are applied.\n\n**When the queue publish fails**\n- `BulkJobPublisher.publishBulkUserJobEvent` sends a `BulkUserJobEvent(jobId)` to `bulkuserjobqueue`. If the queue isn't found, it throws `QueueNotFoundException` (`hmpps-manage-users-api/.../event/BulkJobPublisher.kt:18-37`).\n- The publish runs in an `afterCommit` hook. Any exception is logged and swallowed, so the job and items stay saved and the caller still gets the id (`BulkUserJobService.kt:60-79`).\n- `BulkUserJobReconciler` runs every `reconciliation-interval` (PT5M) and calls `reconcileBulkJob` for each incomplete job (`scheduled/BulkUserJobReconciler.kt:18-34`). That method handles three kinds of stuck item (`BulkUserJobReconciliationService.kt:26-112`):\n  - `CLAIMED` items are republished.\n  - `CREATED` items are processed directly through `bulkUserJobItemService.processJobItem`.\n  - `PUBLISHED` items are republished.\n- Each of the three cases applies only once an item is older than `stale-claimed-threshold` (PT1H). So a failed publish can wait about an hour or more before recovery.\n- I did not read `BulkUserJobItemService` or the listener, so how a job event becomes individual item messages is not confirmed.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/scheduled/BulkUserJobReconciler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\"]}\n```"
+}

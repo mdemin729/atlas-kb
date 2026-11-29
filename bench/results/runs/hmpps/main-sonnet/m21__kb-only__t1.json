@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m21",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:02:12.852Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13919570000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2035,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021600000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 3098,
+      "cacheRead": 125397,
+      "cacheWrite": 23857,
+      "costUsd": 0.13897969999999998
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 22016,
+  "durationMs": 21402,
+  "durationApiMs": 21850,
+  "numTurns": 14,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 7,
+    "mcp__atlas__read_page": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I couldn't pin down the exact `ADD_USER_ROLES` call site, and I have no line numbers. The sources I had don't cover the handler's arguments or the audit-api line numbers. The file paths below are real, but the line citations are only the ones the wiki gave.\n\n**1. UI (hmpps-manage-users)**\n- `server/routes/audit.ts` defines `EventType.ADD_USER_ROLES` and a `SubjectType` that extends the library's type.\n- The role-adding handlers are the `select-roles` GET and POST routes, for example `server/routes/dpsUser/manage/selectRolesRouter.ts`. I couldn't confirm which file calls `logAuditEvent`, or the `subjectId`, `subjectType` and `details` it passes.\n- `server/services/index.ts` builds the service with `AuditServiceFactory.createInstance<string, SubjectType>(config.sqs.audit, logger)`.\n- `server/config.ts` reads these defaults:\n\n| Variable | Default |\n|---|---|\n| `AUDIT_ENABLED` | `false` |\n| `AUDIT_SQS_QUEUE_URL` | the LocalStack URL |\n| `AUDIT_SERVICE_NAME` | `UNASSIGNED` |\n| `AUDIT_SQS_REGION` | `eu-west-2` |\n\n- With audit enabled, the queue URL and service name become required in production. Helm injects the queue URL from a secret.\n- Whether the UI passes `MessageOptions` is not established. The library defaults are `throwOnError: true` and `logOnError: false`, so a failed send rejects the request unless the handler overrides them.\n\n**2. audit-client (hmpps-typescript-lib, `packages/audit-client/src/main/`)**\n- `AuditService.logAuditEvent` calls `AuditClient.sendMessage` (`AuditClient.ts:141`). It sends `SendMessageCommand({MessageBody: JSON.stringify(msg), QueueUrl})`.\n- The caller supplies `what`, `who`, `subjectId`, `subjectType`, `correlationId`, `activityId` and `details`.\n- The client fills in `service` from the configured service name and `when` from `new Date().toISOString()`. It also serialises `details` with `JSON.stringify`, so `details` is a string inside the message.\n- The client drops `activityId` if it looks like a signed session cookie (`AuditClient.ts:14`, `:178`).\n- When audit is disabled, `sendMessage` returns `null` and never contacts SQS.\n\n**3. hmpps-audit-api**\n- The message goes to `auditqueue`, and `HMPPSAuditListener.onAuditEvent` consumes it (`listeners/HMPPSAuditListener.kt`). The wiki gave no line numbers for this file.\n- The listener sets `subjectType` to `NOT_APPLICABLE` if it is missing. It keeps `details` if it is valid JSON, turns a blank value into `null`, and otherwise wraps it as `{\"details\":\"…\"}`.\n- It deserialises the result into `listeners/model/AuditEvent.kt`. `when` is stored as `occurred`, and `id` is generated on save.\n- `StaffAuditService.saveAuditEvent` runs next. If `hmpps.repository.saveToS3Bucket` is true, it assigns a UUID, writes parquet to S3 and adds the Athena partition. It then inserts into Postgres `staff.audit_event` and sends an App Insights `hmpps-audit` event. In the checked-in Helm values the S3 flag is `false`.\n- Any exception leaves the message unacknowledged. It is redelivered and eventually lands on the dead-letter queue (DLQ). A cron job calls `PUT /queue-admin/retry-all-dlqs` every 10 minutes.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"hmpps-audit-api\"], \"files\": [\"hmpps-manage-users/server/routes/audit.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\"]}\n```"
+}

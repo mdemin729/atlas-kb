@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m32",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:07:52.076Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.24342670000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2072,
+      "output": 259,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003367
+    },
+    "claude-opus-5-5": {
+      "input": 16,
+      "output": 3703,
+      "cacheRead": 122990,
+      "cacheWrite": 18046,
+      "costUsd": 0.24309
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 41244,
+  "durationMs": 40703,
+  "durationApiMs": 41746,
+  "numTurns": 18,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Glob": 3,
+    "Grep": 5,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today a failed audit send throws an error that nobody in the UI catches, so the user gets the generic error page with HTTP 500. That happens after the change has already been saved. Page-view audits can't be made best-effort through the current library API; ordinary audit events can, by passing an option at each call.\n\n**What a failed send does today**\n\n- **The library throws by default.** `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). When the SQS call fails, it rethrows without logging (`AuditClient.ts:168-171`).\n- **`logAuditEvent` passes options through** (`AuditService.ts:86-87`).\n- **`logPageView` accepts no options.** It calls `sendMessage` with defaults, so it always throws (`AuditService.ts:111-115`).\n- **The UI never sets the options.** It builds the service with `AuditServiceFactory.createInstance` (`hmpps-manage-users/server/services/index.ts:20`). Handlers then call `logAuditEvent` after the backend update succeeds, for example `server/routes/roles/changeNameRouter.ts:64` (update) and then `:79-85` (audit). Express 5 (`package.json:50`) sends the rejected promise to `createErrorHandler`.\n- **How the status is chosen.** The error handler uses `error.status ?? error.responseStatus` (`server/errorHandler.ts:13`). It calls `res.status(status || 500)` and renders `pages/error` (`:26-28`). In production the message is \"Something went wrong…\" (`:20-22`). AWS SDK and network errors normally have neither property, so the user sees **500**. I haven't checked every SDK error shape. One caveat: an error carrying 401/403 there would redirect to `/sign-out` instead (`:15-18`).\n- **Search audits behave the same.** `server/middleware/auditSearchRequest.ts:17` awaits `logAuditEvent`, so a failure stops the request before `next()` runs.\n\n**What to change**\n\n1. **UI, ordinary events:** pass `{ logOnError: true, throwOnError: false }` at every `logAuditEvent` call: the route handlers, `auditSearchRequest.ts`, and the download middleware. A neater option is a small wrapper or decorator around the factory result in `services/index.ts` that applies these defaults in one place.\n2. **Library, page views:** add a `messageOptions: MessageOptions = {}` parameter to `logPageView` and forward it to `sendMessage`. Optionally, let `createInstance`/`configureFromEnv` take default options. Update the comment in `types/MessageOptions.ts`, which says failing is the intended default. Without a library change, the UI's only choice is to wrap every `logPageView` call (for example `server/routes/roles/detailsRouter.ts:24`) in try/catch.\n3. **Version mismatch:** the UI pins `@ministryofjustice/hmpps-audit-client` `2.1.0` (`package.json:37`), but the cloned library is `2.2.0`. No installed 2.1.0 copy was available, so I haven't confirmed that 2.1.0 behaves the same. Publish the library change, then bump the UI dependency.\n4. **Tests:** update the UI mocks (`server/routes/testutils/routerTestHelpers.ts:29`) and the expectations that assert call arguments, such as `downloadMiddleware.test.ts:82`.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/types/MessageOptions.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/routes/roles/changeNameRouter.ts\", \"hmpps-manage-users/server/middleware/auditSearchRequest.ts\"]}\n```"
+}

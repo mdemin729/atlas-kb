@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m39",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:43:07.374Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.057794700000000004,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1961,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021060000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2917,
+      "cacheRead": 35861,
+      "cacheWrite": 6203,
+      "costUsd": 0.0575841
+    }
+  },
+  "firstCallCacheRead": 7501,
+  "wallMs": 19322,
+  "durationMs": 18726,
+  "durationApiMs": 19147,
+  "numTurns": 8,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A consolidation is started by an HTTP POST, checked against two config settings, run on a single background thread, and written to S3 as one Parquet file per event type and day. All of this is in hmpps-audit-api. I did not trace how the bucket name is resolved or what `AuditParquetWriter` does inside the file.\n\n**Start**\n- `POST /internal/integration-test/{auditEventType}/consolidations?date=YYYY-MM-DD` is handled by `AuditConsolidationController.submit` (hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt:17-27).\n- The caller needs `ROLE_AUDIT_INTEGRATION_TEST`.\n- It returns 202 Accepted straight away and calls `AuditConsolidationService.startConsolidationJob`.\n- I found no scheduler that starts it. I only checked for \"consolidat\" in `src/main`, so I can't rule one out.\n\n**Checks before it runs** (`AuditConsolidationService.checkFeatureFlagEnabled`, hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt:55-64)\n- `hmpps.audit.consolidation.enabled` must be true. It comes from `AUDIT_CONSOLIDATION_ENABLED` and defaults to false (hmpps-audit-api/src/main/resources/application.yml:131-133). If it is off, the request gets 503.\n- The event type must be in `hmpps.audit.consolidation.enabled-types`. That comes from `AUDIT_CONSOLIDATION_ENABLED_TYPES` and defaults to `STAFF`. If the type isn't listed, the request gets 400.\n- The same check runs again when the job actually starts (`:42`).\n- At startup, `AuditConsolidationConfig` requires a non-blank S3 bucket for every enabled type when the flag is on (hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt:15-22).\n\n**Execution**\n- The job is submitted to the `auditConsolidationExecutor` bean, a `ThreadPoolTaskExecutor` with 1 core thread, 1 max thread and a queue of 1 (`AuditConsolidationConfig.kt:25-31`).\n- The job writes to a temp file, uploads it, then deletes the temp file in a `finally` block (`AuditConsolidationService.kt:41-53`).\n\n**Which events go in**\n- `AuditConsolidationWriter.write` is a read-only transaction with `REPEATABLE_READ` isolation and `REQUIRES_NEW` propagation (hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt:27).\n- It selects rows from the repository for the requested type: `StaffAuditRepository`, `PrisonerAuditRepository` or `PersonOnProbationAuditRepository`.\n- It takes rows where `when` is at or after 00:00 UTC on the date and before 00:00 UTC the next day, ordered by `when` then `id` (`:29-45`).\n- Rows are streamed and detached from the entity manager as they are converted, then written to the Parquet file through `AuditParquetWriter`.\n\n**Where it is written**\n- `AuditS3Client.saveConsolidatedAuditEvents` does a `PutObject` with a Content-MD5 header (hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditS3Client.kt:41-51).\n- The bucket is `athenaPropertiesFactory.getProperties(type).s3BucketName` (`AuditConsolidationService.kt:47`).\n- The key is `<type lowercase>/year=Y/month=M/day=D/audit-events.parquet`, with month and day not zero-padded (`:71`).\n- A rerun for the same date writes the same key. I didn't check whether bucket versioning is configured.\n\n**Failure and concurrency**\n- A failure inside the job is only logged as \"failed; resubmit to retry\" (`AuditConsolidationService.kt:32`). The caller already received 202, so nothing reports the failure back, and there is no automatic retry. The temp file is still removed.\n- With one thread and a queue of 1, one job can run and one can wait. A third request gets 503 \"Audit consolidation queue is unavailable\" (`:35-37`).\n- Jobs run one at a time, so there is no overlap.\n- I found no check for duplicate requests for the same type and date, so they would simply run one after the other.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/resource/AuditConsolidationController.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditConsolidationWriter.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/AuditConsolidationConfig.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditS3Client.kt\", \"hmpps-audit-api/src/main/resources/application.yml\"]}\n```"
+}

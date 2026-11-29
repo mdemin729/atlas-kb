@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m35",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:06:31.004Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2768763,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1965,
+      "output": 16,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00020450000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 4315,
+      "cacheRead": 96619,
+      "cacheWrite": 21374,
+      "costUsd": 0.27667179999999997
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 44953,
+  "durationMs": 44361,
+  "durationApiMs": 44836,
+  "numTurns": 12,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Add: `PUT /users/{userId}/groups/{group}`**\n\nThe route is in `hmpps-external-users-api/src/main/kotlin/.../resource/UserGroupController.kt:141-194`. It needs `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER` (`:143`); without either the call is refused with 403. It then calls `UserGroupService.addGroupByUserId` (`.../service/UserGroupService.kt:82`). The method is `@Transactional`, and the checks run in this order:\n\n1. **User lookup.** `userRepository.findById(userId)?.let` (`:84`). If the user doesn't exist, nothing happens and the call still returns **204**. The method throws no not-found error.\n2. **Group exists.** The code is trimmed and upper-cased. A missing group throws `UserGroupException(...,\"notfound\")` (`:88`), which gives **400** (`config/HmppsExternalUsersApiExceptionHandler.kt:414-418`).\n3. **User already in the group.** Throws `UserGroupException(...,\"exists\")` (`:91-92`), which is also **400**. The Swagger docs promise 409 for this case, but the code returns 400.\n4. **Admin can assign the group.** `checkGroupModifier` (`:95-102`, `:195-206`): a group manager must belong to the group themselves. If not, `UserGroupManagerException(\"managerNotMember\")` gives **400** (`:428-432`). This step uses the raw `groupCode`, not the formatted one. So a group manager who sends a lower-case code will likely fail here even if they are a member.\n5. **Admin and user share a group.** `MaintainUserCheck.ensureUserLoggedInUserRelationship` (`security/MaintainUserCheck.kt:40-52`). If they have no group in common, `UserGroupRelationshipException` gives **403** (`HmppsExternalUsersApiExceptionHandler.kt:260-264`).\n\nAfter the checks it inserts the `user_group` row (`:107-110`). It then adds the group's **automatic roles** to the user. These come from `group_assignable_role` rows with `automatic = 'true'` (`repository/RoleRepository.kt:81-93`). Roles the user already holds are skipped (`:112-119`). The roles go through `UserRoleService.addRolesByUserId` (`service/UserRoleService.kt:80-125`), which re-runs the shared-group check (403) and checks each role:\n- role missing → 400\n- role already held → 409\n- role not assignable via the user's groups (`findByGroupAssignableRolesForUserId`) → 400\n\nBecause the method is transactional, I assume a failure here rolls back the group insert, but I haven't verified that. Each added role emits an `ExternalUserRoleAddSuccess` telemetry event, and the group add emits `ExternalUserGroupAddSuccess`. The automatic-role lookup also uses the raw `groupCode`. Whether a lower-case code still matches depends on the database collation, which I couldn't establish.\n\n**Remove: `DELETE /users/{userId}/groups/{group}`**\n\nThe route is at `UserGroupController.kt:84-139` (same roles, 403 otherwise) and calls `removeGroupByUserId` (`UserGroupService.kt:131`):\n\n1. **User lookup.** A missing user is a silent **204**, as for add.\n2. **User is in the group.** If not, `UserGroupException(\"missing\")` gives **400** (`:138-140`).\n3. **Admin can manage the group.** Uses the formatted code here. Failure gives `UserGroupManagerException` → **400** (`:142-143`).\n4. **Last group.** If this is the user's only group and the admin is not a maintainer, `UserLastGroupException` gives **403** (`:146-147`, handler `:302-306`).\n\nThere is no explicit shared-group check on removal. Step 3 already implies one, because the admin must belong to a group the user is in. The `user_group` row is deleted (`:150-156`) and a `UserGroupRemoveSuccess` event is emitted. **No roles are removed**, so automatic roles granted when the group was added stay on the user.\n\n```json\n{\"repos\": [\"hmpps-external-users-api\"], \"files\": [\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/security/MaintainUserCheck.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/RoleRepository.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\"]}\n```"
+}

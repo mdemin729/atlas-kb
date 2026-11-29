@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m01",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:24:37.978Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1262636,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2011,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021110000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4492,
+      "cacheRead": 89605,
+      "cacheWrite": 18037,
+      "costUsd": 0.1260525
+    }
+  },
+  "firstCallCacheRead": 7551,
+  "wallMs": 27897,
+  "durationMs": 27163,
+  "durationApiMs": 27311,
+  "numTurns": 16,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Role.** `ROLE_MAINTAIN_EMAIL_DOMAINS` is checked at all three layers:\n- The UI router applies `authRoleGuardMiddleware([AuthRole.MAINTAIN_EMAIL_DOMAINS])` at `hmpps-manage-users/server/routes/emailDomains/createRouter.ts:31`.\n- `hmpps-manage-users-api` uses `@PreAuthorize(\"hasRole('ROLE_MAINTAIN_EMAIL_DOMAINS')\")` on `POST /email-domains` (`hmpps-manage-users-api/.../resource/external/EmailDomainController.kt:86`).\n- `hmpps-external-users-api` uses the same annotation (`hmpps-external-users-api/.../resource/EmailDomainController.kt:37`).\n\n**Flow.**\n1. The form POST goes through `validateFormOrRedirect(validate, …)` (`createRouter.ts:50`).\n2. `createEmailDomain` in `hmpps-manage-users/server/data/manageUsersApiClient.ts:104` posts to `/email-domains` with the user's token.\n3. `EmailDomainApiService.addEmailDomain` (`hmpps-manage-users-api/.../adapter/external/EmailDomainApiService.kt:20`) forwards it to external-users-api. I did not open `EmailDomainService` in manage-users-api. I only saw that the adapter does no domain checks.\n\n**Validation and limits.**\n- **UI** (`hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts:3-31`):\n  - Name: required, 6–100 characters.\n  - Description: required, 2–200 characters.\n- **manage-users-api** (`CreateEmailDomainDto`, `EmailDomainController.kt:137-150`) and **external-users-api** (`EmailDomainController.kt:66-77`) both use Bean Validation:\n  - Name: `@NotBlank` and `@Size(6..100)`.\n  - Description: optional, max 200. Neither API enforces the UI's 2-character minimum.\n  - Neither API checks that the name is a well-formed domain. The UI doesn't either, apart from length.\n\n**Decision.** `hmpps-external-users-api` `EmailDomainService.addDomain` (`.../service/EmailDomainService.kt:41-53`) makes the decision:\n1. It prefixes `%` to the name if the name doesn't already start with one.\n2. If `findByName` finds that value, it throws `EmailDomainAdditionBarredException(name, \"already exists\")`.\n3. If the name is in `EmailDomainExclusions` (`.../config/EmailDomainExclusions.kt:10`), it throws the same exception with \"is present in the excluded list\". The check is an exact, case-sensitive match on the raw name, and it uses the list in `application.yml:82` (`application.email.domain.exclude`). That list includes `gmail.com`.\n\nThe duplicate check runs before the exclusion check. A duplicate `gmail.com` can only be reported as \"already exists\" if `%gmail.com` is already stored, which the exclusion check should normally prevent. I did not confirm the stored data.\n\n**Storage.** The row is saved through `emailDomainRepository.save(EmailDomain(name = \"%…\", description))`. The entity maps to table `email_domain`, with `email_domain_id` as a UUID id (`.../repository/entity/EmailDomain.kt:8-14`). The `%` prefix is stripped again for display. The controller then records the telemetry event `EmailDomainCreateSuccess`.\n\n**Rejection.**\n- `HmppsExternalUsersApiExceptionHandler.kt:190-201` returns HTTP 409 with an `ErrorResponse` whose `userMessage` is `Unable to add email domain: Email domain <name> already exists`, or `… is present in the excluded list`.\n- `hmpps-manage-users-api` passes the 409 body through unchanged (`ManageUsersApiExceptionHandler.kt:65-76`).\n- In `createRouter.ts:59-62`, the UI catches the 409 and flashes the submitted body. It then flashes one error on `#name` with the `userMessage` text, falling back to \"This email domain already exists\". Finally it redirects back to the create page. No audit event is logged in that case.\n- The administrator therefore sees the form again with that message on the name field.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\",\"hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/EmailDomainController.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/EmailDomainApiService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/EmailDomainService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/EmailDomainController.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\",\"hmpps-external-users-api/src/main/resources/application.yml\"]}\n```"
+}

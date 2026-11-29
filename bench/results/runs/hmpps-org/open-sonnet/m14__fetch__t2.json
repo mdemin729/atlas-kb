@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m14",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:56:14.984Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.25641200000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1610,
+      "output": 114,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000218
+    },
+    "claude-sonnet-5-5": {
+      "input": 26,
+      "output": 6383,
+      "cacheRead": 246560,
+      "cacheWrite": 41914,
+      "costUsd": 0.25619400000000003
+    }
+  },
+  "firstCallCacheRead": 5148,
+  "wallMs": 46730,
+  "durationMs": 46060,
+  "durationApiMs": 45910,
+  "numTurns": 25,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 10,
+    "Read": 11
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "When the item listener fires, manage-users-api POSTs `/users/{username}/roles?caseloadId=NWEB` to nomis-user-roles-api. It uses its own system (client-credentials) token and is throttled to 5 calls per second. A missing user or a missing role both end up as ERROR \"User not found\". A role the user already has ends up as SUCCESS with an empty reason. A slow NOMIS ends up as ERROR \"System issue\".\n\n**The call**\n- `BulkUserJobItemListener.onBulkUserJobItemMessage` (hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt:17) takes the item from the `bulkuserjobitemqueue` queue. It runs up to 3 messages at once (`application.yml:122-124`).\n- `BulkUserJobItemRoleAssignmentService.processRoleAssignmentMessage` (service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:37) claims the item (PUBLISHED→STARTED). It uppercases the username and role, then calls `userRolesService.addRolesToUserAsSystem(username, listOf(role), DPS_CASELOAD)` (line 67).\n- That reaches `RolesApiService.addRolesToUserAsSystem` (adapter/nomis/RolesApiService.kt:74), a POST to `/users/{username}/roles?caseloadId={caseloadId}` with the role list as the body. The target is nomis-user-roles-api (`UserRoleManagementResource.kt:170`).\n- **Token:** the client is `nomisSystemWebClientUtils`, built by `getSystemTokenWebClient` (config/AbstractWebClientConfiguration.kt:73). It uses the service's own client-credentials token, not the admin user's token.\n- **Rate:** a Guava `RateLimiter` (`rolesApiRateLimiter.acquire()`, line 119) allows 5 permits per second. The value is `api-permits-per-second: 5` in `application.yml:120`, wired in `BulkJobThrottlingConfiguration.kt:16`. The limiter is shared by all 3 concurrent workers.\n\n**Outcomes** (results CSV columns are `userId,roleCode,status,reason`, `BulkUserJobService.kt:101,113`)\n- **Success (201):** SUCCESS, empty reason.\n- **Username doesn't exist:** NOMIS throws `UserNotFoundException` and returns 404 (`UserService.kt:625`, `NomisUserRolesApiExceptionHandler.kt:107`). The item becomes ERROR with reason \"User not found\" (lines 73-76).\n- **Role code doesn't exist:** NOMIS throws `UserRoleNotFoundException` and also returns 404 (`UserService.kt:658`, handler line 149). The catch block only matches on the 404 status, so the item also becomes ERROR \"User not found\". The CSV can't tell a missing role from a missing user.\n- **User already has the role:** NOMIS maps `UserRoleAlreadyExistsException` to 409 (handler line 191). The item becomes SUCCESS with an empty reason (lines 77-82). An audit event `..._REDUNDANT` is published, but it isn't shown in the CSV. I didn't open the code that throws this exception, so its trigger rests on the handler and the endpoint description (\"Cannot add an existing role\").\n- **Slow NOMIS:** the NOMIS client's `endpoint.timeout` is 5s (`application.yml:158`). `postWithResponse` has no retry policy, unlike the GET methods, so there is no retry (`WebClientUtils.kt:117`). A timeout falls into the generic `catch (e: Exception)` and the item becomes ERROR \"System issue\" (lines 83-88). The same happens for any other error, such as a 400, 403 or 5xx.\n- **Caseload edge case:** I didn't trace what NOMIS returns for a user without the NWEB caseload. It returns 404 in some paths, so it may also show as \"User not found\".\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/BulkJobThrottlingConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\"]}\n```"
+}

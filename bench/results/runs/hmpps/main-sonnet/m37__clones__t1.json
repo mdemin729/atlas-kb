@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m37",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:50:34.595Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.080494,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1983,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002103
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2680,
+      "cacheRead": 26717,
+      "cacheWrite": 12699,
+      "costUsd": 0.0802837
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 17847,
+  "durationMs": 17277,
+  "durationApiMs": 17875,
+  "numTurns": 7,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 1,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "When hmpps-audit-api reads an audit event off a queue, it only fills in a missing `subjectType` and normalises `details`. It then saves the event to the database and, for two of the three queues, optionally to S3.\n\n**Queue to event type** (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt`)\n- `auditqueue` goes to `AuditEventType.STAFF` (`:21-30`).\n- `prisonerauditqueue` goes to `PRISONER` (`:32-42`).\n- `persononprobationauditqueue` goes to `PERSON_ON_PROBATION` (`:44-54`).\n- Each handler calls `auditServiceFactory.getAuditService(<type>).saveAuditEvent(...)`.\n- These are the logical queue names in the `@SqsListener` annotations. I did not check the mapping to real queue names in the config files.\n\n**Changes made to the message**\n- **Missing subject type:** `patchSubjectTypeIfMissing` (`:56-65`) sets `subjectType` to `\"NOT_APPLICABLE\"` (`:13`). It does this when the field is absent or null. If the message can't be parsed as JSON, it is passed on unchanged.\n- **`details` handling:** `String.jsonString()` (`:67-72`) is applied to `details` when it is non-null.\n  - If `details` parses as JSON, it is kept as it was. The parse uses a trimmed copy, but the original string is what's returned.\n  - If `details` is blank, it becomes null.\n  - If `details` is not JSON, it is wrapped as `{\"details\":\"<raw text>\"}`. The raw text is not escaped, so a value containing quotes yields invalid JSON. Whether Jackson throws an `IOException` for every kind of bad input is something I did not verify.\n\n**Where it's stored**\n- **Database:** every event is saved through a JPA repository.\n  - Staff events use `staffAuditRepository.save(auditEvent.toStaffAuditEvent())` (`hmpps-audit-api/.../services/StaffAuditService.kt:48`).\n  - Prisoner events use `prisonerAuditRepository.save(...)` (`.../services/PrisonerAuditService.kt:48`).\n  - Probation events use `probationAuditRepository.save(...)` (`.../services/PersonOnProbationAuditService.kt:46`).\n- **Telemetry:** each service also sends a telemetry event. The `hmpps.applicationinsights.auditEventDetails` flag controls whether `details` is included.\n- **S3:** this applies only when `hmpps.repository.saveToS3Bucket` is true.\n  - **Staff and prisoner events:** both go to S3. The service sets `auditEvent.id = UUID.randomUUID()`, calls `auditS3Client.save(...)` with the bucket from `athenaPropertiesFactory.getProperties(<type>).s3BucketName`, then calls `auditAthenaClient.addPartitionForEvent` (`StaffAuditService.kt:41-46`, `PrisonerAuditService.kt:41-46`).\n  - **Person-on-probation events:** these do not go to S3. The S3 block is commented out (`PersonOnProbationAuditService.kt:38-44`).\n  - **Object format:** each S3 object is a Parquet file with a Content-MD5 header (`AuditS3Client.kt:26-39`).\n  - **Object key:** `year=<Y>/month=<M>/day=<D>/user=<who>/<id>.parquet` (`AuditS3Client.kt:66-70`).\n  - **Key details:** the date comes from `when` converted with `ZoneId.systemDefault()`. Month and day are not zero-padded. `<id>` is the random UUID.\n\nI did not check the bucket names or the `saveToS3Bucket` defaults in the `application*.yml` files.\n\n```json\n{\"repos\": [\"hmpps-audit-api\"], \"files\": [\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditS3Client.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/PrisonerAuditService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/PersonOnProbationAuditService.kt\"]}\n```"
+}

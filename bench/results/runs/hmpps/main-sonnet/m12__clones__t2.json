@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m12",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:29:42.563Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.14950760000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2026,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021610000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3966,
+      "cacheRead": 53635,
+      "cacheWrite": 26062,
+      "costUsd": 0.14929150000000002
+    }
+  },
+  "firstCallCacheRead": 5705,
+  "wallMs": 25691,
+  "durationMs": 25071,
+  "durationApiMs": 25394,
+  "numTurns": 12,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`POST /externalusers/create` has two layers. The aggregator, hmpps-manage-users-api, validates the email and does the follow-up calls. hmpps-external-users-api decides groups and roles and writes the user.\n\n**hmpps-manage-users-api**\n- `UserController.createUserByEmail` is at `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserController.kt:171-196`. It requires `ROLE_MAINTAIN_OAUTH_USERS` or `ROLE_AUTH_GROUP_MANAGER` and calls `UserService.createUser`.\n- **Email check:** `service/external/UserService.kt:32-37` formats the email, then calls `VerifyEmailService.validateEmailAddress` (`VerifyEmailService.kt:51-59`). That method rejects blank, over-length, bad format, first/last-character problems, and `.gsi.gov.uk` addresses.\n- **Bad email response:** any `ValidEmailException` is rethrown as `EmailException(\"email:Email address failed validation\")`. The handler at `config/ManageUsersApiExceptionHandler.kt:124-129` turns that into HTTP 400 with `\"Validation failure: email:Email address failed validation\"`.\n- No group logic lives here. `UserApiService.createUser` (`adapter/external/UserApiService.kt:19-28`) forwards `groupCodes` unchanged to `POST /users/user/create`.\n\n**hmpps-external-users-api**\n- The endpoint is `resource/UserController.kt:535-576`, with the same two roles required.\n- **Second email check:** `CreateUser.email` carries `@Email` and `@NotBlank` (`UserController.kt:646-647`). A failure returns 400 through the `WebExchangeBindException` handler (`config/HmppsExternalUsersApiExceptionHandler.kt:100`). This is looser than the aggregator's check, so a bad email normally fails in the aggregator first.\n- **Duplicates:** `CreateUserService.createUserByEmail` (`service/CreateUserService.kt:36-64`) throws `UserExistsException` if the username (the uppercased email) or the email already exists. The handler at `HmppsExternalUsersApiExceptionHandler.kt:176` maps it to 409.\n- **Groups** (`getInitialGroups`, `CreateUserService.kt:107-123`):\n  - If no groups are given and the caller has `ROLE_MAINTAIN_OAUTH_USERS`, the user gets no groups and no roles.\n  - If no groups are given and the caller lacks that role, it throws `CreateUserException(\"groupCode\",\"missing\")`, which maps to 400 (`HmppsExternalUsersApiExceptionHandler.kt:162`).\n  - Otherwise it intersects the requested codes with `UserGroupService.getAssignableGroups` (`UserGroupService.kt:218-222`). A caller with `ROLE_MAINTAIN_OAUTH_USERS` can assign all groups. Any other caller can assign only their own groups.\n  - Codes the caller can't assign are silently dropped. If none remain, it throws `CreateUserException(\"groupCode\",\"notfound\")`, which also maps to 400.\n- **Roles** (`saveUserRoles`, `CreateUserService.kt:91-106`): the user gets every role returned by `roleRepository.findRolesByGroupCode` for the surviving groups. The user is saved enabled with source `auth`.\n\n**Downstream calls after the user exists** (all in `UserService.createUser`, `UserService.kt:39-45`)\n1. If `hmpps-auth.sync-user` is true, `AuthApiService.syncExternalUserCreate` calls `/api/externaluser/sync/create` on Auth (`adapter/auth/AuthApiService.kt:87`).\n2. `initialNotificationSupportLink` (`UserService.kt:118-126`) fetches the new user's groups from external-users-api through `userGroupApiService.getUserGroups`. It picks service `book-a-secure-move-ui` if a group code starts with `PECS`, otherwise `prison-staff-hub`. It then calls Auth `/api/services/{code}` for the contact. It throws a `RuntimeException` if there is no contact.\n3. `NotificationService.externalUserInitialNotification` (`adapter/email/NotificationService.kt:62-71`) calls Auth `POST /api/token/reset/{userId}` to get a reset token and builds the initial set-password link. I did not trace how the email itself is sent.\n\n**Not established:** Auth's own code isn't in these repositories. Because the aggregator's calls come after the user is created, a failure at step 2 or 3 would leave the user created in external-users-api. I didn't check whether anything compensates for that.\n\n```json\n{\"repos\":[\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/auth/AuthApiService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/CreateUserService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\"]}\n```"
+}

@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m18",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:24:07.671Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2511244,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2056,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002196
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 3155,
+      "cacheRead": 79544,
+      "cacheWrite": 21480,
+      "costUsd": 0.25090480000000004
+    }
+  },
+  "firstCallCacheRead": 3497,
+  "wallMs": 36712,
+  "durationMs": 36136,
+  "durationApiMs": 36624,
+  "numTurns": 11,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 6,
+    "mcp__atlas__read_page": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I could not see the code for the list endpoint's service method, so its exact behaviour on a duplicate is inferred from the shared entity method and the class-level transaction. Treat that part as unconfirmed until you read the code.\n\n**What happens today with a caseload the user already holds**\n\n- `POST /users/{username}/caseloads` (`nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt:144`, role `MAINTAIN_ACCESS_ROLES_ADMIN`) takes a list of caseload IDs. It delegates to `UserService`, which adds each one through `UserPersonDetail.addCaseload` (`.../jpa/UserPersonDetail.kt`).\n- `addCaseload` throws `CaseloadAlreadyExistsException` when the caseload is a duplicate. `config/NomisUserRolesApiExceptionHandler.kt` turns that into a **409** `ErrorResponse`.\n- `UserService` is `@Transactional` at class level, and entity changes are only flushed on commit. So the exception very likely rolls back the whole request, including caseloads earlier in the list.\n\n**What a caller of hmpps-manage-users-api sees**\n\n- `POST /prisonusers/{username}/caseloads` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt`) forwards the request through `adapter/nomis/CaseloadsApiService.kt`.\n- `config/ManageUsersApiExceptionHandler.kt` passes a `WebClientResponseException` through with its status and body unchanged. The caller therefore gets nomis-user-roles-api's 409 as is.\n\n**Does hmpps-manage-users-api have to change?**\n\nProbably not. It has no duplicate-specific mapping for caseloads, so once the 409 stops happening it will just pass the success response through. Check that the response shape stays the same, and update any tests that expect 409.\n\n**Side effects the skip logic must respect**\n\n1. For a GENERAL user and any caseload other than `NWEB`, `addCaseload` also adds the user to every user group in `LOCAL_ADMIN_AUTHORITIES` linked to that caseload via `LAA_CASELOADS`. If an `LAA_GENERAL_USERS` membership exists but is inactive, it reactivates it instead of creating a new one.\n2. `removeCaseload` deactivates those memberships rather than deleting them (commit `25ea7b6`, HAAR-5893). So \"user has the caseload\" and \"user is an active group member\" can disagree. Decide whether a skipped caseload should still have its group memberships repaired.\n3. Adding a caseload emits the `NURA-add-caseload` telemetry event. Decide whether skipped caseloads should emit it.\n4. Do the duplicate check against the user's full `USER_ACCESSIBLE_CASELOADS` set, including `NWEB`. The single-add endpoint (`:85`) should probably keep returning 409.\n\n**Can a client tell beforehand which caseloads a user has?**\n\nMostly. `GET /users/{username}/caseloads` (`:35`), exposed as `GET /prisonusers/{username}/caseloads`, lists them, but `getCaseloads` hides `NWEB`. The UI already uses this: its \"Select caseloads\" page in hmpps-manage-users offers only caseloads the user doesn't have. Without locking, though, a check-then-post sequence can still race with another change.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\", \"hmpps-manage-users\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPersonDetail.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/CaseloadsApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

@@ -1,0 +1,67 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m31",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:54:19.786Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.20038219999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2087,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002182
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5989,
+      "cacheRead": 173780,
+      "cacheWrite": 30715,
+      "costUsd": 0.20016399999999998
+    }
+  },
+  "firstCallCacheRead": 4355,
+  "wallMs": 39850,
+  "durationMs": 39206,
+  "durationApiMs": 38915,
+  "numTurns": 29,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 5,
+    "Grep": 11,
+    "Glob": 3,
+    "Read": 9
+  },
+  "fetched": [
+    "hmpps-typescript-lib",
+    "hmpps-audit-api",
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`activityId` is passed through by the client and silently dropped by `hmpps-audit-api`. The Kotlin services can't send it through `hmpps-spring-boot-sqs` as cloned.\n\n**What the client does**\n- `AuditClient.sendMessage` copies `event.activityId` into the SQS body as `activityId` (hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:146-155).\n- It first drops the value, with a warning, if it matches `SIGNED_SESSION_ID`, which is a signed session cookie of the form `s:<id>.<sig>` (AuditClient.ts:14, 178-184). Anything else goes through unchanged, with no length or format check.\n- The field is declared in types/AuditEvent.ts:63 and types/SqsMessage.ts:25.\n\n**What hmpps-audit-api does today**\n- The three listeners in `HMPPSAuditListener.kt:21-54` deserialize into `listeners/model/AuditEvent.kt`, which has no `activityId` field.\n- I found no `fail-on-unknown` setting in the repo. Spring Boot's default is to ignore unknown properties, so the message should still be accepted and the field discarded. I did not confirm this at runtime.\n\n**What has to change in hmpps-audit-api**\n- **Model:** add `activityId: String? = null` to `AuditEvent.kt:18`. Also add it to `toMap` (line 44) and to the three `toXxxAuditEvent` converters (lines 56-92).\n- **Postgres store:** add `activityId` to `StaffAuditEvent.kt`, `PrisonerAuditEvent.kt` and `PersonOnProbationAuditEvent.kt`, including each `toAuditEvent()` mapping. The `activity_id` column needs a new migration for each of the three tables, in both `db/audit_postgresql` and `db/audit_h2`. The latest existing migration is V1_7, and `correlation_id` is `varchar(80)`, which is a sizing precedent. To make it searchable, add an index and a filter in the three repository queries (e.g. StaffAuditRepository.kt:49), `AuditFilterDto.kt`, `AuditQueryRequest.kt` and the three services.\n- **S3/Parquet/Athena store:** add a nullable `activityId` field to `src/main/resources/audit_event.avsc:6-15` and a `put(\"activityId\", …)` in `AuditParquetWriter.kt:33-44`. In `AuditAthenaClient.kt`, map `resultMap[\"activityid\"]` into `AuditDto` (line ~203), add `activityId` to `AuditDto`, and add an `activityId = ?` condition in `buildAthenaQuery` (lines 125-136).\n- **Athena table definition:** the Athena/Glue table is defined outside these repos. I could not establish whether it needs a schema change or a re-crawl.\n\n**Kotlin services**\n- `HmppsAuditEvent` and `HmppsAuditService.publishEvent(...)` have no `activityId` (hmpps-spring-boot-sqs/.../audit/HmppsAuditService.kt:51-71, 78-87). The body is serialized straight from `HmppsAuditEvent` (line 37), so nothing can carry the value.\n- Both services pin `hmpps-sqs-spring-boot-starter:7.6.0` (manage-users-api build.gradle.kts:28, external-users-api build.gradle.kts:25).\n- Their only call sites are `BulkUserJobItemRoleAssignmentService.kt:99` in manage-users-api and `UserRoleService.kt:202` in external-users-api. Neither passes an `activityId`.\n- The library needs an `activityId` field and parameter, then a release. Each service then needs a version bump and a call-site change.\n- I did not check whether 7.6.0 is the same code as the clone.\n\n**Not covered**\n- I did not look at how `hmpps-manage-users` calls the TypeScript client.\n\n```json\n{\"repos\":[\"hmpps-typescript-lib\",\"hmpps-audit-api\",\"hmpps-spring-boot-sqs\",\"hmpps-manage-users-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\",\"hmpps-audit-api/src/main/resources/audit_event.avsc\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditParquetWriter.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditAthenaClient.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\"]}\n```"
+}

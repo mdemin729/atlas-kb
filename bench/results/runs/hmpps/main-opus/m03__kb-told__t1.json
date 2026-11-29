@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m03",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:49:42.470Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3373473,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2074,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002209
+    },
+    "claude-opus-5-5": {
+      "input": 18,
+      "output": 4035,
+      "cacheRead": 145132,
+      "cacheWrite": 28416,
+      "costUsd": 0.33712640000000005
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 44194,
+  "durationMs": 43573,
+  "durationApiMs": 43572,
+  "numTurns": 16,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The request goes to nomis-user-roles-api first, then to hmpps-external-users-api. Nothing undoes a partial creation if the second call fails.\n\n**1. UI (hmpps-manage-users).** `createRouter.ts` first checks the form (`validate`). It then calls `rolesService.createRole` (`hmpps-manage-users/server/routes/roles/createRouter.ts:63`). That service upper-cases and trims the code, strips any leading `ROLE_`, and turns `adminType` into an array before it POSTs `/roles` to hmpps-manage-users-api (`hmpps-manage-users/server/services/rolesService.ts:34-42`).\n\n**2. hmpps-manage-users-api.** `RolesController.createRole` requires `ROLE_ROLES_ADMIN` and checks `CreateRoleDto`: name 4–128 characters (the message says 100), code 2–30 (`hmpps-manage-users-api/.../resource/RolesController.kt:39-67,230-255`). `RolesService.createRole` makes two calls in sequence (`.../service/RolesService.kt:22-27`):\n\n- **First, nomis-user-roles-api.** This call only happens because the admin types include `DPS_LSA` (`hasDPSAdminType`). It sends `POST /roles` with `{code, name: roleName.take(30), adminRoleOnly: false}` (`.../adapter/nomis/RolesApiService.kt:26-36,90-92`). A 60-character name is cut to its first 30 characters in NOMIS. `adminRoleOnly` is false because `DPS_LSA` is present.\n- **Second, hmpps-external-users-api.** It sends `POST /roles` with `{roleCode, roleName (all 60 characters), roleDescription, adminType: [\"DPS_LSA\",\"DPS_ADM\"]}`. `DPS_ADM` is added whenever `DPS_LSA` is present (`.../adapter/external/RolesApiService.kt:66-80`).\n\n**3. Duplicate code.**\n- nomis-user-roles-api returns 409 `\"Role already exists: …\"` if the code exists (`nomis-user-roles-api/.../service/RoleService.kt:26-27`, handler in `.../config/NomisUserRolesApiExceptionHandler.kt:191-202`).\n- hmpps-external-users-api returns 409 via `RoleExistsException` (`hmpps-external-users-api/.../service/RoleService.kt:36-38`, `.../config/HmppsExternalUsersApiExceptionHandler.kt:148`).\n- hmpps-manage-users-api passes the downstream status and body straight through (`.../config/ManageUsersApiExceptionHandler.kt:65-76`).\n- The UI catches a 409 that has a body and adds the error \"Role code already exists\" against `#roleCode`. It saves the form contents and redirects back to `/create-role` (`createRouter.ts:64-74`). No `CREATE_ROLE` audit event is logged in that case.\n\n**4. No undo.** `RolesService` has no `@Transactional`, no try/catch and no delete call. If the NOMIS insert succeeds and the external-users call fails, the role stays in NOMIS only. If the failure is a 409 because the code already exists in external-users only, the UI shows \"Role code already exists\" even though a new NOMIS role was just created.\n\nRetrying the same code will then fail at NOMIS with 409 before external-users is reached, so the user can't fix it from this form. The amend-admin-type flow (`RolesService.kt:58-66`) creates a NOMIS role only when the external role isn't already a DPS role, so it won't repair this case either. I did not find a reconciliation job in these repositories, and I could not check which DB constraints apply.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"nomis-user-roles-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/roles/createRouter.ts\", \"hmpps-manage-users/server/services/rolesService.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/RolesService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/RolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/RoleService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/RoleService.kt\"]}\n```"
+}

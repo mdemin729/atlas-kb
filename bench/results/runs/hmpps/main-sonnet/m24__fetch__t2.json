@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m24",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:19:19.527Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1265221,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2056,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002176
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3391,
+      "cacheRead": 89665,
+      "cacheWrite": 20850,
+      "costUsd": 0.1263045
+    }
+  },
+  "firstCallCacheRead": 5498,
+  "wallMs": 26843,
+  "durationMs": 26230,
+  "durationApiMs": 25876,
+  "numTurns": 16,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 4,
+    "Glob": 1,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-typescript-lib",
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "On every request that reaches the authentication router, the UI sends one `POST /token/verify` to token-verification-api. The user is treated as signed in only if the API replies `{\"active\": true}`. Anything else sends them to `/sign-in`.\n\n**UI middleware**\n- `hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119` is the last `router.use` in the auth router. It lets the request through only if `req.isAuthenticated()` is true and `tokenVerificationClient.verifyToken(req)` resolves true.\n- If either fails, it stores `req.session.returnTo = toSameOriginPath(req.originalUrl)` and redirects to `/sign-in`. The user sees the HMPPS Auth login, or is silently signed back in if their Auth session is still live. They then return to the page they asked for.\n- No error page is rendered.\n\n**auth-clients**\n- `hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:46-78` implements `verifyToken`.\n- It returns `true` without any call if `config.enabled` is false. `hmpps-manage-users/server/config.ts:79` defaults `enabled` to false, and `helm_deploy/hmpps-manage-users/values.yaml:73` sets `TOKEN_VERIFICATION_ENABLED: true`. I didn't check per-environment overrides.\n- It also returns `true` if `request.verified` is already set.\n- Otherwise it posts to `/token/verify` with no body, using `asUser(user.token)`.\n- A true result sets `request.verified = true`. This is set on the Express request object, not on the session, so I read it as lasting only for that request. I didn't trace whether the router can run twice for one request.\n\n**rest-client**\n- `hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:201-267` sends the token as `Authorization: Bearer <user token>` through superagent.\n- The timeout is 5000 ms (`config.ts:74-77`).\n- `retry` defaults to false for POST (`RestClient.ts:212`), so the retry handler returns false and verification isn't retried at the application level. `.retry(2, …)` is still set on the request, but I didn't check superagent's own handling.\n\n**token-verification-api**\n- `TokenResource.kt:56-62` handles `POST /token/verify`. It takes the JWT from the body, or from the Bearer header if the body is empty.\n- `TokenService.verifyToken` (`TokenService.kt:15-22`) decodes the JWT with `jwtDecoder` and reads `jti` and `sub`. It then calls `tokenRepository.findById(jti)`. A match returns `TokenDto(active=true)`, and no match returns `active=false`. The `TokenRepository` and `Token` classes weren't opened, so I didn't establish where tokens are stored.\n- A token whose signature or format is invalid, or which has no `jti` or `sub`, gives HTTP 400 (`TokenVerificationExceptionHandler.kt:13-39`).\n\n**Failures**\n- A token that is unknown to the API gives `active:false`, so the user is redirected to sign in.\n- If the API errors, times out or returns 400, the `errorHandler` at `VerificationClient.ts:64-67` logs the error and returns `{active:false}`. The user is redirected to sign in, so verification fails closed. If the API is down, every request redirects to `/sign-in`. I didn't establish whether this causes a redirect loop.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"token-verification-api\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\",\"hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/TokenVerificationExceptionHandler.kt\",\"hmpps-manage-users/helm_deploy/hmpps-manage-users/values.yaml\"]}\n```"
+}

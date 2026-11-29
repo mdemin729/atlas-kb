@@ -1,0 +1,62 @@
+{
+  "suite": "pilot",
+  "run": "pilot1",
+  "task": "p04",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-fable-5-2",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T18:34:49.587Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-fable-5-2",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3851983,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1741,
+      "output": 166,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002571
+    },
+    "claude-fable-5-2": {
+      "input": 10,
+      "output": 3655,
+      "cacheRead": 69146,
+      "cacheWrite": 14052,
+      "costUsd": 0.3849412
+    }
+  },
+  "firstCallCacheRead": 8710,
+  "wallMs": 31147,
+  "durationMs": 30555,
+  "durationApiMs": 31559,
+  "numTurns": 17,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Read": 10,
+    "Grep": 6
+  },
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Why the hook reaches routes outside the plugin**\n\n- `fastify-cors/index.js:311` wraps `fastifyCors` with `fastify-plugin`, which sets `fn[Symbol.for('skip-override')] = options.encapsulate !== true` (`fastify-plugin/index.js:53`).\n- Fastify's `override` returns the parent instance when that flag is set, instead of creating a child with `Object.create(old)` and a fresh `buildHooks` (`fastify/lib/plugin-override.js:32-35`, vs. `:38-47`).\n- So `fastify.addHook('onRequest', handleCors)` (`fastify-cors/index.js:63`, default hook at `:12`) and `fastify.options('*', …)` (`:78`) land on the root instance.\n- At `preReady`, each route context copies `this[kHooks][hook]` from its instance (`fastify/lib/route.js:394-399`), so your GET and POST routes get `handleCors` in `context.onRequest`.\n\n**Which route matches**\n\nThe app defines no OPTIONS routes, so the preflight matches the plugin's wildcard `OPTIONS *` route (`fastify-cors/index.js:78`; `fastify.options` registers `method: 'OPTIONS'` at `fastify/fastify.js:218-219`). The comment at `fastify-cors/index.js:71-76` says this route exists only so Fastify accepts preflights. I did not trace the wildcard matching inside the router (find-my-way, outside these repositories).\n\n**Who sends the response**\n\nThe hook does, not the route handler. The route's `onRequest` hooks run first (`fastify/lib/route.js:595-601`). In `addCorsHeadersHandler`, with default `origin: '*'`:\n\n1. `addCorsHeaders` sets `Access-Control-Allow-Origin` (`fastify-cors/index.js:190`).\n2. With `strictPreflight`, a request missing `Origin` or `Access-Control-Request-Method` gets `400 Invalid Preflight Request` (`:194-196`).\n3. Otherwise it sets `req.corsPreflightEnabled = true` and calls `addPreflightHeaders` (`:199-201`).\n4. Because `preflightContinue` is `false`, it sends `204` with `Content-Length: 0` and returns without calling `next` (`:203-211`).\n\nSince the runner only advances when `next` is called (`fastify/lib/hooks.js:234-242`), `runPreParsing` and the wildcard handler never run. The handler's `reply.send()` (`fastify-cors/index.js:85`) is reached only with `preflightContinue: true`.\n\n**When `origin` resolves to `false`**\n\n- The hook calls `next()` immediately (`fastify-cors/index.js:181-183`): no CORS headers, and `corsPreflightEnabled` stays at its decorated default `false` (`:45`).\n- The lifecycle continues into the wildcard handler, which sees `!req.corsPreflightEnabled` and calls `reply.callNotFound()` (`:79-82`).\n- `callNotFound` calls `notFound` (`fastify/lib/reply.js:481-482`), which swaps in the 404 context and runs its `preHandler` hooks and handler (`fastify/lib/reply.js:1060-1071`).\n- The browser gets the application's 404 response, and the preflight fails.\n\n```json\n{\"repos\": [\"fastify-cors\", \"fastify-plugin\", \"fastify\"], \"files\": [\"fastify-cors/index.js\", \"fastify-plugin/index.js\", \"fastify/lib/plugin-override.js\", \"fastify/lib/route.js\", \"fastify/lib/hooks.js\", \"fastify/lib/reply.js\", \"fastify/fastify.js\"]}\n```"
+}

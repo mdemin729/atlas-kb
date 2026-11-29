@@ -1,0 +1,76 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m21",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:43:01.782Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.17355929999999997,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1624,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017490000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5357,
+      "cacheRead": 132464,
+      "cacheWrite": 26633,
+      "costUsd": 0.1733844
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 36929,
+  "durationMs": 36341,
+  "durationApiMs": 35926,
+  "numTurns": 23,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 8,
+    "Glob": 2,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-typescript-lib",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The `ADD_USER_ROLES` event goes from the route handler to the staff audit store through `hmpps-manage-users`, `hmpps-typescript-lib` and `hmpps-audit-api`. I did not read the staff entity or table mapping, so what `toStaffAuditEvent()` persists is not established.\n\n**Route handler (`hmpps-manage-users`)**\n- After `rolesAdder(...)` succeeds, the handler calls `auditService.logAuditEvent({ what: EventType.ADD_USER_ROLES, who: username, subjectId: userId, subjectType: 'USER_ID', details: { roles } })` (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84-92`).\n- It passes no `correlationId` or `activityId`, and no `MessageOptions`.\n- `EventType.ADD_USER_ROLES` is defined at `hmpps-manage-users/server/routes/audit.ts:29`.\n\n**Client configuration**\n- `services()` builds the service with `AuditServiceFactory.createInstance<string, SubjectType>(config.sqs.audit, logger)` (`hmpps-manage-users/server/services/index.ts:20`).\n- `auditConfig()` sets these defaults (`hmpps-manage-users/server/config.ts:18-29`):\n  - `enabled` is `AUDIT_ENABLED === 'true'`, defaulting to `'false'`.\n  - `queueUrl` is `AUDIT_SQS_QUEUE_URL`, defaulting to `http://localhost:4566/000000000000/mainQueue`.\n  - `serviceName` is `AUDIT_SERVICE_NAME`, defaulting to `UNASSIGNED`.\n  - `region` is `AUDIT_SQS_REGION`, defaulting to `eu-west-2`.\n  - `queueUrl` and `serviceName` are only required in production when auditing is enabled.\n- The library's own `configureFromEnv` defaults differ (`enabled` true, `unknown-service`), but manage-users does not use it (`hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts:45-48`).\n\n**Client (`hmpps-typescript-lib/packages/audit-client`)**\n- `AuditService.logAuditEvent` passes the event to `AuditClient.sendMessage` with `messageOptions = {}` (`AuditService.ts:86-88`).\n- `sendMessage` returns `null` straight away when `enabled` is false (`AuditClient.ts:142`). With the manage-users default, nothing is sent unless `AUDIT_ENABLED=true`.\n- The default `MessageOptions` are `logOnError=false` and `throwOnError=true` (`AuditClient.ts:144`).\n- The message body is JSON with these fields (`AuditClient.ts:148-158`, `types/SqsMessage.ts`):\n  - **Copied from the event:** `what`, `who`, `subjectId`, `subjectType`, `correlationId`.\n  - **Drops signed session ids:** `activityId` is dropped if it looks like a signed session cookie (`AuditClient.ts:14`, `AuditClient.ts:178-184`).\n  - **Serialised:** `details` is `JSON.stringify(event.details)`, so it is a string.\n  - **Filled in by the client:** `service` (the configured `serviceName`) and `when` (`new Date().toISOString()`).\n- The message is sent with `SendMessageCommand` to `queueUrl`.\n\n**Receiver (`hmpps-audit-api`)**\n- `HMPPSAuditListener.onAuditEvent` listens on the `auditqueue` queue (`listeners/HMPPSAuditListener.kt:21-30`). Paths below are relative to `src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/`.\n- It first runs `patchSubjectTypeIfMissing`, which sets `subjectType` to `NOT_APPLICABLE` if it is missing or null (`HMPPSAuditListener.kt:56-65`). It then deserialises the message into `AuditEvent`.\n- It normalises `details` with `jsonString()`. Valid JSON is kept, a blank value becomes null, and anything else is wrapped as `{\"details\":\"...\"}` (`HMPPSAuditListener.kt:67-72`).\n- It then calls `getAuditService(AuditEventType.STAFF).saveAuditEvent(...)`.\n- `StaffAuditService.saveAuditEvent` (`services/StaffAuditService.kt:38-55`) does three things:\n  - If `saveToS3Bucket` is set, it assigns a random UUID, writes the event to S3 and adds an Athena partition.\n  - It saves `staffAuditRepository.save(auditEvent.toStaffAuditEvent())`.\n  - It sends an App Insights `trackEvent(\"hmpps-audit\", ...)`, including details only if `auditEventDetails` is set.\n\n**Not established:** the queue name configured in a deployed environment, and whether `service` is persisted by the staff entity.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"hmpps-audit-api\"], \"files\": [\"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/types/SqsMessage.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\"]}\n```"
+}

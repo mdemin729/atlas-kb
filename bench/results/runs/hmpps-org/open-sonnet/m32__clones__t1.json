@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m32",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:33:08.870Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1924204,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1605,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017250000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 26,
+      "output": 5784,
+      "cacheRead": 260359,
+      "cacheWrite": 27080,
+      "costUsd": 0.19224790000000003
+    }
+  },
+  "firstCallCacheRead": 4307,
+  "wallMs": 42827,
+  "durationMs": 42191,
+  "durationApiMs": 42001,
+  "numTurns": 27,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "Grep": 16,
+    "Glob": 2,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A failed send currently makes the whole request fail with a 500 error page, even when the change itself has already gone through. I didn't open every call site, so the count of `await auditService.log…` calls below comes from a search, not a read of each file.\n\n**What happens today**\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). A failed SQS send is rethrown at `:170` without being logged. This is a deliberate 2.0.0 change (`CHANGELOG.md`, \"No longer logs errors by default\").\n- `AuditService.logAuditEvent(event, messageOptions = {})` passes the options through (`AuditService.ts:86-88`).\n- `AuditService.logPageView(pageName, eventDetails)` takes no options and calls `sendMessage` with none (`AuditService.ts:111-115`). Page views therefore always throw on failure, and the UI can't change that.\n- `hmpps-manage-users/server/services/index.ts:20` builds the service with `AuditServiceFactory.createInstance(config.sqs.audit, logger)`. No options are set anywhere in the UI.\n- The UI awaits these calls inside route handlers, and none of them has a try/catch. Express 5 (`package.json:50`) forwards the rejection to `server/errorHandler.ts`, registered at `server/app.ts:45`.\n- That handler logs the error and renders `pages/error` with `res.status(status || 500)` (`errorHandler.ts:26-28`). A 401 or 403 redirects to `/sign-out` instead. An SQS error normally has no `status` or `responseStatus`, so the user gets a **500**. I didn't confirm that for every AWS SDK error type.\n- Example of changes that had already gone through: `userCommon/activationHandlers.ts:15-22` and `:31-38` run `userEnabler` or `userDisabler` first, then `await logAuditEvent`, so a failed audit send gives a 500 after the change is made.\n\n**Changes needed**\n1. **Ordinary audit events (UI only):** pass `{ logOnError: true, throwOnError: false }` at every `logAuditEvent` call. That covers about 40 handlers, including `auditSearchRequest.ts:17` and `downloadMiddleware.ts:23`. A small wrapper in the UI would avoid repeating the options. The library already supports this.\n2. **Page views (library first):** add an optional `messageOptions` parameter to `logPageView` and forward it to `sendMessage`. Release it as a new version of `@ministryofjustice/hmpps-audit-client`, which is 2.2.0 in the library checkout. The UI pins 2.1.0 (`package.json:37`), so it needs a bump too. The 2.2.0 changelog lists only additive changes, so I expect the bump to be safe, but I didn't check that.\n3. **Page views (UI):** pass the same options at the `logPageView` calls. These include `userCommon/userDetailsHandlers.ts:33`, `emailDomains/listRouter.ts:16`, `groups/listRouter.ts:40`, `groups/detailsRouter.ts:25`, `roles/listRouter.ts:43`, `roles/detailsRouter.ts:24`, `bulkUserRoles/listRouter.ts:24`, `bulkUserRoles/detailsRouter.ts:24` and `userAllowList/manage/viewUserRouter.ts:19`.\n4. **Alternative (UI only):** wrap the page-view calls in try/catch and log the error. Each call site would then need its own wrapper.\n5. **Tests:** update the audit expectations in the UI's `*.test.ts` files.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-typescript-lib/packages/audit-client/CHANGELOG.md\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/app.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/routes/userCommon/activationHandlers.ts\", \"hmpps-manage-users/server/routes/userCommon/userDetailsHandlers.ts\"]}\n```"
+}

@@ -1,0 +1,71 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m34",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:41:46.347Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2263278,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1992,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002092
+    },
+    "claude-opus-5-5": {
+      "input": 12,
+      "output": 3234,
+      "cacheRead": 71073,
+      "cacheWrite": 18397,
+      "costUsd": 0.2261186
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 32883,
+  "durationMs": 32285,
+  "durationApiMs": 32203,
+  "numTurns": 11,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 3,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "All of this is in **hmpps-manage-users-api**. The upload goes to `POST /bulk-jobs/user-role-additions` (multipart with parts `userCsv` and `bulkJobDetails`), handled by `BulkJobsController.createUserRoleAdditionsJob` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt:42-58`).\n\n**Checks before the job is accepted**\n- The caller needs `ROLE_MANAGE_USER_BULK_JOBS` (`BulkJobsController.kt:43`).\n- Spring caps each file and the whole request at 5MB (`hmpps-manage-users-api/src/main/resources/application.yml:44-46`).\n- `bulkJobDetails` is checked by `ValidationOrder`, which runs the `Required` group before the `Format` group (`BulkJobsController.kt:263-267`):\n  - `jiraReference` must not be blank and must be 4–266 characters (`:145-146`).\n  - `roles` must not be empty (`:151`).\n- `validateCsvFile` rejects an empty file and any filename that doesn't end in `.csv` (case-insensitive) (`:121-128`).\n- `BulkUserJobService.parseFileForUsers` trims the values and requires exactly one column on every row (`service/bulkjob/BulkUserJobService.kt:165-173`). It drops a first row equal to `userId` (any case) as a header (`:183-187`). If no users are left, it rejects the file (`:176-179`).\n- Each failure throws `jakarta.validation.ValidationException`, which is returned as HTTP 400 (`config/ManageUsersApiExceptionHandler.kt:131-136`).\n- Duplicate users or roles are not removed. The code does not check here that the roles or users actually exist.\n\n**Work items per job**\n- `createAndPersistJob` makes one `BulkUserJobItem` for each user × role pair, so a job gets (number of users) × (number of roles) items (`BulkUserJobService.kt:115-128`, `repository/model/BulkUserJob.kt:30-38`).\n- The job and its items are saved in one transaction, and the job starts as `PENDING`.\n\n**Very large jobs**\n- There is no upper limit on item count, apart from what the 5MB cap allows.\n- If the item count is above `application.bulk-jobs.throttling.large-batch-warning-threshold` (5000 in `application.yml:126`), the service does two things after commit (`BulkUserJobService.kt:130-163`):\n  - sends an Application Insights event `BulkRoleAssignmentLargeBatch` with `bulkJobId`, `itemCount` and `warningThreshold`;\n  - logs a warning.\n- The job is still accepted. The threshold must be positive or the service fails at startup (`:38-40`).\n\n**When publishing to the queue fails**\n- After commit, `BulkJobPublisher.publishBulkUserJobEvent` sends a `BulkUserJobEvent(jobId)` to the SQS queue `bulkuserjobqueue` (`event/BulkJobPublisher.kt:18-37`).\n- If that throws, the error is only logged. The caller still gets 202 Accepted with the job id (`BulkUserJobService.kt:60-79`).\n- Recovery: `BulkUserJobReconciler` runs every `reconciliation-interval` (PT5M) over incomplete jobs (`scheduled/BulkUserJobReconciler.kt:18-34`).\n  - Items still `CREATED` whose job was requested more than `stale-claimed-threshold` (PT1H) ago are processed directly.\n  - Items that are stale `CLAIMED` or `PUBLISHED` are re-published.\n  - The job is then marked `COMPLETE` once all its items are finished (`service/bulkjob/BulkUserJobReconciliationService.kt:26-112`).\n- So a job that misses the queue waits at least about an hour before it is picked up.\n\nI did not trace what `BulkUserJobItemService.processJobItem` does with each item.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/repository/model/BulkUserJob.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/scheduled/BulkUserJobReconciler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

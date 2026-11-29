@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m18",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:22:58.204Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.16002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2067,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022069999999999997
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4372,
+      "cacheRead": 97673,
+      "cacheWrite": 26571,
+      "costUsd": 0.15979929999999998
+    }
+  },
+  "firstCallCacheRead": 5509,
+  "wallMs": 30302,
+  "durationMs": 29757,
+  "durationApiMs": 29485,
+  "numTurns": 16,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 9,
+    "Read": 4
+  },
+  "fetched": [
+    "nomis-user-roles-api",
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Today in nomis-user-roles-api**\n\n`POST /users/{username}/caseloads` is `UserCaseloadManagementResource.addCaseloads` (nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt:144-198). It calls `UserService.addCaseloadsToUser`, which loops `caseloadIds.forEach { addCaseload(user, it) }` (service/UserService.kt:540-545).\n\n- `addCaseload` loads the caseload from the repository. An unknown id throws `CaseloadNotFoundException` (UserService.kt:515-519).\n- It then calls `UserPersonDetail.addCaseload`. That throws `CaseloadAlreadyExistsException(\"Caseload X already added to this user\")` if the user already holds the caseload (jpa/UserPersonDetail.kt:177-178).\n- `NomisUserRolesApiExceptionHandler` maps that exception to **409 CONFLICT** with an `ErrorResponse` (config/NomisUserRolesApiExceptionHandler.kt:219-228).\n- `UserService` is class-level `@Transactional` (UserService.kt:66). The exception should therefore roll back the whole request, including caseloads earlier in the list. I didn't check this against a test.\n\n**What a caller of hmpps-manage-users-api sees**\n\n`UserCaseloadsController.addCaseloads` (POST `/prisonusers/{username}/caseloads`) is a thin pass-through. It calls `UserCaseloadService.addUserCaseloads`, then `CaseloadsApiService.addUserCaseloads`, then `postWithResponse` (resource/prison/UserCaseloadsController.kt:141; adapter/nomis/CaseloadsApiService.kt:21-26).\n\n- The WebClient `.retrieve()` raises `WebClientResponseException` on a 409.\n- `HmppsManageUsersApiExceptionHandler.handleWebClientResponseException` copies the upstream status and body unchanged (config/ManageUsersApiExceptionHandler.kt:65-76).\n- So the caller gets **409 with NURA's error body**, not a 201.\n- The controller's OpenAPI text also says \"Cannot add an existing caseload to the same user\" (UserCaseloadsController.kt:91). The 409 isn't declared in its `responses`.\n\n**Does manage-users-api need to change?**\n\nFunctionally, no. Once NURA skips duplicates it returns 201 with the `UserCaseloadDetail`, and the response is passed through. Two optional edits:\n\n- Update the description text in both controllers, which says duplicates can't be added.\n- Remove any tests or consumers that expect the 409.\n\nI didn't check the manage-users UI repo for code that handles the 409.\n\n**Side effects the skip logic must keep**\n\nIn `UserPersonDetail.addCaseload` (UserPersonDetail.kt:177-192):\n\n- A new `UserCaseload` is created with `startDate = now()` and empty roles.\n- For GENERAL-type users, if the caseload isn't the DPS caseload (`isUserGroupCaseload`, line 221), each of the caseload's user groups is added through `addUserGroup`. That method reactivates an inactive membership and clears its `expiryDate` (lines 225-233). Otherwise it creates a new `UserGroupMember`.\n- `UserService.addCaseload` also sends the telemetry event `NURA-add-caseload` (UserService.kt:521-529).\n\nSkipping an already-held caseload means none of this runs for it. Consequences:\n\n- A held caseload whose user-group membership has been deactivated won't be reactivated.\n- No telemetry event is emitted for skipped ids.\n- If you skip before `addCaseload`, avoid dropping the unknown-id check (`CaseloadNotFoundException`) for ids in the list.\n- Duplicates within the same request list should also be handled. After the first add, the second would hit the existing-caseload check.\n\n**Can a client tell beforehand?**\n\nYes. NURA has `GET /users/{username}/caseloads` (UserCaseloadManagementResource.kt:35-82). It returns `UserCaseloadDetail` with `removeDpsCaseload = true` (UserService.kt:547-549), so the DPS caseload is filtered out of the list. manage-users-api exposes the same read as `GET /prisonusers/{username}/caseloads` (UserCaseloadsController.kt:35-84). A pre-check is racy, though.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPersonDetail.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/CaseloadsApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

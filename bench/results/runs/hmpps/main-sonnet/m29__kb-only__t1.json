@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m29",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:58:04.401Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.14333569999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2078,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002218
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3187,
+      "cacheRead": 99839,
+      "cacheWrite": 25308,
+      "costUsd": 0.1431139
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 24340,
+  "durationMs": 23785,
+  "durationApiMs": 24255,
+  "numTurns": 11,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 6,
+    "mcp__atlas__read_page": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Which services pick up the change**\n\nOnly the three services that use `hmpps-kotlin-spring-boot-starter` would get the new defaults: hmpps-manage-users-api, nomis-user-roles-api and hmpps-audit-api. This comes from the wiki's dependency record. I could not see their pinned starter versions, and the wiki says the consumer pins aren't recorded. They only receive the change once they bump to the new release.\n\nhmpps-external-users-api and token-verification-api would not be affected. Neither uses the kotlin starter. Each has its own `config/ResourceServerConfiguration.kt` and its own `AuthAwareTokenConverter`.\n- external-users-api is WebFlux. It permits `/info` itself and merges `authorities` in its own converter.\n- token-verification-api merges scope authorities with `authorities` in its own converter (`ResourceServerConfiguration.kt:45`), and its `/token*` paths use `hasRole('AUTH_TOKEN_VERIFICATION')`.\n\nI could not confirm whether either one also pulls the starter in transitively. The wiki says external-users-api lists the SQS starter but not the kotlin one.\n\n**What the library does today**\n\n- `AuthAwareTokenConverter` (hmpps-kotlin-lib, `hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt`) merges `SCOPE_*` authorities with each string in the `authorities` claim.\n- `defaultUnauthorizedRequestPaths()` (`.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:55`) includes `/info` among the `permitAll` paths.\n- The default chain is `@ConditionalOnMissingFilterBean` (`HmppsResourceServerConfiguration.kt:36`), so a service that declares its own chain replaces these defaults.\n\n**What would break**\n\n- **Roles, in all three services:** `ROLE_*` authorities come only from the `authorities` claim. Without it, every `@PreAuthorize(\"hasRole(...)\")` check would return 403 for every caller.\n  - manage-users-api: `ROLE_INTEL_ADMIN`, `ROLE_MAINTAIN_OAUTH_USERS`, `ROLE_ROLES_ADMIN` and others. `GET /users/me/roles` would also return nothing, because it lists `ROLE_*` authorities from the token.\n  - audit-api: `ROLE_AUDIT`, `ROLE_PRISONER_AUDIT` and `ROLE_QUERY_AUDIT__*`. The `ROLE_QUERY_AUDIT__*` loss would make Athena queries return no rows (`WHERE 1 = 0`).\n  - nomis-user-roles-api: the roles on its controllers, including the local-administrator scoping.\n- **`/info`:** it would need a token. The wiki says nomis-user-roles-api has no local `SecurityFilterChain`, so it would pick this up directly. manage-users-api and audit-api would too, unless they add `/info` themselves. Anything that probes `/info` unauthenticated, such as deployment version checks, would get 401.\n- **Audit-api:** it has its own `config/ResourceServerConfiguration.kt`. It leaves `PUT /queue-admin/retry-all-dlqs` unauthenticated for the CronJob. I could not tell whether it customizes the library's chain or replaces it. If it only customizes, `/info` would still lose its open status.\n\n**Fix:** add `unauthorizedRequestPaths { addPaths = setOf(\"/info\") }`, and either set `oauth2 { tokenConverter = ... }` to a subclass that restores `authorities`, or have callers use scopes. The converter classes are `open`.\n\n```json\n{\"repos\":[\"hmpps-kotlin-lib\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-audit-api\",\"hmpps-external-users-api\",\"token-verification-api\"],\"files\":[\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\",\"token-verification-api/src/main/kotlin/config/ResourceServerConfiguration.kt\",\"hmpps-external-users-api/src/main/kotlin/config/ResourceServerConfiguration.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\"]}\n```"
+}

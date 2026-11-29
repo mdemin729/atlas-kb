@@ -1,0 +1,60 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m18",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:59:58.146Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0803005,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2056,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002196
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2566,
+      "cacheRead": 42489,
+      "cacheWrite": 12538,
+      "costUsd": 0.0800809
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 18269,
+  "durationMs": 17712,
+  "durationApiMs": 18271,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 5,
+    "mcp__atlas__read_page": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Today in nomis-user-roles-api**\n\n- `POST /users/{username}/caseloads` is at `nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt:144`. It takes a list of caseload IDs and needs `MAINTAIN_ACCESS_ROLES_ADMIN`.\n- For each ID it ends up in `UserPersonDetail.addCaseload` (`jpa/UserPersonDetail.kt`). That method throws `CaseloadAlreadyExistsException`, which is mapped to a 409.\n- `UserService` is class-level `@Transactional`. I'd expect one duplicate to roll back the whole batch, so the other caseloads in the list aren't added either. I couldn't confirm the batch loop in `UserService`, so check it.\n\n**What the hmpps-manage-users-api caller sees**\n\n- `POST /prisonusers/{username}/caseloads` is in `hmpps-manage-users-api/.../prison/UserCaseloadsController.kt`. It calls the upstream endpoint.\n- `config/ManageUsersApiExceptionHandler.kt` passes a `WebClientResponseException` through with the upstream status and body unchanged. A duplicate therefore reaches the caller as a 409 carrying nomis-user-roles-api's error body.\n\n**Does hmpps-manage-users-api have to change?**\n\n- Probably not. Once nomis-user-roles-api skips duplicates, it returns success and manage-users-api passes that through.\n- Check two things first:\n  - whether the adapter or controller reads the upstream response body, or maps 409 specially for caseloads. I only know the 409 → `UserExistsException` mapping used for user creation.\n  - whether any tests or docs assert a 409 for duplicate caseloads.\n- If the response contract changes, update the OpenAPI docs and `hmpps-manage-users` (`manageUsersApiClient.ts`) too.\n\n**Side effects the skip logic must keep**\n\n- For a GENERAL user and any caseload other than `NWEB`, `addCaseload` also adds the user to every user group linked to that caseload through `LAA_CASELOADS` (`LOCAL_ADMIN_AUTHORITIES`).\n- An inactive group membership is reactivated rather than duplicated.\n- `removeCaseload` deactivates `LAA_GENERAL_USERS` rows instead of deleting them. So \"already has the caseload\" should mean an existing `USER_ACCESSIBLE_CASELOADS` row, and skipping must not bypass the group-membership logic for caseloads that really are new.\n- `NWEB` is hidden from `getCaseloads`. A caller can't see it, but the user may still hold it, and role assignment depends on it.\n- Don't swallow other failures, such as an unknown caseload.\n\n**Can a client tell beforehand?**\n\n- Yes, but only partly. `GET /users/{username}/caseloads` in nomis-user-roles-api (`UserCaseloadManagementResource.kt:35`) and `GET /prisonusers/{username}/caseloads` in manage-users-api list the user's caseloads. `NWEB` is excluded from that list.\n- The `hmpps-manage-users` UI already filters out caseloads the user has before it calls the POST. That check can race with other changes, so the server-side skip is still worthwhile.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\", \"hmpps-manage-users\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPersonDetail.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\"]}\n```"
+}

@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m25",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:08:32.527Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10332769999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2021,
+      "output": 41,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002226
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3710,
+      "cacheRead": 54291,
+      "cacheWrite": 15139,
+      "costUsd": 0.10310509999999999
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 25543,
+  "durationMs": 24876,
+  "durationApiMs": 25262,
+  "numTurns": 12,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Turning the flag on has three effects beyond the per-request check: `/health` gains a component, the UI gets a new reason to redirect to sign-in, and a token-verification-api that doesn't know the user's token will bounce every request. I did not check what populates token-verification-api's token store. That is outside the cloned repos, and it is the main open risk.\n\n**UI behaviour**\n- `TOKEN_VERIFICATION_ENABLED` sets `config.apis.tokenVerification.enabled` (`hmpps-manage-users/server/config.ts:79`).\n- The auth middleware calls `verifyToken` on every authenticated request (`hmpps-manage-users/server/middleware/setUpAuthentication.ts:113-119`). If it returns false, the app stores `returnTo` and redirects to `/sign-in`.\n- With the flag off, `VerificationClient.verifyToken` returns true straight away (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49-52`).\n- With the flag on, it POSTs `/token/verify` as the user's token (`VerificationClient.ts:60-70`).\n- Once a token verifies, `request.verified` is set (`:72-74`) and later requests in that session skip the call.\n- Any error from the call is mapped to `{active:false}` (`:64-67`). A timeout, 401 or 5xx from token-verification-api therefore also redirects the user to sign-in.\n\n**`/health`**\n- `setUpHealthChecks` builds one `endpointHealthComponent` per entry in `config.apis`, passing each entry's options (`hmpps-manage-users/server/middleware/setUpHealthChecks.ts:11-15`).\n- `EndpointHealthComponent.isEnabled()` reads `options.enabled` and defaults to true (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:72`). `HealthCheck` only runs components that are enabled (`HealthCheck.ts:9`).\n- So I infer the `tokenVerification` component is skipped while the flag is false and appears once it is true. It pings `/health/ping` on `TOKEN_VERIFICATION_API_URL` (`server/config.ts:73`).\n- If token-verification-api is unreachable, that component goes DOWN, as `integration_tests/specs/health.spec.ts:42-51` asserts. Your overall status will follow it.\n\n**Already running with the flag off**\n- `VerificationClient` is constructed unconditionally (`setUpAuthentication.ts:49`).\n- `/switch-account`, when the switch-account feature is enabled, calls `DELETE /token/self` with the user's token (`setUpAuthentication.ts:72-86`). It is best-effort, and failures are only logged.\n\n**What token-verification-api needs**\n- It must be reachable at `TOKEN_VERIFICATION_API_URL` (set per environment in `helm_deploy/values-*.yaml`).\n- It must return `active:true` only for tokens already stored. `TokenService.verifyToken` looks the `jti` up in the token repository, and a missing entry gives `active=false` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:15-22`).\n- Entries are only created by `POST /token` (`addToken`) and `POST /token/refresh` (`addRefreshToken`), in `resource/TokenResource.kt:66,73`.\n- Tokens issued before the flag was enabled may not be in the store. Those users will be sent to sign-in once.\n- The auth server must be registering tokens with token-verification-api in that environment. I did not establish this, so check it before flipping the flag.\n- Every endpoint except health and docs requires a valid JWT (`config/ResourceServerConfiguration.kt:30-38`), and the token is decoded and needs `jti` and `sub` claims (`TokenService.kt:59-72`).\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-typescript-lib\",\"token-verification-api\"],\"files\":[\"hmpps-manage-users/server/middleware/setUpAuthentication.ts\",\"hmpps-manage-users/server/middleware/setUpHealthChecks.ts\",\"hmpps-manage-users/server/config.ts\",\"hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts\",\"hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\"]}\n```"
+}

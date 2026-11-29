@@ -1,0 +1,53 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m28",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:41:49.673Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.44604089999999996,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2037,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021470000000000001
+    },
+    "claude-opus-5-5": {
+      "input": 22,
+      "output": 5916,
+      "cacheRead": 244891,
+      "cacheWrite": 34805,
+      "costUsd": 0.4458262
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 64517,
+  "durationMs": 63974,
+  "durationApiMs": 63938,
+  "numTurns": 25,
+  "modelCalls": 11,
+  "toolCalls": {
+    "Grep": 9,
+    "Read": 15
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A job runs through two queues. The first carries only the job id. The listener on it publishes one message per item to the second queue. The item listener calls nomis-user-roles-api, and a \"role already exists\" response counts as **SUCCESS**. All the code is in **hmpps-manage-users-api** unless another repo is named.\n\n**Queue 1 (`bulkuserjobqueue`).** `BulkJobPublisher` sends `BulkUserJobEvent(jobId)` (`event/BulkJobPublisher.kt:28-44`). `BulkUserJobListener` loads the job with its items and calls `processJobItem` for every item (`event/BulkUserJobListener.kt:20-28`).\n\n**Statuses.** The enum is `CREATED → CLAIMED → PUBLISHED → STARTED → SUCCESS | ERROR` (`repository/model/BulkUserJobItem.kt:32-39`). Every change is a compare-and-set through `updateStatusIfCurrent` or `updateStatusAndResultIfCurrent`:\n- `processJobItem` moves an item from CREATED to CLAIMED, then to PUBLISHED, and only then publishes it (`service/bulkjob/BulkUserJobItemService.kt:22-34`).\n- The item listener claims PUBLISHED as STARTED, or carries on if the item is already STARTED (`BulkUserJobItemRoleAssignmentService.kt:125-140`).\n- It marks the result only from STARTED (`:142-159`).\n- If the message payload doesn't match the stored item, the item is set to ERROR \"System issue\" (`:52-57`).\n- After every outcome, `reconcileBulkJob` re-sends items stuck in CLAIMED, CREATED or PUBLISHED for longer than `stale-claimed-threshold` (PT1H). It then sets the job to COMPLETE once every item is SUCCESS or ERROR (`BulkUserJobReconciliationService.kt:26-34`, `repository/BulkUserJobRepository.kt:87-95`).\n\n**Queue 2 (`bulkuserjobitemqueue`).** It carries `BulkUserJobItemMessage`: jobId, jobItemId, username, rolename, jiraReference, requestedBy (`event/BulkUserJobItemPublisher.kt:27-54`).\n\n**Throttling.** There are two limits:\n- The listener caps how many messages it takes: `maxConcurrentMessages` and `maxMessagesPerPoll` are both 3 (`event/BulkUserJobItemListener.kt:11-16`, `application.yml:118-124`).\n- Each call to nomis-user-roles-api first waits on a Guava `RateLimiter` set to 5 per second (`config/BulkJobThrottlingConfiguration.kt:15-18`, `BulkUserJobItemRoleAssignmentService.kt:118-123`).\n\n**The call and its result.** `addRolesToUserAsSystem` sends `POST /users/{username}/roles?caseloadId=NWEB` with the username and role code in upper case (`adapter/nomis/RolesApiService.kt:74-80`). In nomis-user-roles-api, an existing role throws `UserRoleAlreadyExistsException` (`jpa/UserCaseload.kt:66-69`), which is returned as 409 (`config/NomisUserRolesApiExceptionHandler.kt:191-203`). The manage-users-api side then decides (`BulkUserJobItemRoleAssignmentService.kt:66-88`):\n\n| Response | Audit event | Item result |\n|---|---|---|\n| 2xx | `..._SUCCESS` | SUCCESS |\n| 409 Conflict | `..._REDUNDANT` | SUCCESS |\n| 404 Not Found | `..._FAILURE` | ERROR \"User not found\" |\n| any other exception | `..._FAILURE` | ERROR \"System issue\" |\n\nOne catch: a 404 also comes back when the role or the NWEB caseload doesn't exist (`UserService.kt:640,658`). Those cases are also recorded as \"User not found\".\n\n**How messages are sent.** Both publishers find their queue with `HmppsQueueService.findByQueueId` and call `sqsClient.sendMessage(...).join()` directly. The client is async (`asyncQueueClient: true`, `application.yml:186-189`). Each message is a plain Jackson JSON body with no message attributes. Listeners use hmpps-spring-boot-sqs's `hmppsQueueContainerFactoryProxy` (`HmppsSqsConfiguration.kt:110-113`). Audit events go out through `HmppsAuditService`. The queue names and DLQs are only defined in `application-dev.yml:78-85`.\n\n**Not established:**\n- How many times SQS redelivers a failed message before it goes to the DLQ (`maxReceiveCount`).\n- What triggers `BulkUserJobReconciler` and how often, beyond the `reconciliation-interval: PT5M` setting.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-spring-boot-sqs\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobItemListener.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkUserJobListener.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\"]}\n```"
+}

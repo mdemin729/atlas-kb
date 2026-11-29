@@ -1,0 +1,54 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m31",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:55:09.610Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.5483511,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2062,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021570000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 28,
+      "output": 6847,
+      "cacheRead": 334977,
+      "cacheWrite": 43011,
+      "costUsd": 0.5481354
+    }
+  },
+  "firstCallCacheRead": 5813,
+  "wallMs": 70605,
+  "durationMs": 70018,
+  "durationApiMs": 69864,
+  "numTurns": 28,
+  "modelCalls": 14,
+  "toolCalls": {
+    "Grep": 11,
+    "Read": 13,
+    "Glob": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** today `activityId` would be lost before it reached any audit store. hmpps-audit-api drops it when it reads the message. hmpps-manage-users is still on a client version that doesn't have it. The two Kotlin APIs can't send it through hmpps-spring-boot-sqs as cloned.\n\n**1. What the client does (hmpps-typescript-lib, audit-client 2.2.0)**\n- `sendMessage` runs the value through `safeActivityId` and copies the result onto the SQS message as a top-level `activityId` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:146-154`).\n- If the value looks like a signed session cookie (`s:` or `s%3A` followed by `<id>.<sig>`, `AuditClient.ts:14`), it logs a warning, sets it to `undefined`, and still sends the event (`AuditClient.ts:178-184`). An `undefined` value is left out of the JSON.\n- hmpps-manage-users pins `@ministryofjustice/hmpps-audit-client` at `2.1.0` (`hmpps-manage-users/package.json:37`). It has to move to 2.2.0, and its calls to `auditService.logAuditEvent` have to pass `activityId`.\n\n**2. What hmpps-audit-api does with such a message today**\n- `HMPPSAuditListener` reads every message into `listeners.model.AuditEvent` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:24,35,47`). That class has no `activityId` field (`listeners/model/AuditEvent.kt:18-42`).\n- So the field is dropped, assuming the injected Spring mapper ignores unknown properties (I didn't confirm that setting). If it doesn't, the message fails to deserialise instead.\n\n**3. What has to change in hmpps-audit-api, per store**\n- **Message model:** add `activityId` to `AuditEvent`, to `toMap` (App Insights, `AuditEvent.kt:44-54`) and to the three entity mappers (`AuditEvent.kt:56-92`).\n- **Postgres (`staff`, `prisoner`, `person_on_probation`):** a new Flyway migration in both `db/audit_postgresql` and `db/audit_h2`. Add the field to the three entities and their `toAuditEvent()` (e.g. `jpa/model/StaffAuditEvent.kt:17-45`).\n- **Postgres search:** add a filter to `AuditFilterDto`, each repository's `findPage` query (e.g. `jpa/StaffAuditRepository.kt:49`) and each service's `findPage`. Add it to `AuditDto` too.\n- **S3 Parquet:** add the field to `src/main/resources/audit_event.avsc` (nullable, default null) and `AuditParquetWriter.toRecord` (`services/AuditParquetWriter.kt:33-44`). That covers single-event uploads (`AuditS3Client.save`). Daily consolidation (`AuditConsolidationWriter.kt:28-55`) rebuilds files from Postgres, so it only keeps `activityId` once the entities carry it.\n- **Athena:** add a filter to `buildAthenaQuery` (`services/AuditAthenaClient.kt:125-136`) and map the column in `fetchQueryResults` (`AuditAthenaClient.kt:196-207`). The Athena/Glue table definition isn't in this repo, so I couldn't establish where that column gets added.\n\n**4. Kotlin services through hmpps-spring-boot-sqs**\nNo. `HmppsAuditEvent` has no `activityId` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt:78-87`), and neither `publishEvent` overload accepts one (`HmppsAuditService.kt:34,51-59`). A nullable `activityId` would need adding to the event and to the convenience overload, then a library release. After that, the callers need updating:\n- `hmpps-manage-users-api/.../service/bulkjob/BulkUserJobItemRoleAssignmentService.kt:99`\n- `hmpps-external-users-api/.../service/UserRoleService.kt:202`\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-manage-users\", \"hmpps-audit-api\", \"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-manage-users/package.json\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/jpa/model/StaffAuditEvent.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditParquetWriter.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditAthenaClient.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\"]}\n```"
+}

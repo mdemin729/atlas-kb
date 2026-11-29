@@ -1,0 +1,90 @@
+{
+  "id": "m30",
+  "category": "cross-flow",
+  "question": "Operations want to know what hmpps-manage-users' /health actually tells them about hmpps-manage-users-api and what lies behind it. Explain how the UI's health check is built from the monitoring package of hmpps-typescript-lib (which downstream checks, which path, which timeouts and retries take effect, when the UI answers 500), and how hmpps-manage-users-api, with hmpps-kotlin-lib and hmpps-spring-boot-sqs (all libraries taken as cloned), serves that path and builds its own health of its downstream APIs and queues.",
+  "openQuestion": "Operations want to know what the Manage Users admin UI's /health actually tells them about the backend API behind it and what lies behind that API. Explain how the UI's health check is built from the monitoring package of the organisation's shared TypeScript library (which downstream checks, which path, which timeouts and retries take effect, when the UI answers 500), and how the backend API, with the organisation's shared Kotlin library and the shared HMPPS library for SQS (all libraries as they are in the organisation's repositories now), serves that path and builds its own health of its downstream APIs and queues.",
+  "reference": "The UI turns every entry of `config.apis` into an `endpointHealthComponent` (`hmpps-manage-users/server/middleware/setUpHealthChecks.ts:11`, `hmpps-manage-users/server/middleware/setUpHealthChecks.ts:15`): hmppsAuth, tokenVerification and manageUsersApi, each with `healthPath: '/health/ping'` (`hmpps-manage-users/server/config.ts:59`, `hmpps-manage-users/server/config.ts:73`, `hmpps-manage-users/server/config.ts:83`). The component calls `${url}${healthPath}` (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:59`). Its defaults are 1500 ms response / 2000 ms deadline, 2 retries and enabled (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:43`), but the UI's options are spread over them, so the API's own timeouts (5000 ms for manageUsersApi, 10000 ms for hmppsAuth) apply, while retries stay at 2 (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:60`, `hmpps-manage-users/server/config.ts:85`). The UI's `agent` setting is not used, because the component reads `agentConfig` (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:149`). tokenVerification is skipped while its `enabled` is false (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:72`). A component is UP on a 2xx; the overall status is DOWN if any enabled component is DOWN, and then `/health` answers 500 (`hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:133`, `hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts:16`, `hmpps-typescript-lib/packages/monitoring/src/main/MonitoringMiddleware.ts:40`). In hmpps-manage-users-api the kotlin-lib filter chain leaves `/health/**` open, so no token is needed (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:57`). The UI asks only for `/health/ping`, not the aggregate `/health`. That aggregate holds `HealthPingCheck` beans for Auth, NOMIS, external users and Delius, which GET each one's `/health/ping` and report DOWN with HttpStatus and body on an error response (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt:10`, `hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt:23`, `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/ExternalUsersApiHealthCheck.kt:9`). They use health web clients with the `<api>.health.timeout` of 1s (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt:108`, `hmpps-manage-users-api/src/main/resources/application.yml:169`). The aggregate also has one `<queueId>-health` per SQS queue (bulkuserjobqueue, bulkuserjobitemqueue, audit) from the starter (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:57`). None of that shows in the UI's `/health`.",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The UI health-checks each entry of config.apis (HMPPS Auth, manage users API, and token verification only when it is enabled) by calling its /health/ping, and its /health answers 500 when any enabled component is DOWN.",
+      "vital": true,
+      "evidence": ["hmpps-manage-users/server/middleware/setUpHealthChecks.ts:15", "hmpps-manage-users/server/config.ts:83", "hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:59", "hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:72", "hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts:16", "hmpps-typescript-lib/packages/monitoring/src/main/MonitoringMiddleware.ts:40"]
+    },
+    {
+      "id": "f2",
+      "text": "The monitoring defaults (1500 ms response, 2000 ms deadline) are overridden by the timeouts in the UI's API config (e.g. 5000 ms for the manage users API), while the retry count stays at the default of 2.",
+      "vital": true,
+      "evidence": ["hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:43", "hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:46", "hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:60", "hmpps-manage-users/server/config.ts:85"]
+    },
+    {
+      "id": "f3",
+      "text": "The UI checks hmpps-manage-users-api only at /health/ping, not at its aggregate /health, which is where that API's downstream API and queue health checks are reported.",
+      "vital": true,
+      "evidence": ["hmpps-manage-users/server/config.ts:83", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/ExternalUsersApiHealthCheck.kt:9"]
+    },
+    {
+      "id": "f4",
+      "text": "hmpps-manage-users-api serves /health/** without authentication through hmpps-kotlin-lib's default unauthenticated paths.",
+      "vital": false,
+      "evidence": ["hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:57", "hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt:52"]
+    },
+    {
+      "id": "f5",
+      "text": "hmpps-manage-users-api's own health includes kotlin-lib HealthPingCheck components for HMPPS Auth, NOMIS, external users and Delius, each calling the downstream /health/ping and reporting DOWN with the HTTP status and body on an error response.",
+      "vital": false,
+      "evidence": ["hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt:10", "hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt:19", "hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt:25", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/ExternalUsersApiHealthCheck.kt:9"]
+    },
+    {
+      "id": "f6",
+      "text": "hmpps-manage-users-api's downstream health calls use dedicated health web clients with the <api>.health.timeout setting (1s).",
+      "vital": false,
+      "evidence": ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt:106", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt:108", "hmpps-manage-users-api/src/main/resources/application.yml:169"]
+    },
+    {
+      "id": "f7",
+      "text": "hmpps-spring-boot-sqs adds a '<queueId>-health' component to hmpps-manage-users-api's health for each of its queues.",
+      "vital": false,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:57", "hmpps-manage-users-api/src/main/resources/application.yml:186"]
+    },
+    {
+      "id": "f8",
+      "text": "The UI's keep-alive agent setting for each API is ignored by the health components, which read an option named agentConfig instead.",
+      "vital": false,
+      "evidence": ["hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:149", "hmpps-manage-users/server/config.ts:88"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The UI's health checks run with the monitoring package's default 1500 ms / 2000 ms timeouts.",
+      "why_false": "The UI's options, which include its own timeout object, are spread over the defaults.",
+      "evidence": ["hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts:60", "hmpps-manage-users/server/config.ts:85"]
+    },
+    {
+      "id": "d2",
+      "text": "The UI calls hmpps-manage-users-api's full /health endpoint, so a DOWN downstream API or queue there makes the UI's /health fail.",
+      "why_false": "The UI's healthPath for the manage users API is /health/ping.",
+      "evidence": ["hmpps-manage-users/server/config.ts:83"]
+    },
+    {
+      "id": "d3",
+      "text": "kotlin-lib's HealthPingCheck checks a downstream service by calling its /health endpoint.",
+      "why_false": "The ping helper calls /health/ping.",
+      "evidence": ["hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt:19"]
+    }
+  ],
+  "repos": ["hmpps-manage-users", "hmpps-typescript-lib", "hmpps-manage-users-api", "hmpps-kotlin-lib", "hmpps-spring-boot-sqs"],
+  "files": [
+    ["hmpps-manage-users/server/middleware/setUpHealthChecks.ts"],
+    ["hmpps-manage-users/server/config.ts"],
+    ["hmpps-typescript-lib/packages/monitoring/src/main/components/EndpointHealthComponent.ts"],
+    ["hmpps-typescript-lib/packages/monitoring/src/main/HealthCheck.ts", "hmpps-typescript-lib/packages/monitoring/src/main/MonitoringMiddleware.ts"],
+    ["hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/health/HealthCheckHelpers.kt"],
+    ["hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/ExternalUsersApiHealthCheck.kt", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/NomisApiHealthCheck.kt", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/HmppsAuthHealthCheck.kt", "hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/health/DeliusApiHealthCheck.kt"],
+    ["hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt"],
+    ["hmpps-manage-users-api/src/main/resources/application.yml"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt"]
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m21",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:26:25.825Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3503219,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2046,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021710000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 26,
+      "output": 4983,
+      "cacheRead": 222544,
+      "cacheWrite": 25729,
+      "costUsd": 0.3501048
+    }
+  },
+  "firstCallCacheRead": 4431,
+  "wallMs": 58841,
+  "durationMs": 58237,
+  "durationApiMs": 57574,
+  "numTurns": 25,
+  "modelCalls": 13,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 7,
+    "Glob": 4,
+    "Read": 10
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-typescript-lib",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**ADD_USER_ROLES audit event: from the manage-users UI through audit-client to hmpps-audit-api storage**\n\n**1. Route handler (hmpps-manage-users)**\n- `selectRolesPostHandler` first calls `rolesAdder`. Only after that succeeds does it call `auditService.logAuditEvent` with `what: EventType.ADD_USER_ROLES`, `who: username`, `subjectId: userId`, `subjectType: 'USER_ID'` and `details: { roles }` (`hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts:84-92`). The enum value is defined at `server/routes/audit.ts:29`.\n- The handler sets neither `correlationId` nor `activityId`, and passes no `MessageOptions`.\n\n**2. How the UI configures the client and its defaults**\n- `auditConfig()` in `hmpps-manage-users/server/config.ts:18-30` builds the config from environment variables:\n  - `enabled` comes from `AUDIT_ENABLED` and defaults to **`'false'`**.\n  - `queueUrl` comes from `AUDIT_SQS_QUEUE_URL` and defaults to `http://localhost:4566/000000000000/mainQueue`.\n  - `serviceName` comes from `AUDIT_SERVICE_NAME` and defaults to `'UNASSIGNED'`.\n  - `region` comes from `AUDIT_SQS_REGION` and defaults to `eu-west-2`.\n  - The queue URL and service name are required in production only when auditing is enabled.\n- `server/services/index.ts:20` passes this config to `AuditServiceFactory.createInstance`. That method logs a warning if auditing is disabled (`hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts:57-66`). The UI does not use the library's `configureFromEnv`, whose defaults are different (`enabled` true, service name `unknown-service`).\n- The Helm chart sets `AUDIT_ENABLED: true` and `AUDIT_SERVICE_NAME: \"hmpps-manage-users\"`. The queue URL comes from a secret (`helm_deploy/hmpps-manage-users/values.yaml:75-94`), so the code doesn't show which audit-api queue it points at. Since the events are about staff users, it is most likely `auditqueue`.\n\n**3. The message on the queue (audit-client)**\n- `AuditService.logAuditEvent` passes the event straight to `AuditClient.sendMessage` (`AuditService.ts:86-88`).\n- `sendMessage` returns `null` when the client is disabled. Its error-handling defaults are `logOnError=false` and `throwOnError=true`, so an SQS failure propagates up to the route (`AuditClient.ts:142-144`).\n- The message has the shape of `SqsMessage` (`types/SqsMessage.ts:9-28`): `what`, `who`, `subjectId`, `subjectType`, `correlationId`, `activityId`, `details`, `service`, `when` (`AuditClient.ts:148-158`).\n- The client fills in some fields itself:\n  - `service` is set from the configured `serviceName`.\n  - `when` is set to `new Date().toISOString()`.\n  - `details` is serialised with `JSON.stringify`.\n  - `activityId` is dropped if it looks like a signed session cookie (`:178-184`).\n- It sends the JSON-encoded message with `SendMessageCommand` (`:161-163`).\n\n**4. hmpps-audit-api**\n- `HMPPSAuditListener.onAuditEvent` listens on `auditqueue` (`hmpps-audit-api/.../listeners/HMPPSAuditListener.kt:21-30`). It:\n  1. sets `subjectType` to `NOT_APPLICABLE` if it is missing;\n  2. deserialises the message into `AuditEvent` (`listeners/model/AuditEvent.kt:18-42`);\n  3. checks that `details` is valid JSON, wrapping it as `{\"details\":\"…\"}` if not (`:67-72`).\n- `AuditEvent` has no `activityId` field. The ObjectMapper isn't customised, so I assume Spring Boot's default of ignoring unknown properties applies and the field is silently dropped. I haven't confirmed this at runtime.\n- `AuditServiceFactory` routes `STAFF` events to `StaffAuditService` (`services/AuditServiceFactory.ts`-equivalent `services/AuditServiceFactory.kt:12-16`). `saveAuditEvent` then (`services/StaffAuditService.kt:38-55`):\n  1. if `hmpps.repository.saveToS3Bucket` is set, assigns a UUID, writes the event to S3 and adds an Athena partition;\n  2. always saves a `StaffAuditEvent` through `StaffAuditRepository`;\n  3. sends an App Insights event, including `details` only if `auditEventDetails` is set.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-typescript-lib\", \"hmpps-audit-api\"], \"files\": [\"hmpps-manage-users/server/routes/userCommon/selectRolesHandlers.ts\", \"hmpps-manage-users/server/config.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditServiceFactory.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/types/SqsMessage.ts\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/StaffAuditService.kt\"]}\n```"
+}

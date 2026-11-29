@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m22",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:16:44.044Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.49199250000000005,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2061,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022009999999999998
+    },
+    "claude-opus-5-5": {
+      "input": 20,
+      "output": 5147,
+      "cacheRead": 218562,
+      "cacheWrite": 43130,
+      "costUsd": 0.4917724
+    }
+  },
+  "firstCallCacheRead": 4431,
+  "wallMs": 56397,
+  "durationMs": 55860,
+  "durationApiMs": 55320,
+  "numTurns": 20,
+  "modelCalls": 10,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 4,
+    "Grep": 9,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-spring-boot-sqs",
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api",
+    "hmpps-audit-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "An audit event goes straight from each service onto an SQS queue with one `sendMessage` call. There is no SNS topic in between and no retry. hmpps-audit-api then reads the message as a plain JSON string.\n\n**1. What the starter needs (hmpps-spring-boot-sqs)**\n- The `HmppsAuditService` bean is only created if a queue with id `audit` is configured under `hmpps.sqs.queues` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt:115-122`, `:140-147`; `AUDIT_ID = \"audit\"` at `HmppsQueueService.kt:36`).\n- The bean also receives `spring.application.name` (empty if unset). This is used as the default `service`.\n- Both services define `hmpps.sqs.queues.audit`: `hmpps-manage-users-api/src/main/resources/application.yml:190` and `hmpps-external-users-api/src/main/resources/application-dev.yml:23`. I could not find where the production queue URL or name is set for either service, or anything that proves it is the queue hmpps-audit-api listens on.\n\n**2. What goes on the queue (`HmppsAuditService.kt:34-42`)**\n- **Body:** `HmppsAuditEvent` serialised as JSON with the starter's `JsonMapper`. Fields are `what`, `subjectId`, `subjectType`, `correlationId`, `when`, `who`, `service`, `details`.\n- **Defaults:** `when` is `Instant.now()`. `service` is `applicationName`, and it is forced non-null with `!!`, so it fails if missing. The other optional fields are `null` (`:51-87`).\n- **Attributes:** a single String attribute, `eventType = \"hmpps-audit-event\"`. `noTracing` is not added (`HmppsQueueService.kt:370-373`).\n- **Retries:** none. It calls `sqsClient.sendMessage(...).await()` directly. The `DEFAULT_RETRY_POLICY` (`maxAttempts = 4`) belongs to a different helper in `HmppsQueue.kt:151` and is not used here. A failed send throws back to the caller.\n\n**3. Values each service sets**\n- **hmpps-manage-users-api**, `BulkUserJobItemRoleAssignmentService.kt:91-116`, called with `runBlocking`:\n  - `what` is `ASSIGN_ROLE_ATTEMPT`, `_SUCCESS`, `_FAILURE` or `_REDUNDANT`.\n  - `who` is `message.requestedBy`; `subjectId` is the upper-cased username; `subjectType` is `\"USERNAME\"`; `correlationId` is null; `service` is `\"hmpps-manage-users-api\"`.\n  - `details` is JSON of `BulkRoleAssignmentAuditDetails(role, bulkUserJobId, jiraReference, error)`.\n  - The SUCCESS event is published before `markSuccess` (`:64-88`).\n- **hmpps-external-users-api**, `UserRoleService.kt:201-211`:\n  - `what` is `\"ADD_ROLE\"`; `who` is the maintainer; `subjectId` is the user UUID; `subjectType` is `\"USER_ID\"`; `correlationId` is null; `service` is `\"hmpps-external-users-api\"`.\n  - `details` is `{\"addedRoles\":[...]}`.\n\n**4. How hmpps-audit-api reads it** (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21-30`)\n- `@SqsListener(\"auditqueue\", factory = \"hmppsQueueContainerFactoryProxy\")` receives the raw body as a `String`. The `eventType` attribute is not checked.\n- If `subjectType` is missing it is set to `\"NOT_APPLICABLE\"`. The body is then deserialised into `AuditEvent` (`listeners/model/AuditEvent.kt:18-42`). `operationId` stays null because the starter never sends it.\n- `details` is kept if it parses as JSON; otherwise it is wrapped as `{\"details\":\"...\"}`.\n- The event is saved through `AuditServiceFactory.getAuditService(AuditEventType.STAFF)`.\n\n```json\n{\"repos\": [\"hmpps-spring-boot-sqs\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"hmpps-audit-api\"], \"files\": [\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/audit/HmppsAuditService.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsConfiguration.kt\", \"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobItemRoleAssignmentService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserRoleService.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/model/AuditEvent.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\"]}\n```"
+}

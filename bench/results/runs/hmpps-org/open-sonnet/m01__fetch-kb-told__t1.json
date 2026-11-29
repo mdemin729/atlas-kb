@@ -1,0 +1,76 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m01",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:32:58.783Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.16028119999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1655,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001755
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 4710,
+      "cacheRead": 143457,
+      "cacheWrite": 24656,
+      "costUsd": 0.1601057
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 31027,
+  "durationMs": 30444,
+  "durationApiMs": 29663,
+  "numTurns": 24,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__atlas__read_page": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 10,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-external-users-api",
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The request goes from the UI to manage-users-api, which relays it to hmpps-external-users-api. That service makes the accept/reject decision and stores the domain.\n\n**Role.** `ROLE_MAINTAIN_EMAIL_DOMAINS` is checked at all three layers:\n- The UI router guard is `authRoleGuardMiddleware([AuthRole.MAINTAIN_EMAIL_DOMAINS])` (`hmpps-manage-users/server/routes/emailDomains/createRouter.ts:31`).\n- manage-users-api checks it with `@PreAuthorize` (`hmpps-manage-users-api/.../resource/external/EmailDomainController.kt:86`).\n- external-users-api does the same (`hmpps-external-users-api/.../resource/EmailDomainController.kt:37`).\n\n**Request path.**\n1. The form POSTs to `/create-email-domain` (`createRouter.ts:48`). `EmailDomainsService.createEmailDomain` calls `ManageUsersApiClient.createEmailDomain`, which sends `POST /email-domains` with the admin's token (`hmpps-manage-users/server/data/manageUsersApiClient.ts:104`).\n2. manage-users-api validates the body and forwards it with `EmailDomainApiService.addEmailDomain` (`hmpps-manage-users-api/.../adapter/external/EmailDomainApiService.kt:20`).\n3. external-users-api runs `addEmailDomain` (`EmailDomainController.kt:35`) and then `EmailDomainService.addDomain`.\n\n**Validation and limits.**\n- The UI checks the fields in `emailDomainValidation.ts:3-31`. The name is required and must be 6–100 characters. The description is required and must be 2–200 characters.\n- Both APIs re-check the body with `CreateEmailDomainDto`. The name must be non-blank and 6–100 characters. The description is optional, at most 200 characters (`hmpps-external-users-api/.../EmailDomainController.kt:66-77`, and the same DTO at `hmpps-manage-users-api/.../EmailDomainController.kt:137-149`).\n- There is no format check, such as a regex for a valid domain, in any layer I read.\n- The UI requires a description, but the APIs treat it as optional.\n\n**Accept/reject decision.** `EmailDomainService.addDomain` (`hmpps-external-users-api/.../service/EmailDomainService.kt:41-53`) rejects the domain in two cases:\n- A row with the same name already exists. The stored name is the input with `%` prepended, and the lookup is `findByName`.\n- The name is in `EmailDomainExclusions` (`config/EmailDomainExclusions.kt`). The list comes from `application.email.domain.exclude` in `application.yml:82` and includes `gmail.com`. The check is an exact string match on the raw input.\n\nEither case throws `EmailDomainAdditionBarredException`.\n\n**Storage.** `emailDomainRepository.save(EmailDomain(name = \"%\"+name, description))` writes to table `email_domain`, with `email_domain_id` as a UUID (`repository/entity/EmailDomain.kt`). The `%` prefix is removed when the domain is displayed.\n\n**What the admin sees on rejection.**\n- `HmppsExternalUsersApiExceptionHandler.kt:190-202` returns HTTP 409 with `userMessage` set to `Unable to add email domain: Email domain <name> already exists` or `... is present in the excluded list`.\n- manage-users-api's `WebClientResponseException` handler (`ManageUsersApiExceptionHandler.kt:65`) passes the upstream status through. I did not read the rest of that handler, so I did not confirm that it passes the body through unchanged.\n- The UI catches a 409 with a body, flashes the form values, and adds an error on `#name` (`createRouter.ts:59-62`). It then redirects back to `/create-email-domain`, where the error summary and the name field show that message. If `userMessage` is missing, the text is `This email domain already exists`.\n- Other errors are rethrown. Nothing is audited on failure. `CREATE_EMAIL_DOMAIN` is logged only on success.\n\nSo `gmail.com` is rejected as excluded, and a duplicate is rejected as already existing. Both come back as a 409.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\", \"hmpps-manage-users/server/presentation/validation/emailDomainValidation.ts\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/EmailDomainController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/EmailDomainController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/EmailDomainService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/resources/application.yml\"]}\n```"
+}

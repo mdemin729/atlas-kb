@@ -1,0 +1,87 @@
+{
+  "id": "m24",
+  "category": "cross-flow",
+  "question": "A user is signed in to hmpps-manage-users and has a valid session cookie. How does the UI decide, on a later page request, that the user's HMPPS Auth token is still valid? Trace the check from the UI's authentication middleware through the auth-clients and rest-client packages of hmpps-typescript-lib (taken as cloned) to token-verification-api: what request is sent, what the API looks up and returns, how often the check happens, and what the user sees when the token is unknown or the verification API fails.",
+  "openQuestion": "A user is signed in to the Manage Users admin UI and has a valid session cookie. How does the UI decide, on a later page request, that the user's HMPPS Auth token is still valid? Trace the check from the UI's authentication middleware through the auth-clients and rest-client packages of the organisation's shared TypeScript library (as it is in the organisation's repositories now) to the service that verifies the token: what request is sent, what that service looks up and returns, how often the check happens, and what the user sees when the token is unknown or the verification API fails.",
+  "reference": "After the sign-in, sign-out and redirect routes, `setUpAuthentication` adds a middleware that lets a request through only if `req.isAuthenticated()` and `tokenVerificationClient.verifyToken(req)` are both true; otherwise it stores `returnTo` and redirects to `/sign-in` (`hmpps-manage-users/server/middleware/setUpAuthentication.ts:113`, `hmpps-manage-users/server/middleware/setUpAuthentication.ts:117`). The client is built from `config.apis.tokenVerification`, whose `enabled` flag comes from `TOKEN_VERIFICATION_ENABLED` and defaults to false (`hmpps-manage-users/server/config.ts:79`); when disabled, `verifyToken` returns true without any call (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49`). Otherwise, unless the request object is already marked `verified`, it POSTs `/token/verify` with no body and the user's own token as bearer (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:60`, `hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:69`). The API falls back to the bearer token when the body is empty (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:62`), decodes it, takes the `jti` and answers 200 with `active: true` only if a Redis entry with that id exists, else `active: false` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:19`). Entries expire after a day (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15`) and are written (by the token issuer, HMPPS Auth) through endpoints that need `ROLE_AUTH_TOKEN_VERIFICATION` (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:65`). Any failure of the call (network error, a 400 for a JWT without `jti`, a 401) is caught by the client's own `errorHandler`, logged and turned into `{ active: false }` (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:64`), so the user is redirected to sign in, not shown an error page. A positive answer is remembered only as `request.verified = true` on that Express request (`hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:73`), so the check is repeated on every request; the POST is not retried, because rest-client does not retry body requests by default (`hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:212`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The UI lets a request through only when the session is authenticated and verifyToken returns true; otherwise it saves the URL as returnTo and redirects to /sign-in.",
+      "vital": true,
+      "evidence": ["hmpps-manage-users/server/middleware/setUpAuthentication.ts:113", "hmpps-manage-users/server/middleware/setUpAuthentication.ts:117"]
+    },
+    {
+      "id": "f2",
+      "text": "The VerificationClient sends POST /token/verify with no body and the user's own access token as the bearer token; token-verification-api then verifies the bearer token itself.",
+      "vital": true,
+      "evidence": ["hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:60", "hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:69", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:62"]
+    },
+    {
+      "id": "f3",
+      "text": "token-verification-api looks up the token's jti in its Redis token store and answers HTTP 200 with active true if found and active false if not.",
+      "vital": true,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:15", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:19", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:34"]
+    },
+    {
+      "id": "f4",
+      "text": "Any error from the verification call is mapped by the client's own error handler to active false (and logged), so the user is sent to sign in again rather than shown an error page.",
+      "vital": false,
+      "evidence": ["hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:64", "hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:66"]
+    },
+    {
+      "id": "f5",
+      "text": "A successful verification is remembered only as verified=true on the current request object, not in the session, so the API is called on every request.",
+      "vital": false,
+      "evidence": ["hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:54", "hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:73"]
+    },
+    {
+      "id": "f6",
+      "text": "Verification is off unless TOKEN_VERIFICATION_ENABLED is 'true'; when off, verifyToken returns true without calling the API.",
+      "vital": false,
+      "evidence": ["hmpps-manage-users/server/config.ts:79", "hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:49"]
+    },
+    {
+      "id": "f7",
+      "text": "Token entries in token-verification-api expire after one day (86400 s) and are added only through POST /token endpoints that require ROLE_AUTH_TOKEN_VERIFICATION, not by the UI.",
+      "vital": false,
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:65"]
+    },
+    {
+      "id": "f8",
+      "text": "The verification POST is not retried, because hmpps-rest-client does not retry POST/PUT/PATCH requests unless retry is asked for.",
+      "vital": false,
+      "evidence": ["hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:212", "hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:252", "hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts:116"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "token-verification-api signals a valid JWT whose jti is not in its store (revoked or never registered) with an HTTP error status such as 401 or 404.",
+      "why_false": "An unknown jti gives HTTP 200 with active false; error statuses are used only for JWTs that fail authentication or validation.",
+      "evidence": ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt:21", "token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt:34"]
+    },
+    {
+      "id": "d2",
+      "text": "Once a token has been verified, the result is stored in the user's session so later requests skip the call.",
+      "why_false": "The flag is set on the request object (`request.verified = true`), which lives for one request only.",
+      "evidence": ["hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:73"]
+    },
+    {
+      "id": "d3",
+      "text": "If token-verification-api is down, the UI shows its error page with a 500 status.",
+      "why_false": "The client's errorHandler returns { active: false }, so the middleware redirects to /sign-in.",
+      "evidence": ["hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts:64", "hmpps-manage-users/server/middleware/setUpAuthentication.ts:118"]
+    }
+  ],
+  "repos": ["hmpps-manage-users", "hmpps-typescript-lib", "token-verification-api"],
+  "files": [
+    ["hmpps-manage-users/server/middleware/setUpAuthentication.ts"],
+    ["hmpps-manage-users/server/config.ts"],
+    ["hmpps-typescript-lib/packages/auth-clients/src/main/VerificationClient.ts"],
+    ["hmpps-typescript-lib/packages/rest-client/src/main/RestClient.ts"],
+    ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt"],
+    ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt"],
+    ["token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt"]
+  ]
+}

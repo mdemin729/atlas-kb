@@ -1,0 +1,71 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m34",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:44:22.811Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.09702630000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1992,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002092
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2986,
+      "cacheRead": 58771,
+      "cacheWrite": 15265,
+      "costUsd": 0.09681710000000002
+    }
+  },
+  "firstCallCacheRead": 6911,
+  "wallMs": 20017,
+  "durationMs": 19419,
+  "durationApiMs": 19805,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 3,
+    "Read": 4
+  },
+  "fetched": [
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Upload rules**\n\nController, `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt`:\n- `POST /bulk-jobs/user-role-additions` is multipart with the parts `userCsv` and `bulkJobDetails`. It needs `ROLE_MANAGE_USER_BULK_JOBS` and returns 202 with the job id (`:42-58`).\n- `bulkJobDetails.jiraReference` must be non-blank, and then 4–266 characters. `roles` must be non-empty. Both are checked in that order through the `ValidationOrder` group sequence (`:143-154`, `:266`).\n- The CSV file must be non-empty and its filename must end in `.csv`, case-insensitively (`:121-128`).\n\nCSV parsing, `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt`:\n- Values are trimmed. Every row must have exactly one column (`:165-174`).\n- A first row of `userId`, case-insensitively, is dropped as a header (`:183`).\n- If no rows remain, the upload is rejected (`:177`).\n- All of these failures throw `ValidationException`. I did not check how that exception is mapped to an HTTP status.\n- I found no checks on username format, on whether the roles exist, on duplicate users, or on a maximum row count in this code path.\n\n**Work items**\n\n`createAndPersistJob` adds one item for every user and role pair, so items = users × roles (`BulkUserJobService.kt:115-128`). The job and all its items are saved in one `@Transactional` call.\n\n**Very large jobs**\n\nA job is not rejected for size. If the item count exceeds `application.bulk-jobs.throttling.large-batch-warning-threshold`, the service emits a `BulkRoleAssignmentLargeBatch` telemetry event and a warning log after commit (`BulkUserJobService.kt:130-163`). The threshold is 5000 (`src/main/resources/application.yml:126`) and must be positive (`:38-40`). The job is then processed as normal, with these throttles (`application.yml:118-124`):\n- 5 API permits per second.\n- 3 concurrent messages.\n- 3 messages per poll.\n\nThe consumer side is in `BulkJobThrottlingConfiguration.kt` and `BulkUserJobItemListener.kt`. I did not read either file.\n\n**Queue publish failure**\n\n- The publish happens in `afterCommit`. If no transaction synchronization is active, it publishes immediately (`BulkUserJobService.kt:60-79`).\n- `BulkJobPublisher.publishBulkUserJobEvent` sends a `BulkUserJobEvent(jobId)` to the SQS queue `bulkuserjobqueue` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt:28-37`).\n- If that send throws, the error is logged and swallowed. The caller still gets the job id, and the job and its items stay persisted as `CREATED`.\n- Recovery is by `BulkUserJobReconciliationService.reconcileBulkJob`. It processes `CREATED` items once their job's request time is older than `stale-claimed-threshold` (PT1H). It also republishes stale `CLAIMED` and `PUBLISHED` items, and marks the job complete when every item is terminal (`BulkUserJobReconciliationService.kt:26-112`).\n- It is driven by `scheduled/BulkUserJobReconciler.kt`, with `reconciliation-interval` set to PT5M (`application.yml:117`). I did not read the scheduler, so I can't say how it picks jobs.\n- A failed publish therefore delays the job by roughly an hour plus up to one reconciliation interval.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/bulkjob/BulkJobsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/event/BulkJobPublisher.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/bulkjob/BulkUserJobReconciliationService.kt\", \"hmpps-manage-users-api/src/main/resources/application.yml\"]}\n```"
+}

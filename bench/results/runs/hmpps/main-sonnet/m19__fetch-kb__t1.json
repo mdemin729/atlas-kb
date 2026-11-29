@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m19",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:02:18.119Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0991918,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2022,
+      "output": 180,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002922
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3373,
+      "cacheRead": 67736,
+      "cacheWrite": 14593,
+      "costUsd": 0.0988996
+    }
+  },
+  "firstCallCacheRead": 5832,
+  "wallMs": 23704,
+  "durationMs": 23083,
+  "durationApiMs": 23356,
+  "numTurns": 11,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 2,
+    "Read": 6
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "hmpps-external-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both changes are small, and only sorting needs work in hmpps-external-users-api. I read the code in both repos, but I didn't run or test anything.\n\n**What the aggregator sends today**\n- `UserSearchController.searchForUser` in `hmpps-manage-users-api` (`resource/external/UserSearchController.kt:66-118`) takes `name`, `roles`, `groups`, `status`, `page` and `size`. `size` defaults to 10 (line 111).\n- It builds `PageRequest.of(page, size)` with no sort and passes that on.\n- `UserSearchApiService.findUsers` (`adapter/external/UserSearchApiService.kt:31-48`) calls `GET /users/search` on hmpps-external-users-api through `userWebClientUtils`. That client is qualified `externalUsersUserWebClientUtils`, which I take to be the caller's token (I didn't check the client configuration).\n- The query parameters are `name`, `roles` (comma-joined), `groups` (comma-joined), `status`, `page` and `size`. Sort is not sent.\n\n**Which change goes where**\n- **Default of 20 per page: aggregator only.** Change `defaultValue = \"10\"` to `\"20\"` at `hmpps-manage-users-api/.../resource/external/UserSearchController.kt:111`. The aggregator always forwards `size` explicitly, so the downstream default (also 10, at `hmpps-external-users-api/.../resource/UserController.kt:310`) never applies.\n- **Sort order: needs work in hmpps-external-users-api.** Adding a `sort` parameter to the aggregator and forwarding it would have no effect on its own.\n  - `UserController.searchForUser` (`UserController.kt:290-317`) has no sort parameter, so it would ignore one.\n  - The ordering is hard-coded in SQL: `ORDER_BY` is `u.last_name ASC, u.first_name ASC` (`repository/UserFilter.kt:81-86`).\n  - `UserSearchService.defaultSortOrder` (`service/UserSearchService.kt:99-102`) only labels the returned `Page` as sorted that way. Its own comment says so.\n  - To support sorting, that repo needs to accept a sort parameter and pass it through `UserFilter`. It should map it to a whitelist of columns instead of splicing raw input into the SQL. It should also update the labelling in `defaultSortOrder`.\n  - The aggregator then forwards the parameter in `UserSearchApiService.findUsers`.\n  - I didn't check whether `UserFilter` can take a sort in its current shape.\n\n**Where the group-manager restriction is applied**\n\nThe restriction is in hmpps-external-users-api, not the aggregator. `UserSearchService.findUsers` (`service/UserSearchService.kt:62`) calls `limitGroupSearchCodesByUserAuthority` (lines 107-118).\n- With `ROLE_MAINTAIN_OAUTH_USERS`, the requested groups are used as given.\n- With `ROLE_AUTH_GROUP_MANAGER`, the groups come from `userGroupService.getAssignableGroups(username, authorities)`. If the caller sent no groups, all assignable groups are used. If they did, it keeps only the assignable ones.\n- With neither role, the group list is empty.\n\nThe result goes into `UserFilter.groupCodes`, which becomes the `g.group_code in …` clause (`UserFilter.kt:61-64`). The `@PreAuthorize` on both controllers only checks that the caller holds one of the two roles.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserSearchController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserSearchApiService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserSearchService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/repository/UserFilter.kt\"]}\n```"
+}

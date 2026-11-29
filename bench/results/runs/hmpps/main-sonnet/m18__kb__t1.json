@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m18",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:58:34.599Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.18647560000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2042,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002157
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4270,
+      "cacheRead": 128759,
+      "cacheWrite": 32665,
+      "costUsd": 0.18625989999999998
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 27631,
+  "durationMs": 27026,
+  "durationApiMs": 27054,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've finished reading the code and am writing up the answer now.\n\n**Today in nomis-user-roles-api**\n- `POST /users/{username}/caseloads` is `addCaseloads` in `nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt:187-198`. It calls `UserService.addCaseloadsToUser` (`.../service/UserService.kt:540-545`), which runs `addCaseload` for each id.\n- `UserPersonDetail.addCaseload` throws `CaseloadAlreadyExistsException` if the user already holds the caseload (`.../jpa/UserPersonDetail.kt:177-178`).\n- `NomisUserRolesApiExceptionHandler.kt:219-226` maps that exception to 409 CONFLICT. The resource description says \"Cannot add an existing caseload\".\n- The class is `@Transactional` (`UserService.kt:66`) and `addCaseloadsToUser` has no per-item handling. A duplicate partway through the list therefore throws, and I expect the whole batch to roll back. I didn't check an integration test for this.\n- Unknown ids fail the same way, with `CaseloadNotFoundException`.\n\n**What a hmpps-manage-users-api caller sees**\n- `UserCaseloadsController.addCaseloads` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt:86-141`) calls `UserCaseloadService.addUserCaseloads`, then `CaseloadsApiService.addUserCaseloads` (`.../adapter/nomis/CaseloadsApiService.kt:21`), which uses `postWithResponse`.\n- That helper has no status mapping, so the downstream 409 surfaces as a `WebClientResponseException`. `ManageUsersApiExceptionHandler.kt:65-76` passes the status and body through unchanged.\n- The caller therefore sees a 409 with nomis-user-roles-api's error body.\n- The controller documents only 201, 400, 401 and 403 and doesn't list 409.\n\n**Does manage-users-api need to change?**\n- No code change is needed. It just proxies the call, and once duplicates are skipped the 409 goes away.\n- The `@Operation` description at `UserCaseloadsController.kt:91` (\"Cannot add an existing caseload…\") would become stale, so update it. Do the same for nomis-user-roles-api's description at `UserCaseloadManagementResource.kt:148`.\n- I did not check manage-users-api's tests or the hmpps-manage-users UI for code that depends on the 409.\n\n**Side effects the skip logic must preserve**\n- `addCaseload` also writes a `UserCaseload` with `startDate = now()` and empty roles.\n- `UserPersonDetail.kt:189-190` applies to GENERAL-type users and non-DPS caseloads. It adds the user to each of the caseload's user groups through `addUserGroup` (`:225-242`). That method reactivates an inactive membership and clears its expiry.\n- `UserService.addCaseload` (`UserService.kt:515-532`) also emits the `NURA-add-caseload` telemetry event.\n- Skip the whole step for existing caseloads, not just the exception. Keep these effects for new ones, and don't emit telemetry for skipped ones.\n- Note that skipping an existing caseload also skips reactivating its group memberships, which only `addCaseload` does.\n- Ids repeated within the request will also hit the duplicate check. The first occurrence is added and later ones throw, so dedupe or skip them too.\n\n**Can a client check beforehand?**\n- Yes. `GET /prisonusers/{username}/caseloads` (`UserCaseloadsController.kt:35`) proxies `GET /users/{username}/caseloads` (`CaseloadsApiService.kt:19`) and returns a `UserCaseloadDetail`.\n- `UserService.getCaseloads` calls `toUserCaseloadDetail(removeDpsCaseload = true)` (`UserService.kt:548-549`). This hides the DPS caseload from the list, and the POST doesn't hide it, so a pre-check could misjudge that one.\n- A check followed by a POST is not atomic. That is another reason to do the skip server-side.\n\n```json\n{\"repos\": [\"nomis-user-roles-api\", \"hmpps-manage-users-api\"], \"files\": [\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/UserPersonDetail.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/config/NomisUserRolesApiExceptionHandler.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserCaseloadManagementResource.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserCaseloadsController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/CaseloadsApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

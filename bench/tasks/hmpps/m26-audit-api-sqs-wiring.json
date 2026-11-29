@@ -1,0 +1,85 @@
+{
+  "id": "m26",
+  "category": "cross-flow",
+  "question": "hmpps-audit-api consumes its audit queues through hmpps-spring-boot-sqs and is secured by hmpps-kotlin-lib (both taken as cloned). Starting from its `hmpps.sqs` configuration, explain how a queue entry becomes something the `@SqsListener` methods receive from, what happens to a message whose processing throws, what the queue health reports, and how the queue-admin endpoints are protected in this service.",
+  "openQuestion": "The central HMPPS audit service consumes its audit queues through the shared HMPPS library it uses for SQS and is secured by the organisation's shared Kotlin security library (both as they are in the organisation's repositories now). Starting from its `hmpps.sqs` configuration, explain how a queue entry becomes something the `@SqsListener` methods receive from, what happens to a message whose processing throws, what the queue health reports, and how the queue-admin endpoints are protected in this service.",
+  "reference": "Each key under `hmpps.sqs.queues` is a queue id that must be lower case and needs a `queueName` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:49`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:68`). For each, the factory builds an `HmppsQueue` with an SQS client, a DLQ client when `dlqName` is set, a health contributor named `<id>-health` and a listener container factory registered under the queue id (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:38`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:57`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:67`). hmpps-audit-api's listeners name queue ids, not queue names (`auditqueue`, `prisonerauditqueue`, `persononprobationauditqueue`, `auditusersqueue`) and use `factory = \"hmppsQueueContainerFactoryProxy\"` (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21`, `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSUserListener.kt:17`). That proxy picks the per-queue factory whose destination is the id and replaces the container's queue names with the configured `queueName` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt:23`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt:31`). When a listener throws, the container's error handler sets the message's visibility timeout and rethrows (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:80`); with no per-queue setting the default list is `[0]`, so the message is received again at once, and on the receive that equals the queue's `maxReceiveCount` it logs and tracks a `<eventType>-sent-to-dlq` event (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:13`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt:32`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt:51`). That count is read from the queue's RedrivePolicy (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueue.kt:60`); `dlqMaxReceiveCount` and `visibilityTimeout` are used only when creating localstack queues (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:124`). The health shows queueName, messagesOnQueue, messagesInFlight and, with a DLQ, dlqName, messagesOnDlq and dlqStatus, and is DOWN if any lookup fails or, when a DLQ is configured, the main queue has no RedrivePolicy (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt:30`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt:37`, `hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt:74`). The `/queue-admin` endpoints check `hmpps.sqs.queueAdminRole`, which hmpps-audit-api sets to `ROLE_AUDIT_API_QUEUE_ADMIN` (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt:20`, `hmpps-audit-api/src/main/resources/application.yml:117`). `retry-all-dlqs` is `permitAll()` unless `hmpps.sqs.protectRetryAll` is set (`hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt:31`), and hmpps-audit-api adds that path to the kotlin-lib list of paths open without a token (`hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt:11`, `hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt:52`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Each entry under hmpps.sqs.queues is keyed by a lower-case queue id with a mandatory queueName, and becomes an HmppsQueue with its own SQS client, a DLQ client if dlqName is set, a '<id>-health' health contributor and a listener container factory.",
+      "vital": true,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:49", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:38", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:57", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:67"]
+    },
+    {
+      "id": "f2",
+      "text": "hmpps-audit-api's @SqsListener annotations name queue ids (auditqueue, prisonerauditqueue, persononprobationauditqueue, auditusersqueue) with factory hmppsQueueContainerFactoryProxy, which maps each id to the configured queueName.",
+      "vital": true,
+      "evidence": ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt:21", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSUserListener.kt:17", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt:23", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt:31"]
+    },
+    {
+      "id": "f3",
+      "text": "When processing throws, the starter sets the message's visibility timeout from the configured list, which defaults to [0], so the message is redelivered immediately; on the receive that reaches the queue's maxReceiveCount it tracks a '<eventType>-sent-to-dlq' telemetry event, leaving the move to the DLQ to the queue's redrive policy.",
+      "vital": true,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:80", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:13", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt:32", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt:51"]
+    },
+    {
+      "id": "f4",
+      "text": "The maximum receive count is read from the queue's RedrivePolicy; dlqMaxReceiveCount (default 5) and visibilityTimeout (default 30) are applied only when the starter creates localstack queues.",
+      "vital": false,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueue.kt:60", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:24", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:124"]
+    },
+    {
+      "id": "f5",
+      "text": "Queue health reports queueName, messagesOnQueue and messagesInFlight (plus dlqName, messagesOnDlq and dlqStatus when a DLQ is configured) and is DOWN when an attribute lookup fails or, for a queue with a DLQ configured, the main queue lacks a RedrivePolicy.",
+      "vital": false,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt:30", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt:37", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt:67", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt:74"]
+    },
+    {
+      "id": "f6",
+      "text": "The queue-admin endpoints require the role named by hmpps.sqs.queueAdminRole, which hmpps-audit-api sets to ROLE_AUDIT_API_QUEUE_ADMIN.",
+      "vital": false,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt:20", "hmpps-audit-api/src/main/resources/application.yml:117"]
+    },
+    {
+      "id": "f7",
+      "text": "retry-all-dlqs is permitAll at method level unless hmpps.sqs.protectRetryAll is set, and hmpps-audit-api adds /queue-admin/retry-all-dlqs to the kotlin-lib resource server's unauthenticated paths so it can be called without a token.",
+      "vital": false,
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt:31", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt:11", "hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt:52"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The names in hmpps-audit-api's @SqsListener annotations are the real SQS queue names.",
+      "why_false": "They are hmpps.sqs queue ids; the proxy factory replaces them with the configured queueName.",
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt:31", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt:34"]
+    },
+    {
+      "id": "d2",
+      "text": "By default a failed message is retried with an increasing back-off before it reaches the DLQ.",
+      "why_false": "defaultErrorVisibilityTimeout is [0], so the visibility is set to 0 seconds on every failure unless a queue configures its own list.",
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt:13", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt:30"]
+    },
+    {
+      "id": "d3",
+      "text": "On AWS the starter creates the redrive policy from dlqName and dlqMaxReceiveCount.",
+      "why_false": "Queues and redrive policies are created only for the localstack provider; on AWS the starter only reads the existing RedrivePolicy.",
+      "evidence": ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:114", "hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt:154"]
+    }
+  ],
+  "repos": ["hmpps-spring-boot-sqs", "hmpps-audit-api", "hmpps-kotlin-lib"],
+  "files": [
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsSqsProperties.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueSqsListenerContainerFactory.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt"],
+    ["hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueue.kt"],
+    ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt", "hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSUserListener.kt"],
+    ["hmpps-audit-api/src/main/resources/application.yml"],
+    ["hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt"],
+    ["hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt"]
+  ]
+}

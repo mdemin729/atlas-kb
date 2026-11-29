@@ -1,0 +1,70 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m29",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:49:52.405Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1916878,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1678,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001818
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 6245,
+      "cacheRead": 100680,
+      "cacheWrite": 29739,
+      "costUsd": 0.191506
+    }
+  },
+  "firstCallCacheRead": 5216,
+  "wallMs": 42716,
+  "durationMs": 42147,
+  "durationApiMs": 41751,
+  "numTurns": 26,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 6,
+    "Grep": 14,
+    "Read": 3,
+    "Glob": 1
+  },
+  "fetched": [
+    "hmpps-kotlin-lib",
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api",
+    "hmpps-audit-api",
+    "hmpps-external-users-api",
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Three of the five services would pick up both changes: manage-users-api, nomis-user-roles-api and hmpps-audit-api. external-users-api and token-verification-api would pick up neither. This compares against the library as it is checked out now. I didn't check whether the library's current version number matches the 3.1.0 that the three services pin.\n\n**Current library behaviour**\n- `AuthAwareTokenConverter` calls `extractAuthorities`. That adds the JWT's `authorities` claim as `SimpleGrantedAuthority` entries on top of the scope-derived ones (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt:44-52`). The reactive converter does the same.\n- `/info` is in `defaultUnauthorizedRequestPaths()` (`hmpps-kotlin-lib/.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:55-59`). It is only added while `includeDefaults` is true, which is the default (line 50).\n\n**Would pick up both changes**\nThese three depend on `hmpps-kotlin-spring-boot-starter:3.1.0` (`build.gradle.kts`). They get the library's converter and default open paths.\n- **hmpps-manage-users-api** (backend for the Manage Users UI) and **nomis-user-roles-api** (NOMIS accounts and roles) have no custom resource-server configuration. They use the library defaults for both.\n  - Every `@PreAuthorize(\"hasRole('ROLE_…')\")` would fail with 403. Examples are `RolesController.kt:40` (`ROLE_ROLES_ADMIN`) and `UserAccountResource.kt:37` (`ROLE_CREATE_USER`). Those roles arrive only through the `authorities` claim.\n  - `HmppsAuthenticationHolder.hasRoles(...)` checks, such as `UserApiService.kt:230` in manage-users-api, would also stop matching.\n  - Their `InfoTest` calls `/info` without a token, so it would get 401.\n- **hmpps-audit-api** (central audit service) only adds `/queue-admin/retry-all-dlqs` (`hmpps-audit-api/.../config/ResourceServerConfiguration.kt:10-15`). `includeDefaults` stays true, so `/info` would be dropped here as well.\n  - Roles such as `ROLE_PRISONER_AUDIT` (`PrisonerAuditResource.kt:41`) and `ROLE_AUDIT` would be lost, giving 403s.\n  - The `SCOPE_read` and `SCOPE_write` checks come from the `scope` claim, so they would still work.\n\n**Would not pick up either change**\nThese two don't use the library starter. They carry their own copies of the converter and path list, so a library release can't change them.\n- **hmpps-external-users-api** (owner of external users) is reactive. It has its own `AuthAwareTokenConverter` that adds the `authorities` claim (`.../config/AuthAwareTokenConverter.kt:32-37`). `ResourceServerConfiguration.kt:25` hardcodes `/info`, and line 34 wires in the local converter.\n- **token-verification-api** has its own converter in `.../config/ResourceServerConfiguration.kt:45-62` and hardcodes `/info` at line 33. Its `hasRole('AUTH_TOKEN_VERIFICATION')` checks (`TokenResource.kt:65`) depend on that local code.\n\n**What to do for the three affected services**\n- Roles still in the `authorities` claim need either a custom converter that keeps reading the claim, or a move to a different claim. I haven't established which claim HMPPS Auth would use instead.\n- Anything that calls `/info` unauthenticated, such as health probes or monitoring, should be moved onto the authenticated path or keep `/info` open with `unauthorizedRequestPaths { addPaths = setOf(\"/info\") }`.\n\n```json\n{\"repos\": [\"hmpps-kotlin-lib\", \"hmpps-manage-users-api\", \"nomis-user-roles-api\", \"hmpps-audit-api\", \"hmpps-external-users-api\", \"token-verification-api\"], \"files\": [\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\", \"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\", \"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\", \"hmpps-manage-users-api/build.gradle.kts\", \"nomis-user-roles-api/build.gradle.kts\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/RolesController.kt\"]}\n```"
+}

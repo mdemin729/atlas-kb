@@ -1,0 +1,75 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m05",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:23:06.840Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1679881,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4683,
+      "cacheRead": 101219,
+      "cacheWrite": 27681,
+      "costUsd": 0.1677039
+    },
+    "claude-haiku-5-5": {
+      "input": 1632,
+      "output": 242,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002842
+    }
+  },
+  "firstCallCacheRead": 6647,
+  "wallMs": 33796,
+  "durationMs": 33252,
+  "durationApiMs": 33829,
+  "numTurns": 19,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users",
+    "hmpps-external-users-api",
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Removing a group from an external user goes through three services. The final handling is in `hmpps-external-users-api`.\n\n**Call chain**\n1. `hmpps-manage-users` (UI): the Remove link goes to `server/routes/externalUser/manage/groupRemovalHandlers.ts:10`. That calls `externalUserService.removeGroup`, then `manageUsersApiClient.ts:186`, which sends `DELETE /externalusers/{userId}/groups/{group}`.\n2. `hmpps-manage-users-api`: `resource/external/UserGroupController.kt:38-67` requires `hasAnyRole('ROLE_MAINTAIN_OAUTH_USERS','ROLE_AUTH_GROUP_MANAGER')`. It passes the call through `UserGroupService` to `adapter/external/UserGroupApiService.kt:22`, which sends `DELETE /users/{userId}/groups/{group}` using the user's token. It adds no checks of its own. Downstream 4xx responses are returned unchanged, with status and body (`config/ManageUsersApiExceptionHandler.kt:65-76`).\n3. `hmpps-external-users-api`: `resource/UserGroupController.kt:84-137` repeats the role check, then calls `UserGroupService.removeGroupByUserId` (`service/UserGroupService.kt:131-163`).\n\n**Checks, in order** (`UserGroupService.kt`)\n1. The user is looked up by id (line 135).\n2. The user must currently be in the group. If not, `UserGroupException` is thrown, which gives **400** (`HmppsExternalUsersApiExceptionHandler.kt:414`).\n3. `checkGroupModifier` (lines 142 and 195-206). A user with `ROLE_MAINTAIN_OAUTH_USERS` always passes. A group manager must have the group among their own groups. If not, `UserGroupManagerException` gives **400**.\n4. Last-group rule (line 146). If the user has only one group and the caller lacks `ROLE_MAINTAIN_OAUTH_USERS`, `UserLastGroupException` gives **403** (handler at line 302).\n\nA maintainer therefore only meets checks 1 and 2. A group manager meets all four. This path never calls `ensureUserLoggedInUserRelationship`, so there is no \"user shares a group with you\" check here. Check 3 stands in for it.\n\n**What the administrator sees**\n- **403 (last group):** `groupRemovalHandlers.ts:26-31` flashes \"You are not allowed to remove the last group from this user, please deactivate their account instead\". It then redirects to the user's details page.\n- **400 (missing group, or manager not in the group):** the handler rethrows (line 33). I did not check how the app renders that, so I can't say what the page shows. Most likely it is a generic error page. The UI hides Remove for groups the manager doesn't manage (`integration_tests/specs/externalUser/manage.spec.ts:203-210`), so the manager 400 is mostly unreachable from the UI.\n- **Any other error:** it is rethrown, so the administrator sees the same generic error page.\n\n**Unknown user id**\nIf `findById` returns null, the `?.let` block is skipped. Nothing is deleted and nothing is thrown, so the response is **204** and the UI behaves as if it succeeded. The documented 404 (\"User not found\", `UserGroupController.kt:117-126` in `hmpps-external-users-api`) is not produced on this path. Only the add and get paths throw `UsernameNotFoundException` or similar. I didn't check the test suites to see whether this is intended.\n\n```json\n{\"repos\": [\"hmpps-manage-users\", \"hmpps-manage-users-api\", \"hmpps-external-users-api\"], \"files\": [\"hmpps-manage-users/server/routes/externalUser/manage/groupRemovalHandlers.ts\", \"hmpps-manage-users/server/data/manageUsersApiClient.ts\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/external/UserGroupController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserGroupApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/resource/UserGroupController.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/UserGroupService.kt\", \"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/HmppsExternalUsersApiExceptionHandler.kt\"]}\n```"
+}

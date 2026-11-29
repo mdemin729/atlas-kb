@@ -19,7 +19,7 @@ const SETTING_SOURCES: Options["settingSources"] = process.env.ATLAS_CLAUDE_SETT
  * terminal), the variables that tie a process to that host session are dropped: a nested
  * agent must authenticate on its own instead of waiting for the host to refresh its token.
  */
-function agentEnv(): NodeJS.ProcessEnv {
+export function agentEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   if (env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT) {
     const hostOnly =

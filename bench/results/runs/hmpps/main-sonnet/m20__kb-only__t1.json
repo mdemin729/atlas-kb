@@ -1,0 +1,61 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m20",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T22:04:16.696Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1850351,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3722,
+      "cacheRead": 119957,
+      "cacheWrite": 33847,
+      "costUsd": 0.1846317
+    },
+    "claude-haiku-5-5": {
+      "input": 2014,
+      "output": 404,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00040340000000000005
+    }
+  },
+  "firstCallCacheRead": 3421,
+  "wallMs": 25242,
+  "durationMs": 24681,
+  "durationApiMs": 26727,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 7,
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__read_page": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I could only partly establish this. The wiki lists which endpoints manage-users-api calls on NOMIS. It doesn't say which service method makes the `GET /users/{username}` call, so I've marked what is inferred.\n\n**What is established**\n- manage-users-api calls NOMIS `GET /users/{username}` from `hmpps-manage-users-api/src/main/kotlin/.../adapter/nomis/UserApiService.kt` (`nomisUserApiService`). The caller's own JWT is not forwarded unless the adapter picks `nomisUserWebClient`. Which client this particular method uses is not established.\n- Today NOMIS accepts MAINTAIN_ACCESS_ROLES_ADMIN, MAINTAIN_ACCESS_ROLES, MANAGE_NOMIS_USER_ACCOUNT and VIEW_NOMIS_STAFF_DETAILS (`nomis-user-roles-api/.../resource/UserResource.kt:82`).\n- manage-users-api passes any `WebClientResponseException` through unchanged (`config/ManageUsersApiExceptionHandler.kt`). A NOMIS 403 therefore reaches the caller as a 403 with NOMIS's body, unless a call uses `getIgnoreError`.\n- Service-token and system-token calls come from the OAuth client `NOMIS_CLIENT_CLIENT_ID`. That client would need the new role. User-token calls need the caller to hold it.\n\n**Per operation**\n\n| Operation | NOMIS call and token | What callers see after the change |\n|---|---|---|\n| `PUT /prisonusers/{username}/enable-user` and `/disable-user` (`resource/prison/UserController.kt:674`, `:713`) | The wiki maps these to NOMIS `PUT /users/{username}/unlock-user` and `/lock-user`, not `GET /users/{username}`. | Probably unaffected. I can't rule out a `GET /users/{username}` pre-check in `service/prison/UserService.kt`. If one exists, callers get a pass-through 403. |\n| `GET /prisonusers/{username}` (`UserController.kt:434`) | Probably NOMIS `GET /users/{username}`. That is inferred, and the token is not established. | Likely a 403 with NOMIS's body. This applies to callers holding MANAGE_NOMIS_USER_ACCOUNT or STAFF_SEARCH but not the new role. |\n| `GET /users/{username}` (`UserController.kt:51`) | Service-token lookup of `GET /users/basic/{username}` (`service/UserService.kt` `findUserByUsername`). | Not affected by the change. |\n| `GET /users/{username}/roles` (`UserController.kt:178`) | Uses `getIgnoreError` in `UserService.findRolesByUsername`. The NOMIS roles call is `GET /users/{username}/roles`. | If it touches `GET /users/{username}`, a 403 becomes \"not in NOMIS\". The lookup falls through to Azure and Delius and can end in a 404. A 403 is not surfaced. |\n| `GET /prisonusers/{username}/roles` (`resource/prison/UserRolesController.kt`) | NOMIS `GET /users/{username}/roles`. | Unaffected unless the service pre-reads the user. |\n| `POST /users/has-role` (`UserController.kt:209`) | Uses `getIfPresent`, so only a 404 counts as \"absent\". | If it calls the full-detail endpoint, a 403 would become a 403 or 500 for the whole page rather than `hasRole=false`. |\n\n**Not established**\n- The exact methods in `adapter/nomis/UserApiService.kt` that call `GET /users/{username}`, and the client each one uses.\n- Whether the enable/disable or roles-by-username paths in `service/prison/UserService.kt` and `UserRolesService.kt` read the user first.\n\nCheck those two files before relying on the \"unaffected\" rows. Also confirm the new role is granted to the `nomis` client and to the UI users who call `GET /prisonusers/{username}`. The UI is hmpps-manage-users.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\", \"hmpps-manage-users\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\"]}\n```"
+}

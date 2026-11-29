@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m15",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T20:58:18.438Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.46505160000000006,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2030,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021400000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 24,
+      "output": 5364,
+      "cacheRead": 259468,
+      "cacheWrite": 38196,
+      "costUsd": 0.4648376000000001
+    }
+  },
+  "firstCallCacheRead": 4431,
+  "wallMs": 59879,
+  "durationMs": 59352,
+  "durationApiMs": 58999,
+  "numTurns": 19,
+  "modelCalls": 12,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 7,
+    "Read": 9,
+    "Glob": 1
+  },
+  "fetched": [
+    "hmpps-manage-users-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced both paths through hmpps-manage-users-api; writing it up now.\n\n**Shared chain.** Both endpoints ask four downstream services in a fixed order, one after another, and stop at the first one that returns something other than `null` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:110-120`):\n\n1. **hmpps-external-users-api** `GET /users/username/{userName}/roles`. This call goes through `externalUsersUserWebClientUtils`, which forwards the **caller's own token** (`UserContext.getAuthToken()`, `config/ExternalUsersWebClientConfiguration.kt:26,35`, `config/AbstractWebClientConfiguration.kt:186-191`).\n2. **nomis-user-roles-api** `GET /users/{USERNAME}` (username upper-cased). Skipped if the username contains `@`.\n3. **HMPPS Auth** `GET /api/azureuser/{username}`. Only called if the username parses as a UUID.\n4. **Delius** `GET /user/{username}`. Skipped if the username contains `@`. The `ROLE_` prefix is removed from the returned roles.\n\nCalls 2–4 use **client-credentials system tokens** (`nomisWebClientUtils`, `authWebClientUtils`, `deliusWebClientUtils`, built with `getWebClient` in `AbstractWebClientConfiguration.kt:45-68`). The adapters are `adapter/external/UserRolesApiService.kt:35-37`, `adapter/nomis/UserApiService.kt:92-106`, `adapter/auth/AuthApiService.kt:63-77` and `adapter/delius/UserApiService.kt:23-39`.\n\nA found user with an empty role list stops the chain, because an empty list is not `null`. Timeouts (read or connect) are retried up to `max-retry-attempts: 2` times with no backoff (`adapter/WebClientUtils.kt:159-172`, `application.yml:147,160,171,181`). The per-call timeout is 5s for nomis, external-users and delius. For hmpps-auth, `application.yml` sets both `endpoint.timeout: 1s` (:139) and `endpoint.timeout: 8s` (:146), and I could not establish which value applies.\n\n**GET /users/{username}/roles** needs one of `INTEL_ADMIN`, `PCMS_USER_ADMIN`, `PF_USER_ADMIN` or `USER_PERMISSIONS__RO` (`resource/UserController.kt:202-207`). Every call uses `getIgnoreError` (`WebClientUtils.kt:43-52`), which logs a warning and treats **any** error as \"not found\": 404, 403, 5xx, or a timeout after retries are used up. The chain then moves on to the next service. If all four give nothing, the endpoint returns **404** \"Account for username … not found\". So a 403 from external-users (the caller's token lacks the needed role) or a NOMIS outage looks the same as \"user doesn't exist\", or quietly returns roles from a later service.\n\n**POST /users/has-role** needs `INTEL_ADMIN`, takes `size` 1–50, removes duplicate usernames, and only looks up the requested page (`UserController.kt:209-234`, `UserService.kt:98-108`). Every call uses `getIfPresent` (`WebClientUtils.kt:54-60`), which only turns `WebClientResponseException.NotFound` into \"not found\". A user who is not found in any of the four services gets `hasRole=false`. Any other error stops the whole request:\n- **403 or other HTTP errors** are re-sent with the downstream status and body (`config/ManageUsersApiExceptionHandler.kt:65-73`).\n- **A timeout after retries** surfaces as Reactor's retry-exhausted `IllegalStateException`, which I expect the catch-all handler to turn into a **500** (`ManageUsersApiExceptionHandler.kt:108-112`). I have not confirmed this with a test.\n\nThe endpoint's description says it \"uses the same lookup\" as the GET. That is true for the order of services, but not for how errors are handled.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"hmpps-external-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/WebClientUtils.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/UserRolesApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/auth/AuthApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\"]}\n```"
+}

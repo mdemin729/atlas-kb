@@ -1,0 +1,74 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m38",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:49:38.963Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0722576,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1617,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001717
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2455,
+      "cacheRead": 60919,
+      "cacheWrite": 10355,
+      "costUsd": 0.07208590000000001
+    }
+  },
+  "firstCallCacheRead": 6632,
+  "wallMs": 19496,
+  "durationMs": 18903,
+  "durationApiMs": 19195,
+  "numTurns": 9,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Glob": 1,
+    "Read": 4
+  },
+  "fetched": [
+    "token-verification-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Token verification lives in `token-verification-api`, a single Spring Boot Kotlin service. It keeps a Redis allow-list of JWT ids. I read the code in `TokenResource`, `TokenService`, `TokenRepository` and `ResourceServerConfiguration`. I did not run it or read the tests.\n\n**Storage and lifetime**\n- Each token is a Redis hash `Token(jwtId, authJwtId, subject)`, stored with `@RedisHash(\"token\", timeToLive = 86400)`. That is 24 hours, set on every save (`token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt:15-23`).\n- `jwtId` is the `@Id`. It comes from the token's `jti` claim.\n- `authJwtId` and `subject` are `@Indexed`. `authJwtId` ties an access token and its refresh tokens to one auth session.\n- The TTL does not follow each JWT's own expiry. A token can stop being \"active\" after 24 hours even if its JWT is still valid.\n\n**Recording tokens** (`resource/TokenResource.kt`, `service/TokenService.kt`)\n- `POST /token?authJwtId=…` calls `addToken` (`TokenResource.kt:64-69`, `TokenService.kt:24-30`). It decodes the JWT, reads `jti` and `sub`, and saves `Token(jti, authJwtId, sub)`.\n- `POST /token/refresh?accessJwtId=…` calls `addRefreshToken` (`TokenResource.kt:71-79`, `TokenService.kt:32-40`). It looks up the access token by id and saves the refresh token with the access token's `authJwtId`.\n- If the access token is not in Redis, the refresh token is silently not stored, and the call still succeeds.\n- Spaces in the `authJwtId` and `accessJwtId` parameters are replaced with `+` (`TokenResource.kt:95`).\n- A `jti` or `sub` that is missing or blank raises a `ValidationException` (`TokenService.kt:59-75`).\n\n**Verify** (`TokenResource.kt:56-62`, `TokenService.kt:15-22`)\n- `POST /token/verify` takes the JWT from the body. If the body is empty, it uses the `Authorization` bearer value instead.\n- The service decodes the JWT first, so a bad signature or an expired token gives a 400.\n- It then looks up the `jti` with `findById`. The response is `{\"active\": true}` if the id is found and `{\"active\": false}` if it is not.\n- An unknown token is therefore a 200 with `active:false`, not a 404.\n- The verify endpoint has no `@PreAuthorize`. The security config only requires an authenticated caller (`config/ResourceServerConfiguration.kt:38`).\n\n**Revoking**\n- `DELETE /token?authJwtId=…` calls `revokeTokens` (`TokenService.kt:42-47`). It finds every token with that `authJwtId` and deletes each one, so it removes the access token and its refresh tokens together.\n- `DELETE /token/self` calls `revokeToken` (`TokenService.kt:49-57`). It deletes only the caller's own `jti`, using the already-validated bearer token. A missing `jti` raises a `ValidationException`.\n\n**Roles**\n- `addToken`, `addRefreshToken` and `revokeTokens` need `hasRole('AUTH_TOKEN_VERIFICATION')`, which is the authority `ROLE_AUTH_TOKEN_VERIFICATION` from the JWT `authorities` claim.\n- `/token/verify` and `DELETE /token/self` need only a valid authenticated token.\n\nI did not check what `HttpStatus` the `ValidationException` maps to in `TokenVerificationExceptionHandler`, so the 400 is taken from the OpenAPI annotation.\n\n```json\n{\"repos\": [\"token-verification-api\"], \"files\": [\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/resource/TokenResource.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/service/TokenService.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/data/TokenRepository.kt\", \"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\"]}\n```"
+}

@@ -1,0 +1,54 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m32",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:12:01.215Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.17066820000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2016,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021610000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4394,
+      "cacheRead": 108001,
+      "cacheWrite": 28922,
+      "costUsd": 0.17045210000000002
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 29062,
+  "durationMs": 28502,
+  "durationApiMs": 28639,
+  "numTurns": 18,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 8,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Status: I've read the library and the UI call sites, and I'm now writing up the answer.\n\n**Today**\n\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). When the SQS send fails, the catch block rethrows (`:168-170`).\n- `AuditService.logAuditEvent` forwards its `messageOptions` argument (`AuditService.ts:86-88`), so ordinary events can be made best-effort per call.\n- `AuditService.logPageView` takes no options. It calls `sendMessage` with defaults (`AuditService.ts:111-116`), so a page-view failure always throws.\n- hmpps-manage-users builds one shared service with `AuditServiceFactory.createInstance` (`hmpps-manage-users/server/services/index.ts:20`). It pins `@ministryofjustice/hmpps-audit-client` at 2.1.0 (`package.json:37`). I did not check that the library checkout is that version.\n- Routes use Express 5 (`package.json:50`), so a rejected async handler goes to the error handler. Nearly every call is a bare `await auditService.logAuditEvent(...)` or `logPageView(...)`.\n- Many of those calls run after the change has succeeded. Examples are `routes/emailDomains/createRouter.ts:66`, `routes/userCommon/roleRemovalHandlers.ts:17` and `routes/userCommon/activationHandlers.ts:16,32`.\n- `server/errorHandler.ts:13` takes `error.status ?? error.responseStatus`, and `:26` calls `res.status(status || 500)`. An SQS or AWS SDK error has neither field as far as I know, so the admin sees `pages/error` with HTTP 500. I did not confirm the SDK's error shape.\n- A 401 or 403 would redirect to `/sign-out` (`errorHandler.ts:15-17`), but that doesn't apply to an outage.\n- In `roleRemovalHandlers.ts`, the audit call is inside the try block. Only a 400 `responseStatus` is swallowed, so any other audit error is rethrown.\n- `changeEmailHandlers.ts:61-72` is worse. The ATTEMPT audit (`:72`) runs before the change, so an outage blocks the change. The FAILURE audit in the catch block (`:76`) can throw and hide the original error.\n\n**What to change**\n\n1. **UI, ordinary events.** Pass `{ logOnError: true, throwOnError: false }` to every `logAuditEvent`. There are about 30 call sites, and `middleware/auditSearchRequest.ts:17` and `middleware/route/downloadMiddleware.ts:23` are two of them. A single wrapper in `services/index.ts` would avoid editing each one. It could expose `auditService.logAuditEvent` with those defaults.\n2. **UI, page views.** `logPageView` can't be made best-effort from the UI as it stands, so there are two options.\n   - **Option A:** wrap each call in try/catch and log the error. The sites are `routes/userCommon/userDetailsHandlers.ts:33`, `routes/emailDomains/listRouter.ts:16`, `routes/bulkUserRoles/listRouter.ts:24`, `routes/bulkUserRoles/detailsRouter.ts:24`, and the groups, roles and search routers.\n   - **Option B:** change the library so `logPageView(pageName, eventDetails, messageOptions = {})` forwards the options, then release it and bump the UI dependency. The change is backward compatible.\n   - Option B is cleaner. Either way, the UI wrapper from step 1 could cover both.\n3. **Tests.** Update the UI tests that mock `auditService`, for example `routes/testutils/routerTestHelpers.ts`. Add a test for the failure path. The library's `AuditService.test.ts` would also need a case for the options.\n\nI did not check the remaining page-view call sites individually. I also did not check whether any other UI layer catches errors before `errorHandler.ts`.\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-manage-users\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/routes/userCommon/changeEmailHandlers.ts\", \"hmpps-manage-users/server/routes/userCommon/roleRemovalHandlers.ts\", \"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\", \"hmpps-manage-users/server/routes/userCommon/userDetailsHandlers.ts\"]}\n```"
+}

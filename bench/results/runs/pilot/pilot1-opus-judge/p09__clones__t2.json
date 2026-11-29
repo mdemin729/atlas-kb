@@ -1,0 +1,52 @@
+{
+  "suite": "pilot",
+  "run": "pilot1",
+  "task": "p09",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-fable-5-2",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T18:30:34.146Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-fable-5-2",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.5712724,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1729,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018840000000000003
+    },
+    "claude-fable-5-2": {
+      "input": 14,
+      "output": 3657,
+      "cacheRead": 130900,
+      "cacheWrite": 24907,
+      "costUsd": 0.571084
+    }
+  },
+  "firstCallCacheRead": 6837,
+  "wallMs": 35393,
+  "durationMs": 34855,
+  "durationApiMs": 35125,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 10,
+    "Read": 4
+  },
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Only `fastify-cli` is affected.** `fastify`, `fastify-plugin` and `@fastify/cors` neither import `@fastify/deepmerge` nor declare it in a `package.json`. I did not run anything; the breakage below is read from the code.\n\n**Where it is called**\n\n- `fastify-cli/package.json:49` depends on `@fastify/deepmerge` `^3.0.0`.\n- `fastify-cli/start.js:11-13` builds the merger with `cloneProtoObject (obj) { return obj }`, so non-plain objects are passed by reference.\n- `runFastify` uses it twice to assemble the options given to `Fastify(options)` (`fastify-cli/start.js:171`):\n  - `fastify-cli/start.js:160` merges `serverOptions`, the third argument of `build`/`listen` in `fastify-cli/helper.js:6`.\n  - `fastify-cli/start.js:164` merges the application file's exported `options` when `--options` is set.\n\n**Why the option matters**\n\nIn `deepmerge/index.js:37-38` and `deepmerge/index.js:122-123`, any mergeable value whose prototype is not `Object.prototype` is handed to the hook. Without the hook, `cloneObject` copies own enumerable keys into a fresh `{}` (`deepmerge/index.js:41-47`), so prototype methods are lost. `deepmerge/test/merge-proto-objects.test.js:45-53` pins this: a stream merged without the option is no longer a `Readable`.\n\n**What breaks for users**\n\n- **`logger.stream`**: a stream passed in `serverOptions` or exported `options` would reach Fastify as a method-less plain object. Fastify hands it straight to pino (`fastify/lib/logger-pino.js:40`), so logging would fail or never reach the user's destination.\n  - `fastify-cli/test/helper.test.js:126-148` and `:150-174` exercise exactly this with a `stream.Writable` and would fail.\n- **Other class instances in server options** (inferred from the same clone path, not covered by tests I saw):\n  - a `loggerInstance` would lose its prototype methods and likely fail `validateLogger` (`fastify/lib/logger-factory.js:97`);\n  - `Buffer` values such as `https.key`/`cert` would become index-keyed plain objects.\n- **`--logging-module`**: the logger loaded at `fastify-cli/start.js:127` sits on the target side of the merge. It is cloned key by key too when the hook is absent, on the `clone` path via `deepmerge/index.js:112` or the `_deepmerge` path at `:125`.\n\n**Before removing it**\n\n`fastify-cli` would need an equivalent, for example an `isMergeableObject` that rejects non-plain prototypes. I did not verify that this covers every case.\n\n```json\n{\"repos\": [\"fastify-cli\", \"deepmerge\", \"fastify\", \"fastify-plugin\", \"fastify-cors\"], \"files\": [\"fastify-cli/start.js\", \"fastify-cli/package.json\", \"fastify-cli/helper.js\", \"fastify-cli/test/helper.test.js\", \"deepmerge/index.js\", \"deepmerge/test/merge-proto-objects.test.js\", \"fastify/lib/logger-pino.js\", \"fastify/lib/logger-factory.js\"]}\n```"
+}

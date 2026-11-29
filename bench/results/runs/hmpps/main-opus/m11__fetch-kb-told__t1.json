@@ -1,0 +1,72 @@
+{
+  "suite": "hmpps",
+  "run": "main-opus",
+  "task": "m11",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:39:31.308Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3536702,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2053,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021680000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 16,
+      "output": 4405,
+      "cacheRead": 138007,
+      "cacheWrite": 29711,
+      "costUsd": 0.3534534
+    }
+  },
+  "firstCallCacheRead": 5908,
+  "wallMs": 44380,
+  "durationMs": 43727,
+  "durationApiMs": 43553,
+  "numTurns": 15,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 4,
+    "Read": 8
+  },
+  "fetched": [
+    "hmpps-manage-users-api",
+    "nomis-user-roles-api"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** callers with only `ROLE_STAFF_SEARCH` get a client-credentials token sent downstream; everyone else's own token is passed through. The filters go to NOMIS as query parameters on `GET /users`. nomis-user-roles-api, not manage-users-api, decides that a local system administrator (LSA) only sees the users they administer.\n\n**1. Entry point (hmpps-manage-users-api).** `UserSearchController.getUsers` handles `GET /prisonusers/search`. Callers need `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN`, `ROLE_MAINTAIN_ACCESS_ROLES` or `ROLE_STAFF_SEARCH` (`hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt:62-63`). The controller builds a `PrisonUserFilter`, turning blank strings into null via `nonBlank()` (`UserController.kt:131-144`, `:976`). It also fills `localAdministratorUsername` when the caller isn't a central admin (`UserController.kt:341`). That value is never sent downstream (see step 3). `service/prison/UserService.kt:156` passes the call straight to the adapter.\n\n**2. Which token goes downstream.** This is decided in `adapter/nomis/UserApiService.findUsersByFilter` (`UserApiService.kt:229-243`):\n- **Only `ROLE_STAFF_SEARCH`, neither maintain role:** uses `nomisWebClientUtils`. That client attaches a client-credentials token for manage-users-api itself (`config/NomisWebClientConfiguration.kt:25,40`, `config/AbstractWebClientConfiguration.kt:45-68`).\n- **Everyone else:** uses `nomisUserWebClientUtils`, which passes the caller's own token through via `addAuthHeaderFilterFunction()` (`NomisWebClientConfiguration.kt:31,46`, `AbstractWebClientConfiguration.kt:123-142`).\n\n**3. How filters and paging are translated.** The request is `GET /users`:\n- `mapPrisonUserFilterToMap` (`UserApiService.kt:266-275`) sends:\n  - `nameFilter`, `activeCaseload`, `caseload` and `nomisRole` as given.\n  - `status`, dropped when it is `ALL`.\n  - `accessRoles` as one comma-joined value, dropped when empty.\n  - `inclusiveRoles` and `showOnlyLSAs` only when true.\n  - Null values are left out.\n- `localAdministratorUsername` is not mapped.\n- `mapPageRequest` (`UserApiService.kt:277-281`) sends `page`, `size` and `sort` as `property,DIRECTION`. The default sort is `lastName,firstName ASC`.\n\n**4. Who enforces LSA scoping (nomis-user-roles-api).** `UserResource.getUsers` (`nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt:357-444`) works out the restriction itself from the incoming token:\n- `localAdministratorUsernameWhenNotCentralAdministrator()` (`UserResource.kt:589`) returns null for `ROLE_MAINTAIN_ACCESS_ROLES_ADMIN` or `ROLE_NOMIS_MANAGE_USERS__USER_ACCOUNTS__RO`. Otherwise it returns the token's username.\n- `UserSpecification` (`jpa/specification/UserSpecification.kt:70-77,176-178`) turns that username into a predicate. It joins user → user groups → group administrators and matches the administrator's username.\n\n**Not established:**\n- I couldn't confirm which roles or username the client-credentials token carries. That depends on the auth server's client configuration, which isn't in these repositories.\n- NOMIS accepts `ROLE_VIEW_NOMIS_STAFF_DETAILS` and the two roles above. If the service token has none of them it gets a 403. If it has the RO or ADMIN role, `ROLE_STAFF_SEARCH` callers see users unscoped.\n- I didn't verify how `addAuthHeaderFilterFunction` (from hmpps-kotlin-lib) reads the incoming header.\n\n```json\n{\"repos\": [\"hmpps-manage-users-api\", \"nomis-user-roles-api\"], \"files\": [\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/NomisWebClientConfiguration.kt\", \"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/AbstractWebClientConfiguration.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/resource/UserResource.kt\", \"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/jpa/specification/UserSpecification.kt\"]}\n```"
+}

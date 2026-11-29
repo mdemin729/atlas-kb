@@ -1,0 +1,75 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m32",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:31:12.972Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1417933,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1626,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001756
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 3981,
+      "cacheRead": 130317,
+      "cacheWrite": 22185,
+      "costUsd": 0.1416177
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 30128,
+  "durationMs": 29509,
+  "durationApiMs": 29485,
+  "numTurns": 20,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 6,
+    "Glob": 3,
+    "Read": 7
+  },
+  "fetched": [
+    "hmpps-typescript-lib",
+    "hmpps-manage-users"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A failed audit send in the Manage Users UI currently gives the admin a 500 error page, even though the change has already been saved. I read the code only. I did not run it, and I did not check whether the AWS SDK's SQS error carries a `status` property.\n\n**What happens today**\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`). Any SQS failure is rethrown without being logged (`:168-170`). The library is at 2.2.0, and the UI pins `@ministryofjustice/hmpps-audit-client` 2.1.0 (`hmpps-manage-users/package.json:37`).\n- `AuditService.logAuditEvent` takes `messageOptions` and passes them through (`AuditService.ts:86-88`).\n- `AuditService.logPageView(pageName, eventDetails)` has no options parameter. It calls `sendMessage` with defaults, so it always throws on failure (`AuditService.ts:111-116`).\n- The UI awaits every audit call inside route handlers, with no catch. For example, the email-domain create route calls `auditService.logAuditEvent` after the API call and before the redirect (`hmpps-manage-users/server/routes/emailDomains/createRouter.ts:66-73`).\n- That is why the change succeeded but the user saw an error. The search middleware does the same before `next()` (`server/middleware/auditSearchRequest.ts:17`).\n- The error handler takes `error.status ?? error.responseStatus` and falls back to `res.status(status || 500)` before rendering `pages/error` (`server/errorHandler.ts:13,26-28`). An AWS SDK error most likely has neither property, so the user gets a 500. If it did carry a 401 or 403, the user would be signed out instead (`errorHandler.ts:15-18`).\n\n**Changes needed**\n1. **Ordinary audit events (UI only).** Pass `{ logOnError: true, throwOnError: false }` as the second argument to every `logAuditEvent` call. Call sites include:\n   - `emailDomains/createRouter.ts` and `emailDomains/deleteRouter.ts`\n   - `bulkUserRoles/createRouter.ts` and `bulkUserRoles/downloadRouter.ts`\n   - `userCommon/selectRolesHandlers.ts` and `userCommon/roleRemovalHandlers.ts`\n   - `middleware/route/downloadMiddleware.ts` and `middleware/auditSearchRequest.ts`\n   - The groups, roles, external-user and allow-list routers, which I did not read.\n\n   A small wrapper in `server/services/index.ts` would avoid editing every call site.\n2. **Page views (library change).** Add an optional `messageOptions` parameter to `AuditService.logPageView` and forward it to `sendMessage`. Then publish a new library version and bump the UI dependency. The page-view calls are in `emailDomains/listRouter.ts:16`, `userCommon/userDetailsHandlers.ts:33` and `bulkUserRoles/detailsRouter.ts:24`. Other list and details routers also appear to log page views, but I did not read them.\n   - Without a library release, the only option is to catch errors around `logPageView` in the UI. That also works, but it loses the library's own logging.\n3. **Tests.** The router tests mock `auditService`. They will need assertions for the new options argument, and for the case where the audit call fails.\n\n```json\n{\"repos\": [\"hmpps-typescript-lib\", \"hmpps-manage-users\"], \"files\": [\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\", \"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\", \"hmpps-manage-users/server/errorHandler.ts\", \"hmpps-manage-users/server/services/index.ts\", \"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\", \"hmpps-manage-users/server/routes/emailDomains/listRouter.ts\", \"hmpps-manage-users/server/middleware/auditSearchRequest.ts\", \"hmpps-manage-users/package.json\"]}\n```"
+}

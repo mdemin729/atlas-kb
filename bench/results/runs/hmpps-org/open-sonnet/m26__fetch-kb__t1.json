@@ -1,0 +1,76 @@
+{
+  "suite": "hmpps-org",
+  "run": "open-sonnet",
+  "task": "m26",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-29T01:25:06.380Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.24682919999999997,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1625,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000175
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 6572,
+      "cacheRead": 158182,
+      "cacheWrite": 41270,
+      "costUsd": 0.2466542
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 42218,
+  "durationMs": 41592,
+  "durationApiMs": 41193,
+  "numTurns": 23,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 6,
+    "Read": 11,
+    "Glob": 1
+  },
+  "fetched": [
+    "hmpps-audit-api",
+    "hmpps-spring-boot-sqs",
+    "hmpps-kotlin-lib"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Each audit queue is built from its `hmpps.sqs.queues` entry, and a failing message is retried and then redriven to the DLQ. The queue-admin endpoints need `ROLE_AUDIT_API_QUEUE_ADMIN`, except `retry-all-dlqs`.\n\n**Queue entry to listener**\n- `hmpps-audit-api/src/main/resources/application.yml:115-126` declares four queue ids with `asyncQueueClient: true`: `auditqueue`, `prisonerauditqueue`, `auditusersqueue` and `persononprobationqueue`. Queue and DLQ names are not in this file.\n- For each entry, `HmppsQueueFactory.createHmppsQueues` creates the SQS client and DLQ client. It also registers a health indicator and a per-queue listener container factory (`hmpps-spring-boot-sqs/.../HmppsQueueFactory.kt:31-41,67-85`).\n- The audit service's `@SqsListener` methods name a queue id and use `factory = \"hmppsQueueContainerFactoryProxy\"` (`hmpps-audit-api/.../listeners/HMPPSAuditListener.kt:21,32,44`; `HMPPSUserListener.kt:17`).\n- `HmppsQueueSqsListenerContainerFactory` picks the factory whose destination matches the id. It then replaces the container's queue names with the configured `queueName` (`HmppsQueueSqsListenerContainerFactory.kt:22-35`). An id with no configured queue throws `SqsListenerContainerFactoryMissingException`.\n- The audit methods take a raw `String`, which they parse with Jackson into `AuditEvent`.\n\n**Problem to check:** the third audit listener uses `persononprobationauditqueue` (`HMPPSAuditListener.kt:44`). `application.yml` declares `persononprobationqueue`. The test config and `application-localstack.yml` use the `...auditqueue` spelling. I could not establish where the deployed queue definitions come from, because the queue names and DLQ names are not in the checked-in main config. If production lacks that id, the container will fail to start.\n\n**When processing throws**\n- The container's `ErrorHandler` calls `HmppsErrorVisibilityHandler.setErrorVisibilityTimeout` and then rethrows. The message is therefore never acknowledged (`HmppsQueueFactory.kt:77-84`).\n- The handler picks a visibility timeout from `receiveCount`, using per-event or per-queue timeouts, or else the defaults (`HmppsErrorVisibilityHandler.kt:20-37,55`).\n- On the last receive (`receiveCount == maxReceiveCount`) the timeout is 0. It also tracks a `<eventType>-sent-to-dlq` telemetry event with a retry command (`:43-53`).\n- SQS then moves the message to the DLQ through its redrive policy (`HmppsQueueFactory.kt:154`).\n\n**Queue health**\n- `HmppsQueueHealth` is registered as `<id>-health` (`HmppsQueueFactory.kt:57`).\n- It reports `queueName`, `messagesOnQueue`, `messagesInFlight`, `dlqName` and `messagesOnDlq`, plus a `dlqStatus` (`HmppsQueueHealth.kt:28-72`).\n- The status is DOWN if any attribute lookup fails or the DLQ client is missing. A queue with a DLQ but no redrive policy is also DOWN, and its `dlqStatus` is DOWN (`:37,74-76`).\n- `management.endpoint.health.show-details: always` is set (`application.yml:79-84`), so these details are exposed.\n\n**Queue-admin protection**\n- `HmppsQueueResource` serves `/queue-admin/*`. The methods are guarded by `@PreAuthorize(hasRole(@environment.getProperty('hmpps.sqs.queueAdminRole', ...)))` (`HmppsQueueResource.kt:20,37,47,60,73,82`). The audit service sets that role to `ROLE_AUDIT_API_QUEUE_ADMIN` (`application.yml:117`).\n- `hmpps-kotlin-lib`'s `HmppsResourceServerConfiguration` enables method security and a stateless JWT resource server. Any request not on the permit list needs authentication (`HmppsResourceServerConfiguration.kt:35-61`).\n- `ResourceServerConfiguration.kt:12-14` adds `/queue-admin/retry-all-dlqs` to the unauthenticated paths. Its `@PreAuthorize` only enforces the role if `hmpps.sqs.protectRetryAll` is set (`HmppsQueueResource.kt:31`). I found no such setting in the main config, so that endpoint is open. A housekeeping cronjob calls it (`helm_deploy/.../housekeeping-cronjob.yaml:23`).\n- I did not check the helm values or environment variables for `protectRetryAll`.\n\n```json\n{\"repos\":[\"hmpps-audit-api\",\"hmpps-spring-boot-sqs\",\"hmpps-kotlin-lib\"],\"files\":[\"hmpps-audit-api/src/main/resources/application.yml\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/listeners/HMPPSAuditListener.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueFactory.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsErrorVisibilityHandler.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueHealth.kt\",\"hmpps-spring-boot-sqs/hmpps-sqs-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/sqs/HmppsQueueResource.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/HmppsResourceServerConfiguration.kt\"]}\n```"
+}

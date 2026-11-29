@@ -1,0 +1,63 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m02",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-11-28T21:17:39.974Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2060899,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2073,
+      "output": 18,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00021630000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 6206,
+      "cacheRead": 189776,
+      "cacheWrite": 31200,
+      "costUsd": 0.2058736
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 39007,
+  "durationMs": 38445,
+  "durationApiMs": 38513,
+  "numTurns": 25,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 15,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Creating a DPS general user is one POST from the form to hmpps-manage-users-api, then two downstream calls made in order. An unknown caseload does not end up on the form. It reaches the generic error handler.\n\n**Order of calls**\n1. The form posts to `/create-dps-user`. `hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts:50` guards the route with `CREATE_USER`. The `validate` function at `:29` does the format checks on username, email, names and caseload, and redirects back to the form with errors if any fail.\n2. `dpsUserService.createDpsUser` (`hmpps-manage-users/server/services/dpsUserService.ts:21`) calls `manageUsersApiClient.createUser` (`hmpps-manage-users/server/data/manageUsersApiClient.ts:257`). That sends `POST /prisonusers`, which requires `ROLE_CREATE_USER` (`hmpps-manage-users-api/.../resource/prison/UserController.kt:405`).\n3. `UserService.createUser` (`hmpps-manage-users-api/.../service/prison/UserService.kt:79`) runs the email check first, as the first downstream call.\n4. If the email passes, `userType == DPS_GEN` calls `createGeneralUser` (`UserService.kt:86`). That sends `POST /users/general-account` to nomis-user-roles-api (`hmpps-manage-users-api/.../adapter/nomis/UserApiService.kt:58-72`) with username, email, names and `defaultCaseloadId`.\n5. nomis-user-roles-api `UserService.createGeneralUser` (`nomis-user-roles-api/.../service/UserService.kt:199`) runs these steps in order:\n   - `checkIfAccountAlreadyExists`\n   - create the staff record\n   - `createUserAccount`\n   - `createSchemaUser`\n6. Back in manage-users-api, `notificationService.newPrisonUserNotification(user, \"DPSUserCreate\")` runs at `UserService.kt:89`. I did not trace the notification internals.\n7. The router writes an audit event (`createDpsUserRouter.ts:98`) and renders `createSuccess`.\n\n**Where the email is checked**\n- The domain check happens in `UserService.kt:80`, on the part after `@`. It calls `VerifyEmailDomainApiService.validateEmailDomain`, which sends `GET /validate/email-domain?emailDomain=…` to hmpps-external-users-api.\n- That API's `VerifyEmailDomainService.kt:12` accepts the domain if the lower-cased value has a matching row in the email-domain table, via `countMatching`.\n- The UI-side format check is `validateEmail`, which I did not open.\n\n**How each failure reaches the screen**\n- **Username already taken.** nomis-user-roles-api throws `UserAlreadyExistsException` at `UserService.kt:677-679`, using an upper-cased lookup. I did not open its 409 handler. manage-users-api maps a 409 to `UserExistsException` (`UserApiService.kt:70-71`) and then to a 409 with `errorCode` 601 (`ManageUsersApiExceptionHandler.kt:78`). The router shows \"Username already exists\" on `#username` (`createDpsUserRouter.ts:85`).\n- **Email domain not allowed.** `HmppsValidationException` becomes a 409 with `errorCode` 602 (`ManageUsersApiExceptionHandler.kt:202`). The router shows \"Invalid Email domain\" on `#email` (`createDpsUserRouter.ts:87`). No NOMIS call is made in this case.\n- **Unknown caseload.** nomis-user-roles-api throws `CaseloadNotFoundException` (`nomis-user-roles-api/.../service/UserService.kt:708-709`) and returns a 404 with \"Caseload not found: …\". manage-users-api passes the 4xx through as-is through its `WebClientResponseException` handler (`ManageUsersApiExceptionHandler.kt:65`). The router handles only 400, 601 and 602 (`createDpsUserRouter.ts:83-89`), so a 404 is rethrown at `:92` and goes to the generic error page. The form's caseload dropdown comes from `getCaseloads`, so an unknown caseload is only reachable with a tampered or stale value.\n\nFlashed errors redirect to the form with the body preserved (`createDpsUserRouter.ts:94-96`).\n\nI did not establish whether anything undoes the earlier steps if a later nomis step fails. I also did not confirm the 409 status for the nomis duplicate-user handler.\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users/server/routes/dpsUser/create/createDpsUserRouter.ts\",\"hmpps-manage-users/server/data/manageUsersApiClient.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/config/ManageUsersApiExceptionHandler.kt\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/service/VerifyEmailDomainService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/external/VerifyEmailDomainApiService.kt\"]}\n```"
+}
