@@ -70,12 +70,12 @@ the user's own configuration of that harness, so it uses whatever the harness is
   `GOOGLE_CLOUD_LOCATION`, and authenticate with `gcloud auth application-default login` or a
   service-account key in `GOOGLE_APPLICATION_CREDENTIALS`.
 - **Gemini API** — set `GEMINI_API_KEY` instead.
-- Choose the model in Settings. The list holds the Gemini text models the provider reports; on Vertex AI
+- Choose the models in Settings. The list holds the Gemini text models the provider reports; on Vertex AI
   each one is also checked with a token count (a call that is not billed), because the listing
   includes models a project cannot call in its location. A model that is missing can be typed in
   (Model → *Custom model id*), and `ATLAS_ADK_MODEL` sets the one used when nothing is chosen. ADK has
-  no default model of its own: until one is chosen, Settings says so and jobs and questions are refused
-  at once.
+  no default model of its own: until one is chosen for the knowledge bases, Settings says so and jobs
+  are refused at once, and the same goes for Ask and its questions.
 - A call to the model that fails with a rate limit or a short outage is tried again, up to three times
   over about half a minute; the job log says so.
 - No cost is shown, because ADK reports token counts without prices; jobs and answers show the tokens
@@ -90,19 +90,24 @@ the user's own configuration of that harness, so it uses whatever the harness is
   answers and the generation of one small repository. Updates, compositions, large repositories and
   the Gemini API key route have not been tried with it yet.
 
-Settings → *Run agent check* does a one-turn round trip and shows the provider, model and any error.
+Settings → *Run agent check* does a one-turn round trip and shows the provider, model and any error,
+once for the knowledge bases and once for Ask when the two are set differently.
 
-The model is chosen in Settings and can be overridden per chat in Ask. Both lists come from the backend
+Settings hold two models: one that writes the knowledge bases (generation, updates and compositions)
+and one that answers in Ask, which a chat can override with its own. The two are independent, so the
+wikis can be written by a large model while questions go to a faster one, and neither is a fallback
+for the other: where none is chosen, the backend's default is used. The lists come from the backend
 itself, so they show what this machine's providers offer. A model belongs to its backend: Atlas remembers
-one choice per backend, and a chat that was answered by one backend starts a new agent session, without
+both choices per backend, and a chat that was answered by one backend starts a new agent session, without
 the earlier questions, when it is continued with another. With Claude Code and Google ADK a model id
 that is not listed can be typed in as a custom one. A backend remembers its list; the button next to
 the model in Settings asks it again, and when a list is empty, out of date or could not be checked in
 full, the reason is shown under it. A job uses the backend and model that were chosen when it started,
-whatever is changed in Settings while it runs.
+whatever is changed in Settings while it runs. An installation from before Ask had a model of its own
+starts Ask on the model it was answered with until then.
 
-Next to the model is its effort: how much the model thinks before it answers. Settings hold the default,
-and a chat in Ask can pick its own level next to its model. The levels are those of the chosen model, in
+Next to each model is its effort: how much the model thinks before it answers. Settings hold one for
+the knowledge bases and one for Ask, and a chat can pick its own level next to its model. The levels are those of the chosen model, in
 the backend's own words, and no level means the model decides:
 
 | Backend | What a level is | Levels |
@@ -112,7 +117,7 @@ the backend's own words, and no level means the model decides:
 | Google ADK | the thinking level of Gemini | `low`, `medium`, `high`; also `minimal` for Flash models from 3 to 3.6 and `xhigh` for the largest Gemini 4 models; Gemini 2.5 gets the three levels as token budgets |
 
 A level belongs to its backend like the model does, and a level the model in use does not take is not
-applied: a chat's own level then gives way to the one from Settings, and when that does not fit either,
+applied: a chat's own level then gives way to the one Settings have for Ask, and when that does not fit either,
 the model runs at its own default. A higher level is slower and uses more tokens. The level an answer
 was written at is shown under it next to the model. A job shows the same on the Jobs page, with the
 agent backend it ran on, and names the level it starts with in its log. Claude Code says which level a model runs at when none is chosen, so an answer at the default
@@ -126,7 +131,7 @@ model id typed in by hand has no levels to choose from.
 | `ATLAS_OPENCODE_PATH` | The OpenCode executable, when it is not `opencode` on `PATH`. |
 | `ATLAS_OPENCODE_WORKDIR` | The empty directory OpenCode sessions start in. It must be outside any git repository; the default is a folder under the OS temp directory. |
 | `ATLAS_OPENCODE_CONFIG=none` | Run OpenCode without the user's own configuration (providers from the environment and from `opencode providers login` only). |
-| `ATLAS_ADK_MODEL` | The model the Google ADK backend uses when none is chosen in Settings. |
+| `ATLAS_ADK_MODEL` | The model the Google ADK backend uses, for the knowledge bases and for Ask, where none is chosen in Settings. |
 | `ATLAS_ADK_CONTEXT_TOKENS` | How many tokens a Google ADK conversation may reach before its oldest file content is removed (default 150000, 0 for no limit). |
 
 ### Repository access
@@ -336,7 +341,7 @@ plan limits instead.
 | Follow-up question in the same chat | | 3 s | |
 | Add the interface lists to a wiki written before they existed (no new commits, `claude-opus-5-5`) | frontmatter of `interfaces.md` only | 16-26 s | $0.08-0.12 |
 
-Large repositories will cost more; pick a cheaper model in Settings for bulk runs.
+Large repositories will cost more; pick a cheaper model for the knowledge bases in Settings for bulk runs.
 
 The OpenCode backend was run end to end once, on Windows, with a free model from OpenCode's own provider:
 a five-page knowledge base for a one-file library (`jonschlinkert/is-number`) in 73 seconds, with valid

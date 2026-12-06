@@ -3,7 +3,7 @@ import { Bot, CheckCircle2, CircleAlert, FolderOpen, KeyRound, Plug, Plus, Refre
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import type { AppSettings, Connection } from "@shared/types";
+import type { AgentCheck, AgentPurpose, AppSettings, Connection } from "@shared/types";
 import { Github, Gitlab } from "@/components/icons";
 import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Select } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -140,42 +140,53 @@ function ConnectionRow({ connection }: { connection: Connection }) {
   );
 }
 
-export function SettingsPage() {
-  const queryClient = useQueryClient();
-  const { data: system } = useSystem();
+/**
+ * What a run is for, as Settings show it. Each purpose has a model and an effort of its own, under
+ * its own keys, and neither stands in for the other.
+ */
+const PURPOSES = {
+  kb: {
+    title: "Knowledge bases",
+    description: "The agent that writes the wikis: generation, updates and compositions.",
+    model: "model",
+    effort: "effort",
+  },
+  ask: {
+    title: "Ask",
+    description: "The agent that answers questions. A chat can pick its own model and effort.",
+    model: "askModel",
+    effort: "askEffort",
+  },
+} as const satisfies Record<AgentPurpose, { title: string; description: string; model: keyof AppSettings; effort: keyof AppSettings }>;
+
+/** The model and the effort of one purpose, as two fields of a grid. */
+function ModelEffortFields({
+  purpose,
+  backendLabel,
+  saving,
+  onSave,
+  refreshing,
+  onRefresh,
+}: {
+  purpose: AgentPurpose;
+  backendLabel: string;
+  saving: boolean;
+  onSave: (patch: Partial<AppSettings>) => void;
+  /** The list of models is one for both purposes, and so is asking for it again. */
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
   const { data: settings } = useSettings();
-  const { data: connections = [] } = useConnections();
-  const [addOpen, setAddOpen] = useState(false);
   const models = useModels();
+  const keys = PURPOSES[purpose];
   const [customOpen, setCustomOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState("");
-
-  const check = useMutation({ mutationFn: api.agentCheck });
-  const save = useMutation({
-    mutationFn: (patch: Partial<AppSettings>) => api.saveSettings(patch),
-    onSuccess: (next, patch) => {
-      queryClient.setQueryData(["settings"], next);
-      if (patch.backend) {
-        // Another backend means another provider, another model list and other chat models.
-        check.reset();
-        setCustomOpen(false);
-        void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "settings" });
-      }
-    },
-    onError: (e) => toast.error("Could not save", { description: (e as Error).message }),
-  });
-  const refreshModels = useMutation({
-    mutationFn: () => api.models(true),
-    // Under the backend the list says it is of: the backend shown here may have changed while it loaded.
-    onSuccess: (list) => queryClient.setQueryData(["models", list.backend], list),
-    onError: (e) => toast.error("Could not refresh the models", { description: (e as Error).message }),
-  });
-  const backend = system?.backends.find((b) => b.id === (settings?.backend ?? system.backend));
-  const backendLabel = backend?.label ?? "the agent";
+  // Another backend has another list of models: an id being typed was meant for the one before.
+  useEffect(() => setCustomOpen(false), [settings?.backend]);
 
   // The stored model is one of the listed ones, or a custom id typed by hand (a provider-specific
   // id, for example). Until the list has loaded, a stored value is shown as it is.
-  const stored = settings?.model ?? "";
+  const stored = settings?.[keys.model] ?? "";
   const known = models.find(stored);
   const ungrouped = models.models.filter((m) => !m.group);
   const groups = [...new Set(models.models.flatMap((m) => (m.group ? [m.group] : [])))];
@@ -185,17 +196,17 @@ export function SettingsPage() {
   useEffect(() => {
     if (!customOpen) setCustomDraft(stored);
   }, [stored, customOpen]);
-  // The default effort is one of the levels of the model above; a level that model does not take is
-  // not applied to a run, so it is not shown as the choice, and it is cleared when the model changes.
-  const levels = models.effortsOf(null);
-  const storedEffort = settings?.effort ?? "";
+  // The effort is one of the levels of the model above; a level that model does not take is not
+  // applied to a run, so it is not shown as the choice, and it is cleared when the model changes.
+  const levels = models.effortsOf(stored);
+  const storedEffort = settings?.[keys.effort] ?? "";
   const effort = levels.includes(storedEffort) ? storedEffort : "";
   const saveModel = (model: string) => {
-    const next = model ? (models.find(model)?.efforts ?? []) : models.defaultEfforts;
-    save.mutate(!storedEffort || next.includes(storedEffort) ? { model } : { model, effort: "" });
+    const keepsEffort = !storedEffort || models.effortsOf(model).includes(storedEffort);
+    onSave(keepsEffort ? { [keys.model]: model } : { [keys.model]: model, [keys.effort]: "" });
   };
   const saveCustom = () => {
-    if (save.isPending) return;
+    if (saving) return;
     const next = customDraft.trim();
     if (next) {
       if (next !== stored) saveModel(next);
@@ -205,6 +216,181 @@ export function SettingsPage() {
     if (unlisted) saveModel("");
     setCustomOpen(false);
   };
+  const ask = purpose === "ask";
+
+  return (
+    <>
+      <Field
+        label="Model"
+        hint={`${ask ? "Answers in Ask, unless a chat picks its own model." : "Writes the knowledge bases."}${
+          models.isSuccess && models.models.length === 0
+            ? models.customAllowed
+              ? ` ${backendLabel} returned no list of models: choose Custom model id and type the one your provider offers.`
+              : ` ${backendLabel} returned no list of models.`
+            : // Said once, with the first of the two fields that show the same list.
+              ask
+              ? ""
+              : ` The list comes from ${backendLabel} on this machine.`
+        }`}
+      >
+        {/* min-w-0 twice: a select is as wide as its longest option unless it is told it may shrink. */}
+        <div className="flex min-w-0 gap-2">
+          {/* Not while a save is under way: after a change of backend the list is still the old backend's. */}
+          <Select
+            className="min-w-0 flex-1"
+            aria-label={`${keys.title}: model`}
+            value={selected}
+            disabled={!settings || saving}
+            onChange={(e) => {
+              if (e.target.value === CUSTOM_MODEL) {
+                setCustomDraft(known ? "" : stored);
+                setCustomOpen(true);
+              } else {
+                setCustomOpen(false);
+                saveModel(e.target.value);
+              }
+            }}
+          >
+            <option value="">{models.defaultModel ? `Default (${models.defaultModel})` : models.selectionRequired ? "Choose a model…" : "Default"}</option>
+            {unlisted && !isCustom && <option value={stored}>{stored}</option>}
+            {ungrouped.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+            {groups.map((group) => (
+              <optgroup key={group} label={group}>
+                {models.models
+                  .filter((m) => m.group === group)
+                  .map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+            {models.customAllowed && <option value={CUSTOM_MODEL}>Custom model id…</option>}
+          </Select>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Refresh the list of models"
+            title="Ask the backend for its models again"
+            disabled={!models.isSuccess || refreshing}
+            onClick={onRefresh}
+          >
+            <RefreshCw className={refreshing ? "animate-spin" : undefined} />
+          </Button>
+        </div>
+        {models.listError && (
+          <p className="flex gap-1.5 text-xs leading-relaxed text-muted-foreground">
+            <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
+            {models.listError}
+          </p>
+        )}
+        {models.selectionRequired && !stored && !isCustom && (
+          <p className="flex gap-1.5 text-xs leading-relaxed text-destructive">
+            <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+            {backendLabel} has no default model.{" "}
+            {ask
+              ? "A question can be answered only in a chat that picks its own model, until one is chosen here."
+              : "No knowledge base can be written until one is chosen here."}
+          </p>
+        )}
+        {isCustom && (
+          <Input
+            autoFocus={customOpen}
+            placeholder="Model id or alias"
+            aria-label={`${keys.title}: custom model id`}
+            readOnly={saving}
+            value={customDraft}
+            onChange={(e) => setCustomDraft(e.target.value)}
+            onBlur={saveCustom}
+            onKeyDown={(e) => e.key === "Enter" && saveCustom()}
+            spellCheck={false}
+            className="font-mono text-[13px]"
+          />
+        )}
+      </Field>
+      <Field
+        label="Effort"
+        hint={
+          levels.length > 0
+            ? `How much the model thinks before it ${ask ? "answers" : "writes"}. Higher levels are slower and use more tokens.${ask ? " A chat can pick its own level." : ""}`
+            : unlisted
+              ? `${backendLabel} lists no effort levels for a model that is not in its list, so it runs at its own default.`
+              : stored || models.defaultModel
+                ? "This model has no effort levels to choose from."
+                : `Choose a model to see its effort levels: the default model of ${backendLabel} is not known here.`
+        }
+      >
+        <Select
+          aria-label={`${keys.title}: effort`}
+          value={effort}
+          disabled={!settings || levels.length === 0 || saving}
+          onChange={(e) => onSave({ [keys.effort]: e.target.value })}
+        >
+          <option value="">Default (the model decides)</option>
+          {levels.map((level) => (
+            <option key={level} value={level}>
+              {effortLabel(level)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+    </>
+  );
+}
+
+export function SettingsPage() {
+  const queryClient = useQueryClient();
+  const { data: system } = useSystem();
+  const { data: settings } = useSettings();
+  const { data: connections = [] } = useConnections();
+  const models = useModels();
+  const [addOpen, setAddOpen] = useState(false);
+  const refreshModels = useMutation({
+    mutationFn: () => api.models(true),
+    // Under the backend the list says it is of: the backend shown here may have changed while it loaded.
+    onSuccess: (list) => queryClient.setQueryData(["models", list.backend], list),
+    onError: (e) => toast.error("Could not refresh the models", { description: (e as Error).message }),
+  });
+
+  // The knowledge bases and Ask each have a model and an effort, so each is checked; when the two
+  // are the same choice, one round trip says it for both. One after the other: a harness is not
+  // asked to start two sessions at once for a check.
+  const check = useMutation({
+    mutationFn: async () => {
+      // A stored level the model does not take is not applied to a run, so it makes no difference
+      // here either. Without the list of models nothing says which levels apply: compare as stored.
+      const applied = (model = "", effort = "") => (!models.isSuccess || models.effortsOf(model).includes(effort) ? effort : "");
+      const same =
+        settings?.model === settings?.askModel &&
+        applied(settings?.model, settings?.effort) === applied(settings?.askModel, settings?.askEffort);
+      const results: { purpose: AgentPurpose; label: string | null; result: AgentCheck }[] = [];
+      for (const purpose of same ? (["kb"] as const) : (["kb", "ask"] as const)) {
+        results.push({ purpose, label: same ? null : PURPOSES[purpose].title, result: await api.agentCheck(purpose) });
+      }
+      return results;
+    },
+    onError: (e) => toast.error("Could not run the agent check", { description: (e as Error).message }),
+  });
+  const save = useMutation({
+    mutationFn: (patch: Partial<AppSettings>) => api.saveSettings(patch),
+    onSuccess: (next, patch) => {
+      queryClient.setQueryData(["settings"], next);
+      // A check says something about the models it ran on, not about the ones chosen after it.
+      if (patch.backend || "model" in patch || "effort" in patch || "askModel" in patch || "askEffort" in patch) check.reset();
+      if (patch.backend) {
+        // Another backend means another provider, another model list and other chat models.
+        void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "settings" });
+      }
+    },
+    onError: (e) => toast.error("Could not save", { description: (e as Error).message }),
+  });
+  const backend = system?.backends.find((b) => b.id === (settings?.backend ?? system.backend));
+  const backendLabel = backend?.label ?? "the agent";
+  const failedCheck = check.data?.find(({ result }) => !result.ok && result.hint)?.result;
   const importGh = useMutation({
     mutationFn: api.importGhConnection,
     onSuccess: (conn) => {
@@ -296,28 +482,41 @@ export function SettingsPage() {
             </Button>
             <AnimatePresence mode="wait">
               {check.data && !check.isPending && (
-                <motion.div key={String(check.data.ok)} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} className="flex min-w-0 items-center gap-2 text-sm">
-                  {check.data.ok ? (
-                    <>
-                      <CheckCircle2 className="size-4 shrink-0 text-success" />
-                      <span>
-                        Agent is ready: <b>{check.data.model}</b>, {backendLabel} {check.data.version}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <CircleAlert className="size-4 shrink-0 text-destructive" />
-                      <span className="text-destructive">{check.data.error}</span>
-                    </>
-                  )}
+                <motion.div
+                  key={check.data.map(({ purpose, result }) => `${purpose}:${result.ok}`).join()}
+                  initial={{ opacity: 0, x: -6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  className="grid min-w-0 gap-1 text-sm"
+                >
+                  {check.data.map(({ purpose, label, result }) => (
+                    <div key={purpose} className="flex min-w-0 items-center gap-2">
+                      {result.ok ? (
+                        <>
+                          <CheckCircle2 className="size-4 shrink-0 text-success" />
+                          <span>
+                            {label ? `${label}: ready, ` : "Agent is ready: "}
+                            <b>{result.model}</b>, {backendLabel} {result.version}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <CircleAlert className="size-4 shrink-0 text-destructive" />
+                          <span className="text-destructive">
+                            {label ? `${label}: ` : ""}
+                            {result.error}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ))}
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
-          {check.data && !check.data.ok && check.data.hint && (
+          {failedCheck?.hint && (
             <p className="mt-3 rounded-xl bg-muted/60 px-4 py-3 text-[12.5px] leading-relaxed text-muted-foreground">
               {/* The hint comes from the backend as plain text with `code` spans. */}
-              {check.data.hint.split("`").map((piece, i) =>
+              {failedCheck.hint.split("`").map((piece, i) =>
                 i % 2 ? (
                   <code key={i} className="font-mono">
                     {piece}
@@ -329,125 +528,27 @@ export function SettingsPage() {
             </p>
           )}
 
-          <div className="mt-6 grid gap-4 border-t pt-5 sm:grid-cols-2">
-            <Field
-              label="Model"
-              hint={`Writes the knowledge bases and answers in Ask, unless a chat picks its own model. ${
-                models.isSuccess && models.models.length === 0
-                  ? models.customAllowed
-                    ? `${backendLabel} returned no list of models: choose Custom model id and type the one your provider offers.`
-                    : `${backendLabel} returned no list of models.`
-                  : `The list comes from ${backendLabel} on this machine.`
-              }`}
-            >
-              {/* min-w-0 twice: a select is as wide as its longest option unless it is told it may shrink. */}
-              <div className="flex min-w-0 gap-2">
-              {/* Not while a save is under way: after a change of backend the list is still the old backend's. */}
-              <Select
-                className="min-w-0 flex-1"
-                aria-label="Model"
-                value={selected}
-                disabled={!settings || save.isPending}
-                onChange={(e) => {
-                  if (e.target.value === CUSTOM_MODEL) {
-                    setCustomDraft(known ? "" : stored);
-                    setCustomOpen(true);
-                  } else {
-                    setCustomOpen(false);
-                    saveModel(e.target.value);
-                  }
-                }}
-              >
-                <option value="">
-                  {models.defaultModel ? `Default (${models.defaultModel})` : models.selectionRequired ? "Choose a model…" : "Default"}
-                </option>
-                {unlisted && !isCustom && <option value={stored}>{stored}</option>}
-                {ungrouped.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-                {groups.map((group) => (
-                  <optgroup key={group} label={group}>
-                    {models.models
-                      .filter((m) => m.group === group)
-                      .map((m) => (
-                        <option key={m.value} value={m.value}>
-                          {m.label}
-                        </option>
-                      ))}
-                  </optgroup>
-                ))}
-                {models.customAllowed && <option value={CUSTOM_MODEL}>Custom model id…</option>}
-              </Select>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label="Refresh the list of models"
-                  title="Ask the backend for its models again"
-                  disabled={!models.isSuccess || refreshModels.isPending}
-                  onClick={() => refreshModels.mutate()}
-                >
-                  <RefreshCw className={refreshModels.isPending ? "animate-spin" : undefined} />
-                </Button>
+          <div className="mt-6 grid gap-6 border-t pt-5">
+            {(["kb", "ask"] as const).map((purpose) => (
+              <div key={purpose}>
+                <h3 className="text-sm font-semibold">{PURPOSES[purpose].title}</h3>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{PURPOSES[purpose].description}</p>
+                <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                  <ModelEffortFields purpose={purpose} backendLabel={backendLabel} saving={save.isPending} onSave={save.mutate} refreshing={refreshModels.isPending} onRefresh={() => refreshModels.mutate()} />
+                  {purpose === "kb" && (
+                    <Field label="Parallel jobs" hint="How many repositories are processed at once.">
+                      <Select aria-label="Parallel jobs" value={settings?.maxConcurrentJobs ?? 2} onChange={(e) => save.mutate({ maxConcurrentJobs: Number(e.target.value) })}>
+                        {[1, 2, 3, 4, 6, 8].map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  )}
+                </div>
               </div>
-              {models.listError && (
-                <p className="flex gap-1.5 text-xs leading-relaxed text-muted-foreground">
-                  <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
-                  {models.listError}
-                </p>
-              )}
-              {models.selectionRequired && !stored && !isCustom && (
-                <p className="flex gap-1.5 text-xs leading-relaxed text-destructive">
-                  <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-                  {backendLabel} has no default model. Nothing can be generated or answered until one is chosen here.
-                </p>
-              )}
-              {isCustom && (
-                <Input
-                  autoFocus={customOpen}
-                  placeholder="Model id or alias"
-                  aria-label="Custom model id"
-                  readOnly={save.isPending}
-                  value={customDraft}
-                  onChange={(e) => setCustomDraft(e.target.value)}
-                  onBlur={saveCustom}
-                  onKeyDown={(e) => e.key === "Enter" && saveCustom()}
-                  spellCheck={false}
-                  className="font-mono text-[13px]"
-                />
-              )}
-            </Field>
-            <Field
-              label="Effort"
-              hint={
-                levels.length > 0
-                  ? "How much the model thinks before it answers. Higher levels are slower and use more tokens. Applies to knowledge bases and to Ask, unless a chat picks its own level."
-                  : unlisted
-                    ? `${backendLabel} lists no effort levels for a model that is not in its list, so it runs at its own default.`
-                    : stored || models.defaultModel
-                      ? "This model has no effort levels to choose from."
-                      : `Choose a model to see its effort levels: the default model of ${backendLabel} is not known here.`
-              }
-            >
-              <Select aria-label="Effort" value={effort} disabled={!settings || levels.length === 0 || save.isPending} onChange={(e) => save.mutate({ effort: e.target.value })}>
-                <option value="">Default (the model decides)</option>
-                {levels.map((level) => (
-                  <option key={level} value={level}>
-                    {effortLabel(level)}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Parallel jobs" hint="How many repositories are processed at once.">
-              <Select value={settings?.maxConcurrentJobs ?? 2} onChange={(e) => save.mutate({ maxConcurrentJobs: Number(e.target.value) })}>
-                {[1, 2, 3, 4, 6, 8].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            ))}
           </div>
         </Section>
 

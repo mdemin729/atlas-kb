@@ -165,9 +165,10 @@ async function generated(id: string, lists = ORDERS_API) {
 }
 
 // Every test starts from the same Settings and an empty script, whatever the one before it left.
+// Ask has a model and an effort of its own there, and no job may run on them.
 beforeEach(() => {
   script.length = 0;
-  saveSettings({ backend: "claude", model: "model-a", effort: "high", maxConcurrentJobs: 2 });
+  saveSettings({ backend: "claude", model: "model-a", effort: "high", askModel: "model-of-ask", askEffort: "low", maxConcurrentJobs: 2 });
 });
 
 // ------------------------------------------------------------------ tests
@@ -343,7 +344,7 @@ test("broken diagrams and invalid interface lists go back to the agent, on the b
       write(run, "index.md", page("Repairs", "A wiki that needs two repairs", BROKEN_DIAGRAM));
       write(run, "interfaces.md", interfaces("  - kind: queue\n    name: orders.created", "  []"));
       // Settings change while the job is running: the passes that follow must not notice.
-      saveSettings({ backend: "opencode", model: "other/model", effort: "max" });
+      saveSettings({ backend: "opencode", model: "other/model", effort: "max", askModel: "other/ask", askEffort: "min" });
       return { text: "Wrote the wiki.", costUsd: 1, tokens: { input: 1000, output: 100 }, numTurns: 10 };
     },
     (run) => {
@@ -425,6 +426,14 @@ test("a job records the agent it ran on: the backend, the model the backend name
   script.push(wiki());
   const again = await ended(enqueue(kb("named"), "generate"));
   assert.deepEqual([again.backend, again.model, again.effort], ["claude", "model-b", "low"]);
+
+  // With nothing chosen for knowledge bases, the backend's default writes them: what is chosen for
+  // Ask is not a fallback.
+  saveSettings({ model: "", effort: "" });
+  script.push(wiki());
+  const byDefault = await ended(enqueue(kb("named"), "generate"));
+  assert.deepEqual([calls.at(-1)!.model, calls.at(-1)!.effort], [null, null]);
+  assert.deepEqual([byDefault.backend, byDefault.model, byDefault.effort], ["claude", "the-default", null]);
 
   // Jobs from before the agent was recorded have it only in their log.
   const old = ["Agent started (model claude-old-1, xhigh effort)", "Agent started (model provider/some model)", "Fetching repository acme/nothing"].map((line) => {

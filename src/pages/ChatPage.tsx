@@ -167,13 +167,13 @@ function ScopePicker({ kbs, scope, onChange }: { kbs: Kb[]; scope: string[]; onC
   );
 }
 
-/** Which model answers in this chat: the one from Settings, or one picked for this conversation. */
+/** Which model answers in this chat: the one Settings have for Ask, or one picked for this conversation. */
 function ModelPicker({ model, onChange }: { model: string | null; onChange: (model: string | null) => void }) {
   const [open, setOpen] = useState(false);
   const models = useModels();
   const { data: settings } = useSettings();
-  const inherited = settings?.model
-    ? (models.find(settings.model)?.label ?? settings.model)
+  const inherited = settings?.askModel
+    ? (models.find(settings.askModel)?.label ?? settings.askModel)
     : (models.defaultModel ?? (models.selectionRequired ? "No model chosen" : "Default model"));
   const current = model ? models.find(model) : undefined;
   const label = model ? (current?.label ?? model) : inherited;
@@ -229,7 +229,7 @@ function ModelPicker({ model, onChange }: { model: string | null; onChange: (mod
 }
 
 /**
- * How hard the model thinks in this chat: the level from Settings, or one picked for this
+ * How hard the model thinks in this chat: the level Settings have for Ask, or one picked for this
  * conversation. `levels` are the ones the chat's model takes; a model without levels has no picker.
  */
 function EffortPicker({ effort, levels, onChange }: { effort: string | null; levels: string[]; onChange: (effort: string | null) => void }) {
@@ -238,7 +238,7 @@ function EffortPicker({ effort, levels, onChange }: { effort: string | null; lev
   if (levels.length === 0) return null;
   // A level the model does not take is not applied, so it is not shown as the choice either.
   const own = effort && levels.includes(effort) ? effort : null;
-  const fromSettings = settings?.effort && levels.includes(settings.effort) ? settings.effort : null;
+  const fromSettings = settings?.askEffort && levels.includes(settings.askEffort) ? settings.askEffort : null;
   const inherited = fromSettings ? effortLabel(fromSettings) : "The model's default";
   const label = own ? effortLabel(own) : fromSettings ? effortLabel(fromSettings) : "Default effort";
   const pick = (value: string | null) => {
@@ -309,6 +309,9 @@ export function ChatPage() {
   const [newModel, setNewModel] = useState<string | null>(null);
   const [newEffort, setNewEffort] = useState<string | null>(null);
   const models = useModels();
+  const { data: settings } = useSettings();
+  /** The levels of the model that answers: the chat's own, otherwise the one Settings have for Ask. */
+  const effortsOf = (own: string | null) => models.effortsOf(own || settings?.askModel);
   const [pending, setPending] = useState<Pending | null>(null);
   const [listCollapsed, setListCollapsed] = usePersistentFlag("atlas.chat.list.collapsed");
   const abort = useRef<AbortController | null>(null);
@@ -417,7 +420,7 @@ export function ChatPage() {
   };
   const setModel = (next: string | null) => {
     // An effort picked for the previous model goes with it, unless the new model takes it too.
-    const keepsEffort = !effort || models.effortsOf(next).includes(effort);
+    const keepsEffort = !effort || effortsOf(next).includes(effort);
     if (!chatId) {
       setNewModel(next);
       if (!keepsEffort) setNewEffort(null);
@@ -605,7 +608,7 @@ export function ChatPage() {
               <div className="flex min-w-0 items-center gap-0.5">
                 <ScopePicker kbs={kbs} scope={scope} onChange={setScope} />
                 <ModelPicker model={model} onChange={setModel} />
-                <EffortPicker effort={effort} levels={models.effortsOf(model)} onChange={setEffort} />
+                <EffortPicker effort={effort} levels={effortsOf(model)} onChange={setEffort} />
               </div>
               {pending || remoteBusy ? (
                 <Button size="icon" variant="secondary" className="size-8 rounded-full" onClick={() => chatId && void api.stopChat(chatId)} aria-label="Stop">

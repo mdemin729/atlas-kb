@@ -166,7 +166,40 @@ export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------------------------------------------------------------- settings
 
-const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", maxConcurrentJobs: 2 };
+const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2 };
+
+/**
+ * The settings that are in a backend's own words. The value of the active backend is under the plain
+ * key, and the one last used with another backend is kept under `<key>.<backend>`.
+ */
+const PER_BACKEND = ["model", "effort", "askModel", "askEffort"] as const;
+
+/**
+ * Ask had no model and effort of its own at first: it used the ones that write the knowledge bases.
+ * A database from that time gets them as its first choice for Ask, for every backend that has one,
+ * so that answers keep coming from the model they came from. It happens once: the `askModel` row is
+ * written here even when there is nothing to carry over, and is what says it was done. (The copy
+ * kept for the active backend may be older than its plain key; it is written again before it is read.)
+ */
+export function seedAskSettings(): void {
+  const has = db.prepare("SELECT 1 FROM settings WHERE key = ?");
+  if (has.get("askModel")) return;
+  const insert = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)");
+  // All of it or none: a server stopped halfway must not leave the mark without the effort levels.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const [from, to] of [["model", "askModel"], ["effort", "askEffort"]] as const) {
+      const rows = db.prepare("SELECT key, value FROM settings WHERE key = ? OR key LIKE ?").all(from, `${from}.%`) as Row[];
+      for (const row of rows) insert.run(to + row.key.slice(from.length), row.value);
+      insert.run(to, JSON.stringify(""));
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+seedAskSettings();
 
 export function getSettings(): AppSettings {
   const rows = db.prepare("SELECT key, value FROM settings").all() as Row[];
@@ -183,9 +216,9 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
   const next = { ...patch };
   if (next.backend && next.backend !== before.backend) {
     // A model and an effort level are written in their backend's own notation, so each backend
-    // keeps its own choice: the current one is put aside and the one last used with the new
-    // backend comes back, unless the same change names another.
-    for (const key of ["model", "effort"] as const) {
+    // keeps its own choices, for the knowledge bases and for Ask: the current one is put aside and
+    // the one last used with the new backend comes back, unless the same change names another.
+    for (const key of PER_BACKEND) {
       stmt.run(`${key}.${before.backend}`, JSON.stringify(before[key]));
       if (next[key] !== undefined) continue;
       const kept = db.prepare("SELECT value FROM settings WHERE key = ?").get(`${key}.${next.backend}`) as Row | undefined;

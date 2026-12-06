@@ -14,12 +14,12 @@ export function sortEfforts(levels: Iterable<string>): string[] {
   return [...new Set(levels)].sort((a, b) => rank(a) - rank(b));
 }
 
-/** What a run asks for: one level, or several in order of preference (a chat's own, then the one from Settings). */
+/** What a run asks for: one level, or several in order of preference (a chat's own, then the one Settings have for Ask). */
 export type EffortChoice = string | readonly string[] | null | undefined;
 
 /**
  * The level a run applies: the first one asked for that the model takes, and none when there is no
- * such level. Settings hold one default for every model, and a chat may keep a level from the model
+ * such level. Settings hold a level next to a model that may since have changed, and a chat may keep a level from the model
  * it had before, so a level that does not fit is an ordinary case: the next one is tried, and
  * without one the model runs at its own default.
  */

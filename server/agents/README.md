@@ -77,7 +77,7 @@ This page is the checklist for adding another backend and the table of how the e
    it has none) and the list those of the default model (`defaultEfforts`). Take them from the harness
    when it reports them; the pickers in Settings and Ask show exactly this.
 5. **Implement `check`, `describeProvider` and `version`.** `check` is a one-turn round trip with a
-   deadline, at the effort a run would use, that returns the error and a hint instead of throwing; the other two are cheap and are
+   deadline, at the model and effort it is handed (those chosen for the knowledge bases or those for Ask), that returns the error and a hint instead of throwing; the other two are cheap and are
    called for every backend when Settings opens.
 6. **Implement `disposeSession`** if a session holds memory or storage that would otherwise stay.
 7. **Take the provider from the environment.** No credentials, login flow or model id in code. Put
