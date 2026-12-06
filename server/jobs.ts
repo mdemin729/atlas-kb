@@ -430,7 +430,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   const repoDir = path.join(REPO_DIR, kb.id);
 
   emit(job.id, { kind: "phase", message: `Fetching repository ${parsed.path}` });
-  const conn = kb.connectionId ? connections.get(kb.connectionId) : connections.findByHost(parsed.host);
+  const conn = connections.forHost(parsed.host, kb.connectionId);
   const tokenEnc = conn && connections.tokenEnc(conn.id);
   const env = conn && tokenEnc ? gitAuthEnv(conn.provider, parsed.host, decrypt(tokenEnc)) : undefined;
   const synced = await syncRepo({ url: parsed.url, dir: repoDir, branch: kb.branch, env });

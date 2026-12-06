@@ -15,6 +15,8 @@ only what you would otherwise get wrong.
 | Run the tests (no model calls, under half a minute) | `npm test` |
 | Run the lock-down test with real models (costs usage) | `npm run test:live` |
 | Benchmark the knowledge bases against plain checkouts (costs usage) | `npm run bench -- <command>` |
+| Back up the installation into a new folder (the server may run) | `npm run backup -- [folder]` |
+| Restore a backup (stop the server first) | `npm run restore -- <folder> [--replace]` |
 | Build the web app into `dist/` | `npm run build` |
 | Serve API plus the built web app on :4317 | `npm start` |
 
@@ -27,7 +29,9 @@ backend's sandbox configuration, the Google ADK loop with a scripted model, Open
 replayed from fixtures, what Settings and chats keep per backend, which model and effort an answer in Ask is written with
 (`test/chat.test.ts`, with a script in place of a backend's `run`), the routes Settings are saved and
 checked through (`test/routes.test.ts`, which asks `app` of `server/index.ts` without a port: that file
-starts the server only when node is started with it), and who may call the MCP endpoint.
+starts the server only when node is started with it), who may call the API and the MCP endpoint
+(`test/access.test.ts`, `test/mcp.test.ts`), and backup and restore (`test/backup.test.ts`, where every
+case restores a backup into the installation it was made of).
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
 what a restart does is tried by leaving rows in the database as a stopped server would. A change in
@@ -46,7 +50,8 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   for adding a backend. `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
   `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
-  relationship graph behind it.
+  relationship graph behind it. `backup.ts` writes and restores backups (`backup-cli.ts` is its command
+  line), and `access.ts` decides which browser requests the server answers at all.
 - `test/` — tests of the server (`*.test.ts`), their shared fixture of a hostile repository
   (`fixture.ts`), and `live/` for the ones that call a model.
 - `bench/` — the benchmark of the knowledge bases themselves: the same questions answered by a session
@@ -161,7 +166,23 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   directly, or the supervisor without `detached`, leaves an orphan server on Windows after every restart.
 - **Access tokens stay on the server.** They are stored encrypted, never returned by an API response, and
   reach git only through `GIT_CONFIG_*` environment variables — never in a URL, a command line or a clone's
-  config.
+  config. A token goes only to the host its connection was made for: take the connection of a repository
+  from `connections.forHost`, never from `connections.get` with the id a knowledge base or a request names.
+- **The API is not for other web pages.** It has no login, so `pageRefusal` in `server/access.ts` (the
+  Origin and Host check, shared with the MCP endpoint) stands before every `/api` route. Keep a new route
+  under `/api`, or give it the same check.
+- **A backup is records, not a database, and a restore reads it as untrusted input.** `server/backup.ts`
+  reads and writes the database only through `archive` in `server/db.ts`: plain records with nothing of
+  SQLite in them, so another engine implements those functions and still reads old backups. The format
+  grows by adding: a new column that must survive a restore is added to its entity in `ARCHIVE`, an older
+  backup simply lacks it, and a field is never renamed. Raise `BACKUP_FORMAT_VERSION` only for a change an
+  older reader would get wrong. A restore must keep four properties, each with a case in
+  `test/backup.test.ts`: no record may start work (unfinished jobs come back as failed, or
+  `resumeInterrupted` pays for their agents), every id that becomes a folder name is checked (folders are
+  removed by name), nothing is replaced before every file matched its hash, and every field the app reads
+  without looking twice has a shape in `SHAPES` (a JSON column, and anything that reaches git as an
+  argument: a new column of that kind gets one too). Connections, tokens and
+  the key are never in a backup.
 - **One Mermaid version for both sides.** The server validates diagrams with the same `mermaid` package the
   browser renders with (`@streamdown/mermaid` depends on 11.x and must dedupe to the top-level install).
   Check `npm ls mermaid` after touching dependencies.

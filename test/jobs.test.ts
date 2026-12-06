@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, beforeEach, mock, test } from "node:test";
@@ -11,7 +11,8 @@ import { AgentError, type AgentResult, type AgentRun } from "../server/agent.ts"
 import { claudeBackend } from "../server/agents/claude.ts";
 import { opencodeBackend } from "../server/agents/opencode.ts";
 import { KB_DIR, REPO_DIR, STAGING_DIR } from "../server/config.ts";
-import { jobs, kbs, saveSettings } from "../server/db.ts";
+import { connections, jobs, kbs, saveSettings } from "../server/db.ts";
+import { diffSummary } from "../server/git.ts";
 import { cancel, enqueue, MAX_STARTS, recordAgentOfOldJobs, resumeInterrupted } from "../server/jobs.ts";
 
 // The job pipeline from the queue to the published wiki, with everything real except the agent:
@@ -227,6 +228,57 @@ test("a generation clones the repository, runs the agent in the clone and publis
     "Pages in the knowledge base: 3",
     "Done",
   ]);
+});
+
+test("a clone of another repository is replaced, not fetched under the name of this one", async () => {
+  await generated("payments");
+  const ledger = makeRemote("ledger");
+  const sha = ledger.commit({ "README.md": "# Ledger\n", "src/ledger.js": "export const entries = [];\n" }, "First commit");
+  // As a restored backup can leave it: the record of one repository beside the clone of another under its id.
+  cpSync(path.join(REPO_DIR, "payments"), path.join(REPO_DIR, "ledger"), { recursive: true });
+
+  script.push(wiki());
+  const job = await ended(enqueue(repoKb("ledger"), "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.equal(kb("ledger").commitSha, sha);
+  assert.ok(existsSync(path.join(REPO_DIR, "ledger", "src", "ledger.js")), "the agent reads the repository the knowledge base names");
+  assert.equal(existsSync(path.join(REPO_DIR, "ledger", "src", "app.js")), false);
+});
+
+test("a knowledge base gets no token of a connection that was made for another host", async () => {
+  // Not something that can be decrypted: a job that reaches for this token fails.
+  const stored = (host: string) => connections.create({ provider: "github", host, label: host, username: "someone", tokenEnc: "not-an-encrypted-token", tokenHint: "oken" });
+  const remote = makeRemote("vault");
+  remote.commit({ "README.md": "# Vault\n" }, "First commit");
+
+  const foreign = stored("other.test");
+  kbs.create({ id: "vault", kind: "repo", title: "vault", repoUrl: remote.url, provider: "git", connectionId: foreign.id });
+  script.push(wiki());
+  const job = await ended(enqueue(kb("vault"), "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+
+  // And the job does reach for the token of a connection that is for its host.
+  const own = stored("git.test");
+  try {
+    const failed = await ended(enqueue(kb("vault"), "generate"));
+    assert.equal(failed.status, "failed");
+  } finally {
+    connections.remove(own.id);
+    connections.remove(foreign.id);
+  }
+});
+
+test("what is not a commit hash is never handed to git as one", async () => {
+  const { sha } = await generated("audit");
+  const victim = path.join(trees, "victim.txt");
+  writeFileSync(victim, "still here");
+  const clone = path.join(REPO_DIR, "audit");
+
+  assert.equal(await diffSummary(clone, `--output=${victim}`, sha), null);
+  assert.equal(await diffSummary(clone, sha, `--output=${victim}`), null);
+  assert.equal(await diffSummary(clone, "HEAD", sha), null);
+  assert.equal(readFileSync(victim, "utf8"), "still here");
+  assert.deepEqual(await diffSummary(clone, sha, sha.slice(0, 10)), { files: [], commits: [], truncated: false });
 });
 
 test("an update calls no model without new commits, and with them hands the agent the old pages and the changes", async () => {

@@ -147,6 +147,16 @@ export function removeKbIndex(id: string) {
   db.prepare("DELETE FROM kb_index_state WHERE kb_id = ?").run(id);
 }
 
+/**
+ * Forgets the index of every knowledge base, so that `syncIndex` builds it again from the files.
+ * For when the files were replaced as a whole (a restored backup): the stamp of a knowledge base
+ * says when it was generated, not what its files are.
+ */
+export function resetIndex() {
+  db.exec("DELETE FROM kb_sections; DELETE FROM kb_interfaces;");
+  db.prepare("DELETE FROM kb_index_state WHERE kb_id <> ?").run(SCHEMA_KEY);
+}
+
 /** Rebuilds the index rows of one knowledge base from its files. */
 export async function indexKb(id: string): Promise<number> {
   const kb = kbs.get(id);

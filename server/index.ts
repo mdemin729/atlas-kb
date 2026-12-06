@@ -10,6 +10,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
 import type { AgentPurpose, KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
+import { pageRefusal } from "./access.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
 import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
@@ -44,6 +45,15 @@ app.onError((err, c) => {
   if (err instanceof z.ZodError) return c.json({ error: err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") }, 400);
   console.error(err);
   return c.json({ error: err.message || "Internal error" }, 500);
+});
+
+// The API has no login: it is for the app's own page and for programs on this machine. Another web
+// page must not reach it through a visitor's browser, neither to read (the wikis, the chats) nor to
+// change anything (start a job that costs usage, add a repository).
+app.use("/api/*", async (c, next) => {
+  const refused = pageRefusal(c.req.raw);
+  if (refused) return c.json({ error: refused.message }, refused.status);
+  await next();
 });
 
 const slugify = (text: string) =>
@@ -218,7 +228,7 @@ app.post("/api/kbs/repos", async (c) => {
       skipped.push({ url: parsed.url, reason: "A knowledge base for this repository already exists" });
       continue;
     }
-    const conn = item.connectionId ? connections.get(item.connectionId) : connections.findByHost(parsed.host);
+    const conn = connections.forHost(parsed.host, item.connectionId);
     const kb = kbs.create({
       id: uniqueId(parsed.name, parsed.path),
       kind: "repo",

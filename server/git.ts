@@ -80,7 +80,10 @@ export async function syncRepo(opts: {
   env?: Record<string, string>;
 }): Promise<SyncResult> {
   const { url, dir, env } = opts;
-  if (existsSync(path.join(dir, ".git"))) {
+  // A folder may hold the clone of another repository: the knowledge base came from a backup, or
+  // its folder was put there by hand. Such a clone is replaced, never fetched under this name.
+  const cloneOf = existsSync(path.join(dir, ".git")) ? await git(["config", "--get", "remote.origin.url"], { cwd: dir }).catch(() => null) : null;
+  if (cloneOf === `${url}.git`) {
     try {
       const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir });
       await git(["fetch", "--prune", "origin"], { cwd: dir, env });
@@ -102,6 +105,9 @@ export async function syncRepo(opts: {
   };
 }
 
+/** Whether a text is a commit hash, whole or abbreviated, and so cannot be read by git as an option or a path. */
+export const isCommitSha = (text: string) => /^[0-9a-f]{7,64}$/i.test(text);
+
 export interface DiffSummary {
   /** Lines of `git diff --name-status`, e.g. "M\tsrc/app.ts". */
   files: string[];
@@ -112,6 +118,8 @@ export interface DiffSummary {
 
 /** What changed between the commit a wiki was built from and the current one; null if it cannot be computed. */
 export async function diffSummary(dir: string, fromSha: string, toSha: string): Promise<DiffSummary | null> {
+  // Both are handed to git as arguments, and a record may say anything: only a commit hash is one.
+  if (!isCommitSha(fromSha) || !isCommitSha(toSha)) return null;
   try {
     const names = await git(["diff", "--name-status", "--no-renames", fromSha, toSha], { cwd: dir });
     const log = await git(["log", "--no-merges", "--format=%h %s", "-n", "40", `${fromSha}..${toSha}`], { cwd: dir });

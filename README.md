@@ -140,7 +140,40 @@ Public repositories need nothing. For private ones add a connection in Settings:
 (GitHub fine-grained PAT with *Contents: Read* and *Metadata: Read*; GitLab PAT with `read_api` and
 `read_repository`). Self-hosted hosts are supported. Tokens are verified, stored encrypted (AES-256-GCM),
 never returned to the browser, and handed to git through `GIT_CONFIG_*` environment variables scoped to one
-host, so they never land in a clone's config, a URL or a process list.
+host, so they never land in a clone's config, a URL or a process list. A token goes only to the host its
+connection was added for, whichever connection a knowledge base names.
+
+### Backup and restore
+
+```bash
+npm run backup                          # into data/backups/atlas-backup-<time>; the server may be running
+npm run backup -- /path/to/new-folder   # or into a folder of your choice
+npm run restore -- /path/to/backup      # into an empty installation; stop the server first
+npm run restore -- /path/to/backup --replace
+```
+
+A backup is a folder with everything that cannot be made again: the wikis (`kbs/<kb-id>/`, the Markdown
+pages and `kb.json`) and the records of the database as JSON lines (`db/<entity>.ndjson`: knowledge bases,
+jobs with their logs, chats, settings), plus a `manifest.json` with the format version and the SHA-256 of
+every wiki file. It is always whole. That is a few megabytes, because what is large can be made again and is
+left out: the clones are fetched when a knowledge base is next updated, and the search index is built from
+the restored files.
+
+A backup holds no access token and no key. Connections stay with the installation they were added to: after
+a restore on another machine, add them again in Settings, and the repositories of their host use them.
+
+Restoring replaces the knowledge bases, jobs, chats and settings of an installation with the ones of the
+backup. An installation that has any is replaced only with `--replace`, and is backed up first (into
+`data/backups/before-restore-<time>`). Every file is checked against the manifest before anything is
+replaced, and every record against what the app can read: a backup may come from another machine, so it is
+not taken at its word. A job that was unfinished when the backup was made comes back as failed, so restoring
+never starts an agent. A file whose name not every system can store (`aux.md`, or `API.md` beside `api.md`)
+is left out of a backup, with a warning. A chat keeps its messages; with Claude Code and OpenCode its agent starts without the memory
+of them, because those sessions are kept by the harness, not by Atlas.
+
+Do not copy `data/atlas.db` instead: while the server runs, the newest writes are in `atlas.db-wal` beside
+it. The backup does not depend on SQLite: it is read and written through `archive` in `server/db.ts`, so it
+would also be the way to another database engine.
 
 ## How it works
 
@@ -350,10 +383,14 @@ works; it says nothing about how the wikis of different models compare.
 
 ## Proof-of-concept limits
 
-- Single user, bound to `127.0.0.1`, no login for the web UI and its API. The MCP endpoint refuses browser
-  cross-origin requests and unexpected `Host` headers, and asks for a token once one is set
-  (`ATLAS_MCP_TOKEN`); a server that listens beyond loopback keeps it closed without one. The token is one
-  shared secret, not an account per agent.
+- Single user, bound to `127.0.0.1`, no login for the web UI and its API. The API and the MCP endpoint
+  refuse browser cross-origin requests and, while the server listens on loopback, unexpected `Host` headers,
+  so another web page cannot reach them through your browser. (Beyond loopback any `Host` is expected, and a
+  page whose name was pointed at the server passes that check.) The MCP endpoint also asks for a token once one is set (`ATLAS_MCP_TOKEN`), and a
+  server that listens beyond loopback keeps it closed without one. The token is one shared secret, not an
+  account per agent. The API has no token: beyond loopback it is open to every program that can reach it.
+- Backup and restore are commands, not part of the UI, and a restore needs the server stopped. A backup is
+  a folder; there is no archive file to upload or download, and no export of a single knowledge base.
 - The job queue lives in the server process, and an agent run cannot be handed to another process. After a
   restart the queued jobs are still queued, and a job that was running starts again from the beginning,
   which pays for its agent again. A job is started three times at most; then it fails and can be started by

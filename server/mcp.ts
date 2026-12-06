@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import { templateName } from "../shared/templates.ts";
 import type { Kb } from "../shared/types.ts";
+import { isLoopbackOnly, pageRefusal } from "./access.ts";
 import { HOST, MCP_TOKEN } from "./config.ts";
 import { kbs } from "./db.ts";
 import { hierarchy, kbDir, listPages, readPage } from "./kb.ts";
@@ -412,14 +413,6 @@ const rpcError = (status: number, message: string) =>
     { status, headers: status === 401 ? { "WWW-Authenticate": "Bearer" } : undefined },
   );
 
-const hostnameOf = (host: string) => {
-  try {
-    return new URL(`http://${host}`).hostname;
-  } catch {
-    return "";
-  }
-};
-
 /** Where the server listens and the secret a caller must present; the defaults are the server's own. */
 export interface McpAccess {
   host: string;
@@ -443,11 +436,9 @@ const sameSecret = (given: string, expected: string) => {
  * the token when one is set, and a server that listens beyond loopback serves nobody without one.
  */
 export function mcpRefusal(request: Request, access: McpAccess = { host: HOST, token: MCP_TOKEN }): { status: 401 | 403; message: string } | null {
-  const host = request.headers.get("host") ?? "";
-  const origin = request.headers.get("origin");
-  if (origin && URL.parse(origin)?.host !== host) return { status: 403, message: "Cross-origin requests are not allowed." };
-  const loopbackOnly = ["127.0.0.1", "localhost", "::1"].includes(access.host);
-  if (loopbackOnly && !["127.0.0.1", "localhost", "[::1]"].includes(hostnameOf(host))) return { status: 403, message: "Unexpected Host header." };
+  const fromPage = pageRefusal(request, access.host);
+  if (fromPage) return fromPage;
+  const loopbackOnly = isLoopbackOnly(access.host);
   if (!access.token) {
     return loopbackOnly
       ? null

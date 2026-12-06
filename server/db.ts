@@ -229,6 +229,106 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
   return getSettings();
 }
 
+// ----------------------------------------------------------------- archive
+
+// What a backup carries of the database (server/backup.ts), as plain records: a name and a string,
+// a number or null per field, with nothing of SQLite in them. A backup is read and written only
+// through `archive`, so another database engine has these functions to implement and reads the
+// backups made before it.
+//
+// The format grows by adding: a field that is new is added to the list of its entity, and a record
+// from an older backup simply does not have it and gets the column's default. A field is never
+// renamed or given another meaning. Connections are not carried: a token is readable only with the
+// key of the installation it was entered on.
+
+const ARCHIVE = {
+  settings: { fields: ["key", "value"], order: "key" },
+  kbs: {
+    fields: [
+      "id", "kind", "title", "description", "status", "repo_url", "provider", "connection_id", "branch", "commit_sha",
+      "sources", "focus", "template", "page_count", "created_at", "updated_at", "generated_at", "last_error",
+    ],
+    order: "id",
+  },
+  jobs: {
+    fields: [
+      "id", "kb_id", "kb_title", "type", "status", "created_at", "started_at", "finished_at", "error", "cost_usd",
+      "input_tokens", "output_tokens", "num_turns", "summary", "starts", "backend", "model", "effort",
+    ],
+    order: "created_at, rowid",
+  },
+  job_events: { fields: ["job_id", "seq", "ts", "kind", "message", "tool", "detail"], order: "job_id, seq" },
+  chats: { fields: ["id", "title", "scope", "model", "effort", "backend", "agent_session_id", "created_at", "updated_at"], order: "created_at, rowid" },
+  chat_messages: {
+    fields: [
+      "id", "chat_id", "role", "content", "steps", "cost_usd", "input_tokens", "output_tokens", "duration_ms", "model",
+      "effort", "error", "created_at",
+    ],
+    order: "created_at, rowid",
+  },
+  adk_sessions: { fields: ["id", "created_at"], order: "created_at, rowid" },
+  // The events of a session are read back in the order they were stored in, so they are kept in it.
+  adk_events: { fields: ["session_id", "event_id", "event"], order: "rowid" },
+} as const;
+
+export type ArchiveEntity = keyof typeof ARCHIVE;
+export type ArchiveRecord = Record<string, string | number | null>;
+export type ArchiveData = Record<ArchiveEntity, ArchiveRecord[]>;
+
+/** The entities in the order they are restored in: what a row refers to comes before the row. */
+export const ARCHIVE_ENTITIES = Object.keys(ARCHIVE) as ArchiveEntity[];
+
+export const archive = {
+  /** Every record of every entity, as they were at one moment, whatever is written meanwhile. */
+  dump(): ArchiveData {
+    db.exec("BEGIN");
+    try {
+      return Object.fromEntries(
+        ARCHIVE_ENTITIES.map((entity) => {
+          const { fields, order } = ARCHIVE[entity];
+          return [entity, db.prepare(`SELECT ${fields.join(", ")} FROM ${entity} ORDER BY ${order}`).all() as ArchiveRecord[]];
+        }),
+      ) as ArchiveData;
+    } finally {
+      db.exec("COMMIT");
+    }
+  },
+  /**
+   * Replaces what the database has of these entities with the given records, all of it or nothing.
+   * Ids and times are stored as given. A field this version does not know is left out, and so is
+   * one that is missing: its column takes the default. The caller decides what the records may say
+   * (server/backup.ts); here only their shape is checked.
+   */
+  restore(data: Partial<ArchiveData>): void {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const entity of [...ARCHIVE_ENTITIES].reverse()) db.exec(`DELETE FROM ${entity}`);
+      for (const entity of ARCHIVE_ENTITIES) {
+        const known: readonly string[] = ARCHIVE[entity].fields;
+        for (const record of data[entity] ?? []) {
+          const fields = Object.keys(record).filter((field) => known.includes(field));
+          for (const field of fields) {
+            const value = record[field];
+            if (value !== null && typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) {
+              throw new Error(`A record of "${entity}" has a field "${field}" that is neither text, a number nor empty.`);
+            }
+          }
+          if (fields.length === 0) throw new Error(`A record of "${entity}" has no field this version knows.`);
+          db.prepare(`INSERT INTO ${entity} (${fields.join(", ")}) VALUES (${fields.map(() => "?").join(", ")})`).run(
+            ...fields.map((field) => record[field]),
+          );
+        }
+      }
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    // A backup from before Ask had settings of its own gets them as an old database does.
+    seedAskSettings();
+  },
+};
+
 // ------------------------------------------------------------- connections
 
 const toConnection = (r: Row): Connection => ({
@@ -256,6 +356,15 @@ export const connections = {
       .prepare("SELECT * FROM connections WHERE host = ? ORDER BY created_at DESC LIMIT 1")
       .get(host.toLowerCase()) as Row | undefined;
     return r ? toConnection(r) : null;
+  },
+  /**
+   * The connection whose token may go to `host`: the chosen one when it was made for that host,
+   * otherwise the newest one for the host. A token is never sent to a host it was not given for,
+   * whatever a knowledge base or a request names as its connection.
+   */
+  forHost(host: string, chosenId?: string | null): Connection | null {
+    const chosen = chosenId ? connections.get(chosenId) : null;
+    return chosen && chosen.host === host.toLowerCase() ? chosen : connections.findByHost(host);
   },
   create(input: Omit<Connection, "id" | "createdAt"> & { tokenEnc: string }): Connection {
     const id = newId();
