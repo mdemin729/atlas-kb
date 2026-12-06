@@ -151,9 +151,10 @@ async function execute(jobId: string, signal: AbortSignal) {
   jobs.setStatus(jobId, "running");
   kbs.update(kb.id, { status: "generating" });
   try {
-    // The backend, the model and the effort are read once. Every agent run of the job uses them, the
-    // repair passes included, whatever happens to Settings while the job is running.
-    const selection = agentSelection();
+    // The backend, and the model and the effort chosen for knowledge bases, are read once. Every
+    // agent run of the job uses them, the repair passes included, whatever happens to Settings
+    // while the job is running. What is chosen there for Ask plays no part in a job.
+    const selection = agentSelection("kb");
     // What the job shows as its agent is what this start of it ran on, not an earlier one.
     jobs.setAgent(jobId, { backend: null, model: null, effort: null });
     const agent: Agent = async (run) => {

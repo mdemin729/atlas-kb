@@ -47,7 +47,7 @@ export interface AgentRun {
    * if Settings change in between.
    */
   backend?: AgentBackendId;
-  /** Model for this run, in the backend's notation; when omitted, the model from Settings is used. */
+  /** Model for this run, in the backend's notation; when omitted, the backend's own default is used. */
   model?: string | null;
   /**
    * How hard the model should think: a level the backend lists for a model (`ModelOption.efforts`),

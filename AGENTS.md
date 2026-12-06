@@ -24,7 +24,10 @@ a server change.
 
 The tests in `test/` cover the server side that guards an agent: the path rule, the file tools, each
 backend's sandbox configuration, the Google ADK loop with a scripted model, OpenCode's event stream
-replayed from fixtures, what Settings and chats keep per backend, and who may call the MCP endpoint.
+replayed from fixtures, what Settings and chats keep per backend, which model and effort an answer in Ask is written with
+(`test/chat.test.ts`, with a script in place of a backend's `run`), the routes Settings are saved and
+checked through (`test/routes.test.ts`, which asks `app` of `server/index.ts` without a port: that file
+starts the server only when node is started with it), and who may call the MCP endpoint.
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
 what a restart does is tried by leaving rows in the database as a stopped server would. A change in
@@ -104,10 +107,14 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
 - **Backends report tools under common names.** `Read`, `Glob`, `Grep`, `Write`, `Edit`, with an absolute
   `path` and a `pattern`. `jobs.ts`, `chat.ts` and `src/components/JobProgress.tsx` depend on these names;
   map a harness's own tool names in its backend module.
-- **A model id, an effort level and an agent session belong to one backend.** Settings keep one model
-  and one effort per backend, and a chat stores the backend its model, effort and session came from
+- **A model id, an effort level and an agent session belong to one backend.** Settings keep, per
+  backend, a model and an effort for each purpose of a run (`AgentPurpose`): `model` / `effort` write
+  the knowledge bases, `askModel` / `askEffort` answer in Ask. The two are independent and neither is
+  a fallback for the other: an empty one means the backend's default, and `agentSelection`,
+  `notReady` and `checkAgent` are asked for one purpose. A setting in a backend's words goes into
+  `PER_BACKEND` in `server/db.ts`, or a change of backend hands it to the next one. A chat stores the backend its model, effort and session came from
   (`chats.backend`). Never pass any of them to another backend. Settings can change while work is under
-  way, so a job and an answer read the backend, model and effort once (`agentSelection`) and pass them
+  way, so a job and an answer read the backend, model and effort once (`agentSelection("kb")`, `agentSelection("ask")`) and pass them
   to every `runAgent` call they make. While a chat is being answered, the backend it belongs to is the
   one that answers (`answeringBackend` in `chat.ts`), not the one in its row: the row is settled when
   the answer ends.
@@ -118,7 +125,7 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   (`AgentResult.effort`), because a harness may only say at the end which level the model's own
   default was; that one is what a chat answer and a job show (`jobs.setAgent` records a job's
   backend, model and effort as its runs report them). `run.effort` may be several levels in order of
-  preference: a chat passes its own and then the one from Settings, because only the backend knows
+  preference: a chat passes its own and then the one Settings have for Ask, because only the backend knows
   which of them fits the model, and the pickers in the UI show the same order. Do not treat the
   levels as a closed set: OpenCode
   passes on whatever its providers name. Claude Code and OpenCode report the levels themselves. Gemini

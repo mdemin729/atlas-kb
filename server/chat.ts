@@ -57,8 +57,9 @@ export async function answer(
   const controller = new AbortController();
   const signal = controller.signal;
   // Read once, together with the chat above: the session, the model and the run all belong to this
-  // backend, whatever happens to Settings while the answer is being prepared.
-  const { backend, model: defaultModel, effort: defaultEffort } = agentSelection();
+  // backend, whatever happens to Settings while the answer is being prepared. The defaults are the
+  // ones chosen for Ask; the model and effort that write the knowledge bases play no part here.
+  const { backend, model: defaultModel, effort: defaultEffort } = agentSelection("ask");
   activeChats.set(chatId, { controller, backend });
 
   const isFirst = chats.messages(chatId).length === 0;
@@ -92,7 +93,7 @@ export async function answer(
       // session with the default model, and the new agent does not see the earlier questions.
       backend,
       model: chat.model || defaultModel,
-      // The same goes for the effort: the chat's own level first, then the one from Settings. The
+      // The same goes for the effort: the chat's own level first, then the one Settings have for Ask. The
       // backend takes the first that the model in use accepts, which is what the picker in Ask shows.
       effort: [chat.effort, defaultEffort].filter((level): level is string => !!level),
       resume: chats.session(chatId, backend),

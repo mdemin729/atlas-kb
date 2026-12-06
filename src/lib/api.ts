@@ -1,5 +1,6 @@
 import type {
   AgentCheck,
+  AgentPurpose,
   AppSettings,
   ArchTemplate,
   Chat,
@@ -44,7 +45,7 @@ async function http<T>(method: string, url: string, body?: unknown): Promise<T> 
 
 export const api = {
   system: () => http<SystemInfo>("GET", "/api/system"),
-  agentCheck: () => http<AgentCheck>("POST", "/api/system/agent-check"),
+  agentCheck: (purpose: AgentPurpose) => http<AgentCheck>("POST", "/api/system/agent-check", { purpose }),
   /** `refresh` makes the backend ask its provider again instead of answering from what it remembers. */
   models: (refresh = false) => http<ModelList>("GET", refresh ? "/api/models?refresh=1" : "/api/models"),
   settings: () => http<AppSettings>("GET", "/api/settings"),

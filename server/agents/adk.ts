@@ -384,7 +384,7 @@ function explain(message: string): string {
 const OUT_OF_TURNS = "The agent ran out of turns before finishing.";
 
 const NO_MODEL =
-  "No model is chosen for the Google ADK backend. Choose one in Settings (or Model → Custom model id for one that is not listed), or set ATLAS_ADK_MODEL.";
+  "No model is chosen for the Google ADK backend. Choose one in Settings, for the knowledge bases and for Ask (or Model → Custom model id for one that is not listed), or set ATLAS_ADK_MODEL.";
 
 /**
  * `llm` replaces the real model with another implementation, `retryDelaysMs` the waits between

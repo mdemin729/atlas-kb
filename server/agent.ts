@@ -1,4 +1,4 @@
-import type { AgentBackendId, AgentCheck, BackendInfo, ModelList } from "../shared/types.ts";
+import type { AgentBackendId, AgentCheck, AgentPurpose, BackendInfo, ModelList } from "../shared/types.ts";
 import { adkBackend } from "./agents/adk.ts";
 import { claudeBackend } from "./agents/claude.ts";
 import { opencodeBackend } from "./agents/opencode.ts";
@@ -27,30 +27,37 @@ const activeBackend = (): AgentBackend => BACKENDS[getSettings().backend] ?? cla
 export const activeBackendId = (): AgentBackendId => activeBackend().id;
 
 /**
- * The backend, model and effort chosen in Settings, read together. A caller that holds a session or
- * a model of its own takes this once and passes `backend` on to `runAgent`, so that a change in
- * Settings halfway cannot hand one backend's session to another.
+ * The backend chosen in Settings, and the model and effort chosen there for this purpose, read
+ * together. Writing the knowledge bases and answering in Ask each have a model and an effort of
+ * their own, and neither is ever a fallback for the other. A caller that holds a session or a model
+ * of its own takes this once and passes `backend` on to `runAgent`, so that a change in Settings
+ * halfway cannot hand one backend's session to another.
  */
-export function agentSelection(): { backend: AgentBackendId; model: string | null; effort: string | null } {
+export function agentSelection(purpose: AgentPurpose): { backend: AgentBackendId; model: string | null; effort: string | null } {
   const settings = getSettings();
-  return { backend: (BACKENDS[settings.backend] ?? claudeBackend).id, model: settings.model || null, effort: settings.effort || null };
+  const [model, effort] = purpose === "ask" ? [settings.askModel, settings.askEffort] : [settings.model, settings.effort];
+  return { backend: (BACKENDS[settings.backend] ?? claudeBackend).id, model: model || null, effort: effort || null };
 }
 
 /**
- * Why no run can start right now, as a sentence for the user; null when one can. It is asked before
- * a job is queued or a question is taken, so that a missing choice is reported at once and not after
- * a repository has been cloned. `ownModel` is the model a chat picked for itself.
+ * Why no run for this purpose can start right now, as a sentence for the user; null when one can.
+ * It is asked before a job is queued or a question is taken, so that a missing choice is reported at
+ * once and not after a repository has been cloned. `ownModel` is the model a chat picked for itself.
  */
-export function notReady(ownModel?: string | null): string | null {
-  const { backend, model } = agentSelection();
+export function notReady(purpose: AgentPurpose, ownModel?: string | null): string | null {
+  const { backend, model } = agentSelection(purpose);
   if (ownModel || model || !BACKENDS[backend].requiresModel?.()) return null;
-  return `${BACKENDS[backend].label} has no default model. Choose one in Settings (Agent → Model) first.`;
+  const where = purpose === "ask" ? "Ask" : "Knowledge bases";
+  return `${BACKENDS[backend].label} has no default model. Choose one in Settings (Agent → ${where} → Model) first.`;
 }
 
+/**
+ * Runs the agent on the backend, model and effort the run names. Without a backend it is the active
+ * one, at its own default model: which of the models in Settings a run is for is its caller's to say.
+ */
 export function runAgent(run: AgentRun): Promise<AgentResult> {
-  if (run.backend) return BACKENDS[run.backend].run(run);
-  const { backend, model, effort } = agentSelection();
-  return BACKENDS[backend].run({ ...run, backend, model: run.model || model, effort: run.effort?.length ? run.effort : effort });
+  const backend = run.backend ?? activeBackendId();
+  return BACKENDS[backend].run({ ...run, backend });
 }
 
 /** Lets a backend free a session nobody will resume. Never fails: at worst the session stays where it is. */
@@ -79,8 +86,9 @@ export async function listModels(refresh = false): Promise<ModelList> {
   }
 }
 
-export function checkAgent(): Promise<AgentCheck> {
-  const { backend, model, effort } = agentSelection();
+/** A one-turn round trip on the model and effort that runs for this purpose would use. */
+export function checkAgent(purpose: AgentPurpose): Promise<AgentCheck> {
+  const { backend, model, effort } = agentSelection(purpose);
   return BACKENDS[backend].check(model, effort);
 }
 

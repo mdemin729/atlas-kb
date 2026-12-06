@@ -55,13 +55,12 @@ export function useModels() {
     );
   };
   /**
-   * The effort levels of the model a run would use: the one named, otherwise the one from Settings,
-   * otherwise the backend's default. A model that is not in the list has none to offer.
+   * The effort levels of the model a run would use: the one named, otherwise the backend's default.
+   * A model that is not in the list has none to offer. Settings have one model for the knowledge
+   * bases and one for Ask, so a caller that falls back on Settings names the one it means.
    */
-  const effortsOf = (model: string | null | undefined): string[] => {
-    const chosen = model || settings?.model;
-    return chosen ? (find(chosen)?.efforts ?? []) : (list?.defaultEfforts ?? []);
-  };
+  const effortsOf = (model: string | null | undefined): string[] =>
+    model ? (find(model)?.efforts ?? []) : (list?.defaultEfforts ?? []);
   return {
     ...query,
     models,

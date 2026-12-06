@@ -180,12 +180,12 @@ export interface Chat {
   /** KB ids the conversation is limited to; empty means all knowledge bases. */
   scope: string[];
   /**
-   * Model for this conversation; null follows the model chosen in Settings. A model picked under
+   * Model for this conversation; null follows the model chosen for Ask in Settings. A model picked under
    * another agent backend is reported as null, because it means nothing to the active one.
    */
   model: string | null;
   /**
-   * Effort level for this conversation; null follows the one chosen in Settings. Like the model, it
+   * Effort level for this conversation; null follows the one chosen for Ask in Settings. Like the model, it
    * is reported as null when it was picked under another agent backend.
    */
   effort: string | null;
@@ -210,16 +210,29 @@ export type ChatStreamEvent =
 /** A harness that runs the agent: the program that holds the model loop and the file tools. */
 export type AgentBackendId = "claude" | "opencode" | "adk";
 
+/**
+ * What an agent run is for. Settings keep a model and an effort for each: "kb" writes the knowledge
+ * bases (generate, update, compose), "ask" answers questions.
+ */
+export type AgentPurpose = "kb" | "ask";
+
 export interface AppSettings {
   /** Which agent backend writes the knowledge bases and answers questions. */
   backend: AgentBackendId;
-  /** Model in the active backend's own notation; empty string means the backend's default. */
+  /**
+   * Model that writes the knowledge bases, in the active backend's own notation; empty string means
+   * the backend's default.
+   */
   model: string;
   /**
-   * How hard the model should think, as one of the levels the model lists (`ModelOption.efforts`);
+   * How hard that model should think, as one of the levels it lists (`ModelOption.efforts`);
    * empty string means the model's own default. A level the model in use does not take is not applied.
    */
   effort: string;
+  /** Model that answers in Ask unless a chat picks its own; the same notation, independent of `model`. */
+  askModel: string;
+  /** Effort of the answers in Ask unless a chat picks its own; a level of `askModel`, independent of `effort`. */
+  askEffort: string;
   maxConcurrentJobs: number;
 }
 

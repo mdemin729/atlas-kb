@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
-import type { KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
+import type { AgentPurpose, KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
 import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
@@ -21,14 +22,8 @@ import { handleMcp } from "./mcp.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
 import { removeKbIndex, syncIndex } from "./search.ts";
 
-// Jobs the previous server process left unfinished go on: queued ones wait their turn, interrupted ones start again.
-resumeInterrupted();
-recordAgentOfOldJobs();
-void writeCatalog();
-// Knowledge bases published before the search index existed, or while it was out of date, are indexed now.
-void syncIndex().catch((e) => console.error("Search index sync failed:", e));
-
-const app = new Hono();
+/** The routes. A test asks them with `app.request`; only the server process listens on a port. */
+export const app = new Hono();
 
 class HttpError extends Error {
   status: 400 | 404 | 409;
@@ -39,8 +34,8 @@ class HttpError extends Error {
 }
 
 /** Refuses work the agent could not do, before anything is created or cloned for it. */
-function requireAgent(ownModel?: string | null) {
-  const reason = notReady(ownModel);
+function requireAgent(purpose: AgentPurpose, ownModel?: string | null) {
+  const reason = notReady(purpose, ownModel);
   if (reason) throw new HttpError(409, reason);
 }
 
@@ -91,7 +86,11 @@ app.get("/api/system", async (c) => {
   return c.json(info);
 });
 
-app.post("/api/system/agent-check", async (c) => c.json(await checkAgent()));
+/** Checks the model and effort of one purpose; without a body, the ones that write the knowledge bases. */
+app.post("/api/system/agent-check", async (c) => {
+  const { purpose } = z.object({ purpose: z.enum(["kb", "ask"]).default("kb") }).parse(await c.req.json().catch(() => ({})));
+  return c.json(await checkAgent(purpose));
+});
 
 /** `?refresh=1` asks the backend again instead of answering from what it remembers. */
 app.get("/api/models", async (c) => c.json(await listModels(c.req.query("refresh") === "1")));
@@ -111,6 +110,8 @@ app.put("/api/settings", async (c) => {
       backend: z.enum(BACKEND_IDS),
       model: z.string().trim().max(100),
       effort: effortLevel,
+      askModel: z.string().trim().max(100),
+      askEffort: effortLevel,
       maxConcurrentJobs: z.number().int().min(1).max(8),
     })
     .partial()
@@ -201,7 +202,7 @@ app.post("/api/kbs/repos", async (c) => {
         .max(200),
     })
     .parse(await c.req.json());
-  requireAgent();
+  requireAgent("kb");
   const created: string[] = [];
   const skipped: { url: string; reason: string }[] = [];
   for (const item of input.repos) {
@@ -271,7 +272,7 @@ app.post("/api/kbs/systems", async (c) => {
       sourceIds: sourceIdsInput,
     })
     .parse(await c.req.json());
-  requireAgent();
+  requireAgent("kb");
   const kb = kbs.create({
     id: uniqueId(input.title, `${input.title}-system`),
     kind: "system",
@@ -310,7 +311,7 @@ app.post("/api/kbs/:id/refresh", async (c) => {
       focus: z.string().trim().max(1000).optional(),
     })
     .parse(await c.req.json().catch(() => ({})));
-  requireAgent();
+  requireAgent("kb");
   if (kb.kind === "system") {
     if (kb.activeJobId) throw new HttpError(409, "A job is already running for this knowledge base.");
     kbs.update(kb.id, {
@@ -399,7 +400,7 @@ app.get("/api/jobs/:id/events", (c) => {
 
 app.get("/api/chats", (c) => c.json(chats.list()));
 
-/** A chat's own model: an alias or id, or null (also an empty string) to follow Settings. */
+/** A chat's own model: an alias or id, or null (also an empty string) to follow what Settings have for Ask. */
 const chatModel = z
   .string()
   .trim()
@@ -407,7 +408,7 @@ const chatModel = z
   .nullable()
   .transform((value) => value || null);
 
-/** A chat's own effort level, or null (also an empty string) to follow Settings. */
+/** A chat's own effort level, or null (also an empty string) to follow what Settings have for Ask. */
 const chatEffort = effortLevel.nullable().transform((value) => value || null);
 
 app.post("/api/chats", async (c) => {
@@ -459,7 +460,7 @@ app.post("/api/chats/:id/messages", async (c) => {
   const chat = chats.get(chatId);
   if (!chat) throw new HttpError(404, "Chat not found");
   if (isChatBusy(chatId)) throw new HttpError(409, "An answer is already being prepared in this chat");
-  requireAgent(chat.model);
+  requireAgent("ask", chat.model);
   return streamSSE(c, async (stream) => {
     let open = true;
     // Leaving the page only stops the streaming; the answer is still finished and stored.
@@ -499,6 +500,29 @@ if (existsSync(dist)) {
   app.get("*", async (c) => c.html(await readFile(path.join(dist, "index.html"), "utf8")));
 }
 
-serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
-  console.log(`Atlas API listening on http://${info.address}:${info.port}  (data: ${DATA_DIR})`);
-});
+/** Whether this file is what node was started with. Compared as the files they are: a drive letter or a link may be written two ways. */
+function startedAsServer(): boolean {
+  const real = (file: string) => {
+    const resolved = realpathSync.native(file);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  try {
+    return !!process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+// Not when a test loads this file for its routes.
+if (startedAsServer()) {
+  // Jobs the previous server process left unfinished go on: queued ones wait their turn, interrupted ones start again.
+  resumeInterrupted();
+  recordAgentOfOldJobs();
+  void writeCatalog();
+  // Knowledge bases published before the search index existed, or while it was out of date, are indexed now.
+  void syncIndex().catch((e) => console.error("Search index sync failed:", e));
+
+  serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
+    console.log(`Atlas API listening on http://${info.address}:${info.port}  (data: ${DATA_DIR})`);
+  });
+}
