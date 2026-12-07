@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useConnections } from "@/lib/queries";
 import { cn, timeAgo } from "@/lib/utils";
-import { Badge, Button, Checkbox, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Select, Spinner, Textarea } from "./ui";
+import { Badge, Button, Checkbox, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Spinner, Textarea } from "./ui";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -192,12 +193,19 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         ) : (
           <>
             <Field label="Connection">
-              <Select value={activeConnection?.id} onChange={(e) => (setConnectionId(e.target.value), setSelected(new Map()))}>
-                {connections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label} ({c.provider})
-                  </option>
-                ))}
+              <Select value={activeConnection?.id ?? null} onValueChange={(value) => value && (setConnectionId(value), setSelected(new Map()))}>
+                <SelectTrigger aria-label="Connection" className="w-full">
+                  <SelectValue>{() => (activeConnection ? `${activeConnection.label} (${activeConnection.provider})` : "")}</SelectValue>
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false} align="start">
+                  <SelectGroup>
+                    {connections.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.label} ({c.provider})
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
               </Select>
             </Field>
             {activeConnection && (

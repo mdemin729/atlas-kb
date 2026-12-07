@@ -2,8 +2,9 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Check, Loader2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { motion } from "motion/react";
 import { Checkbox as CheckboxPrimitive, Dialog as DialogPrimitive, Popover as PopoverPrimitive, Tooltip as TooltipPrimitive } from "radix-ui";
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { PortalContainerProvider } from "./portal";
 
 // A small set of primitives in the shadcn/ui style: Radix behaviour, Tailwind looks,
 // source owned by the project.
@@ -65,18 +66,6 @@ export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
     <textarea
       className={cn(
         "w-full rounded-lg border border-input bg-card px-3 py-2 text-sm leading-relaxed transition-shadow placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:border-ring",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export function Select({ className, ...props }: ComponentProps<"select">) {
-  return (
-    <select
-      className={cn(
-        "h-9 rounded-lg border border-input bg-card px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         className,
       )}
       {...props}
@@ -148,11 +137,18 @@ export function Dialog({
   children: ReactNode;
   className?: string;
 }) {
+  // Popups of the fields inside are rendered into the dialog, see portal.tsx.
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
         <DialogPrimitive.Content
+          ref={setContent}
+          // Escape closes an open list first; the dialog hears the key before the list does.
+          onEscapeKeyDown={(event) => {
+            if (content?.querySelector('[data-slot$="-content"][data-open]')) event.preventDefault();
+          }}
           className={cn(
             "fixed left-1/2 top-1/2 z-50 flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border bg-popover text-popover-foreground shadow-lift duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95",
             className,
@@ -173,7 +169,7 @@ export function Dialog({
               </Button>
             </DialogPrimitive.Close>
           </div>
-          {children}
+          <PortalContainerProvider value={content}>{children}</PortalContainerProvider>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

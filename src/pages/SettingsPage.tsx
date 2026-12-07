@@ -5,9 +5,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { AgentCheck, AgentPurpose, AppSettings, Connection } from "@shared/types";
 import { Github, Gitlab } from "@/components/icons";
-import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Select } from "@/components/ui";
+import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented } from "@/components/ui";
 import { api } from "@/lib/api";
-import { Select as ModelSelect, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useConnections, useModels, useSettings, useSystem } from "@/lib/queries";
 import { effortLabel, timeAgo } from "@/lib/utils";
 
@@ -18,6 +18,11 @@ const CUSTOM_MODEL = "__custom__";
  * greys the field out, while the backend's default is a choice like any other.
  */
 const DEFAULT_MODEL = "__default__";
+/** The same for the effort: "the model decides" is a choice too. */
+const DEFAULT_EFFORT = "__default__";
+
+/** A backend as the select names it. */
+const backendOption = (b: { label: string; version?: string | null } | undefined) => b && `${b.label}${b.version ? "" : " (not installed)"}`;
 
 function Section({ icon, title, description, children, action }: { icon: ReactNode; title: string; description: ReactNode; children: ReactNode; action?: ReactNode }) {
   return (
@@ -245,7 +250,7 @@ function ModelEffortFields({
         {/* min-w-0 twice: the field is as wide as its longest label unless it is told it may shrink. */}
         <div className="flex min-w-0 gap-2">
           {/* Not while a save is under way: after a change of backend the list is still the old backend's. */}
-          <ModelSelect
+          <Select
             value={selected || DEFAULT_MODEL}
             onValueChange={(value) => {
               if (value === CUSTOM_MODEL) {
@@ -258,7 +263,7 @@ function ModelEffortFields({
             }}
             disabled={!settings || saving}
           >
-            <SelectTrigger aria-label={`${keys.title}: model`} className="min-w-0 flex-1 bg-card data-[size=default]:h-9">
+            <SelectTrigger aria-label={`${keys.title}: model`} className="min-w-0 flex-1">
               <SelectValue className="block min-w-0 truncate">{(value: string) => labelOf(value)}</SelectValue>
             </SelectTrigger>
             <SelectContent alignItemWithTrigger={false} align="start" className="max-h-[min(var(--available-height),24rem)]">
@@ -292,7 +297,7 @@ function ModelEffortFields({
                 </>
               )}
             </SelectContent>
-          </ModelSelect>
+          </Select>
           <Button
             variant="outline"
             size="icon"
@@ -347,17 +352,23 @@ function ModelEffortFields({
         }
       >
         <Select
-          aria-label={`${keys.title}: effort`}
-          value={effort}
+          value={effort || DEFAULT_EFFORT}
           disabled={!settings || levels.length === 0 || saving}
-          onChange={(e) => onSave({ [keys.effort]: e.target.value })}
+          onValueChange={(value) => onSave({ [keys.effort]: !value || value === DEFAULT_EFFORT ? "" : value })}
         >
-          <option value="">Default (the model decides)</option>
-          {levels.map((level) => (
-            <option key={level} value={level}>
-              {effortLabel(level)}
-            </option>
-          ))}
+          <SelectTrigger aria-label={`${keys.title}: effort`} className="w-full">
+            <SelectValue>{(value: string) => (value === DEFAULT_EFFORT ? "Default (the model decides)" : effortLabel(value))}</SelectValue>
+          </SelectTrigger>
+          <SelectContent alignItemWithTrigger={false} align="start">
+            <SelectGroup>
+              <SelectItem value={DEFAULT_EFFORT}>Default (the model decides)</SelectItem>
+              {levels.map((level) => (
+                <SelectItem key={level} value={level}>
+                  {effortLabel(level)}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
         </Select>
       </Field>
     </>
@@ -476,18 +487,22 @@ export function SettingsPage() {
             <dt className="text-muted-foreground">Backend</dt>
             <dd>
               <Select
-                aria-label="Agent backend"
-                className="max-w-64"
-                value={settings?.backend ?? ""}
+                value={settings?.backend ?? null}
                 disabled={!settings || !system || save.isPending}
-                onChange={(e) => save.mutate({ backend: e.target.value as AppSettings["backend"] })}
+                onValueChange={(value) => value && save.mutate({ backend: value })}
               >
-                {system?.backends.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.label}
-                    {b.version ? "" : " (not installed)"}
-                  </option>
-                ))}
+                <SelectTrigger aria-label="Agent backend" className="max-w-64">
+                  <SelectValue>{(value: AppSettings["backend"] | null) => backendOption(system?.backends.find((b) => b.id === value)) ?? value ?? "…"}</SelectValue>
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false} align="start">
+                  <SelectGroup>
+                    {system?.backends.map((b) => (
+                      <SelectItem key={b.id} value={b.id}>
+                        {backendOption(b)}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
               </Select>
             </dd>
             <dt className="text-muted-foreground">Version</dt>
@@ -559,12 +574,19 @@ export function SettingsPage() {
                   <ModelEffortFields purpose={purpose} backendLabel={backendLabel} saving={save.isPending} onSave={save.mutate} refreshing={refreshModels.isPending} onRefresh={() => refreshModels.mutate()} />
                   {purpose === "kb" && (
                     <Field label="Parallel jobs" hint="How many repositories are processed at once.">
-                      <Select aria-label="Parallel jobs" value={settings?.maxConcurrentJobs ?? 2} onChange={(e) => save.mutate({ maxConcurrentJobs: Number(e.target.value) })}>
-                        {[1, 2, 3, 4, 6, 8].map((n) => (
-                          <option key={n} value={n}>
-                            {n}
-                          </option>
-                        ))}
+                      <Select value={settings?.maxConcurrentJobs ?? 2} onValueChange={(value) => value != null && save.mutate({ maxConcurrentJobs: value })}>
+                        <SelectTrigger aria-label="Parallel jobs" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent alignItemWithTrigger={false} align="start">
+                          <SelectGroup>
+                            {[1, 2, 3, 4, 6, 8].map((n) => (
+                              <SelectItem key={n} value={n}>
+                                {n}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
                       </Select>
                     </Field>
                   )}
