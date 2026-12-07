@@ -1,6 +1,6 @@
 import { Combobox } from "@base-ui/react/combobox";
 import { Boxes, Check, GitBranch, Search, X } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Kb } from "@shared/types";
 import { repoPath, searchKbs, searchTokens } from "@/lib/kbSearch";
 import { cn } from "@/lib/utils";
@@ -54,6 +54,23 @@ export function KbPicker({
 }) {
   const [query, setQuery] = useState("");
   const [view, setView] = useState<View>("all");
+
+  const input = useRef<HTMLInputElement>(null);
+
+  // The first Escape clears the search; the next one reaches the dialog or popover. Radix listens
+  // for Escape on the document while the event goes down, before any handler on the field itself,
+  // so the key has to be taken one step earlier, on the window.
+  useEffect(() => {
+    if (!query) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.target !== input.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery("");
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [query]);
 
   const chosen = useMemo(() => new Set(selected), [selected]);
   const tokens = useMemo(() => searchTokens(query), [query]);
@@ -147,15 +164,8 @@ export function KbPicker({
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Combobox.Input
+            ref={input}
             autoFocus={autoFocus}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query) {
-                // The first Escape clears the search; the next one reaches the dialog or popover.
-                e.stopPropagation();
-                e.preventBaseUIHandler();
-                setQuery("");
-              }
-            }}
             placeholder="Search by name or repository…"
             aria-label="Search knowledge bases"
             spellCheck={false}
