@@ -28,7 +28,7 @@ createRoot(document.getElementById("root")!).render(
       <ThemeProvider>
         {/* Honour the OS "reduce motion" setting for every animation in the app. */}
         <MotionConfig reducedMotion="user">
-          <TooltipProvider delayDuration={250}>
+          <TooltipProvider delay={250}>
             <BrowserRouter>
               <App />
             </BrowserRouter>

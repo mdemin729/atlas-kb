@@ -1,13 +1,14 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { Check, Loader2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { motion } from "motion/react";
+import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
-import { Checkbox as CheckboxPrimitive, Tooltip as TooltipPrimitive } from "radix-ui";
-import { useRef, type ComponentProps, type ReactNode } from "react";
+import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
+import { useRef, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-// A small set of primitives in the shadcn/ui style: Base UI (and, for the checkbox and the tooltip, Radix) behaviour, Tailwind looks,
+// A small set of primitives in the shadcn/ui style: Base UI behaviour, Tailwind looks,
 // source owned by the project.
 
 const buttonVariants = cva(
@@ -107,11 +108,11 @@ export function Badge({ className, tone, ...props }: ComponentProps<"span"> & Va
   return <span className={cn(badgeVariants({ tone }), className)} {...props} />;
 }
 
-export function Checkbox({ className, ...props }: ComponentProps<typeof CheckboxPrimitive.Root>) {
+export function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
   return (
     <CheckboxPrimitive.Root
       className={cn(
-        "grid size-[18px] shrink-0 place-items-center rounded-[5px] border border-input bg-card transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground disabled:opacity-40",
+        "grid size-[18px] shrink-0 place-items-center rounded-[5px] border border-input bg-card transition-colors data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-disabled:opacity-40",
         className,
       )}
       {...props}
@@ -187,18 +188,17 @@ export const DialogFooter = ({ className, ...props }: ComponentProps<"div">) => 
 
 export const TooltipProvider = TooltipPrimitive.Provider;
 
-export function Tooltip({ label, children, side = "top" }: { label: ReactNode; children: ReactNode; side?: "top" | "right" | "bottom" | "left" }) {
+/** A hint for the one element inside, which must take the props and the ref it is given. */
+export function Tooltip({ label, children, side = "top" }: { label: ReactNode; children: ReactElement; side?: "top" | "right" | "bottom" | "left" }) {
   return (
     <TooltipPrimitive.Root>
-      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipPrimitive.Trigger render={children} />
       <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Content
-          side={side}
-          sideOffset={6}
-          className="z-[60] max-w-xs rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-lift animate-in fade-in-0 zoom-in-95"
-        >
-          {label}
-        </TooltipPrimitive.Content>
+        <TooltipPrimitive.Positioner side={side} sideOffset={6} className="z-[60]">
+          <TooltipPrimitive.Popup className="max-w-xs origin-(--transform-origin) rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-lift data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95">
+            {label}
+          </TooltipPrimitive.Popup>
+        </TooltipPrimitive.Positioner>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>
   );
