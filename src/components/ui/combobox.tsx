@@ -5,7 +5,6 @@ import { Combobox as ComboboxPrimitive } from "@base-ui/react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { usePortalContainer } from "@/components/ui/portal"
 import {
   InputGroup,
   InputGroupAddon,
@@ -98,9 +97,8 @@ function ComboboxContent({
     ComboboxPrimitive.Positioner.Props,
     "side" | "align" | "sideOffset" | "alignOffset" | "anchor"
   >) {
-  const container = usePortalContainer()
   return (
-    <ComboboxPrimitive.Portal container={container}>
+    <ComboboxPrimitive.Portal>
       <ComboboxPrimitive.Positioner
         side={side}
         sideOffset={sideOffset}

@@ -147,11 +147,9 @@ function ScopePicker({ kbs, scope, onChange }: { kbs: Kb[]; scope: string[]; onC
     scope.length === 0 ? "All knowledge bases" : scope.length === 1 ? (kbs.find((kb) => kb.id === scope[0])?.title ?? "1 knowledge base") : `${scope.length} knowledge bases`;
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <button className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+      <PopoverTrigger render={<button className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" />}>
           <Library className="size-3.5 shrink-0" /> <span className="truncate">{label}</span>
-        </button>
-      </PopoverTrigger>
+        </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-[26rem] max-w-[calc(100vw-1.5rem)] p-2">
         <div className="px-1 pb-2 text-xs text-muted-foreground">Limit the answer to the knowledge bases you select.</div>
         <KbPicker
@@ -188,15 +186,10 @@ function ModelPicker({ model, onChange }: { model: string | null; onChange: (mod
   const mark = (on: boolean) => <Check className={cn("mt-0.5 size-3.5 shrink-0 text-primary", !on && "invisible")} />;
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          aria-label="Model"
-          className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
+      <PopoverTrigger render={<button aria-label="Model" className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" />}>
           <Cpu className="size-3.5 shrink-0" /> <span className="max-w-40 truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0 opacity-70" />
-        </button>
-      </PopoverTrigger>
+        </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-72 p-1.5">
         <div className="px-2 py-1.5 text-xs text-muted-foreground">The model that answers in this chat. It can be changed between questions.</div>
         <div role="listbox" aria-label="Model" className="max-h-72 overflow-y-auto">
@@ -249,15 +242,10 @@ function EffortPicker({ effort, levels, onChange }: { effort: string | null; lev
   const mark = (on: boolean) => <Check className={cn("mt-0.5 size-3.5 shrink-0 text-primary", !on && "invisible")} />;
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          aria-label="Effort"
-          className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
+      <PopoverTrigger render={<button aria-label="Effort" className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" />}>
           <Gauge className="size-3.5 shrink-0" /> <span className="max-w-28 truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0 opacity-70" />
-        </button>
-      </PopoverTrigger>
+        </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-64 p-1.5">
         <div className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
           How much the model thinks before it answers. Higher levels are slower and use more tokens.

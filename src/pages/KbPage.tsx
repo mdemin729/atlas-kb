@@ -217,11 +217,9 @@ function Header({ kb }: { kb: KbDetail }) {
             </>
           ) : (
             <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-              <PopoverTrigger asChild>
-                <Button variant="outline" size="sm" disabled={busy} loading={refresh.isPending}>
+              <PopoverTrigger render={<Button variant="outline" size="sm" disabled={busy} loading={refresh.isPending} />}>
                   <RefreshCw /> Update <ChevronDown className="!size-3 opacity-60" />
-                </Button>
-              </PopoverTrigger>
+                </PopoverTrigger>
               <PopoverContent align="end" className="w-80">
                 {[
                   {

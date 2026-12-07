@@ -1,12 +1,13 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { Check, Loader2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { motion } from "motion/react";
-import { Checkbox as CheckboxPrimitive, Dialog as DialogPrimitive, Popover as PopoverPrimitive, Tooltip as TooltipPrimitive } from "radix-ui";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
+import { Checkbox as CheckboxPrimitive, Tooltip as TooltipPrimitive } from "radix-ui";
+import { useRef, type ComponentProps, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { PortalContainerProvider } from "./portal";
 
-// A small set of primitives in the shadcn/ui style: Radix behaviour, Tailwind looks,
+// A small set of primitives in the shadcn/ui style: Base UI (and, for the checkbox and the tooltip, Radix) behaviour, Tailwind looks,
 // source owned by the project.
 
 const buttonVariants = cva(
@@ -137,20 +138,23 @@ export function Dialog({
   children: ReactNode;
   className?: string;
 }) {
-  // Popups of the fields inside are rendered into the dialog, see portal.tsx.
-  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  // Where the focus goes back to when the dialog closes: what had it when the dialog was opened.
+  // It is noted here, while rendering, because a field with autoFocus inside takes the focus as
+  // soon as the dialog is in the page, before Base UI looks for the element to return to.
+  const opener = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  if (open !== wasOpen.current) {
+    if (open) opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    wasOpen.current = open;
+  }
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => onOpenChange(next)}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
-        <DialogPrimitive.Content
-          ref={setContent}
-          // Escape closes an open list first; the dialog hears the key before the list does.
-          onEscapeKeyDown={(event) => {
-            if (content?.querySelector('[data-slot$="-content"][data-open]')) event.preventDefault();
-          }}
+        <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] duration-200 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
+        <DialogPrimitive.Popup
+          finalFocus={opener}
           className={cn(
-            "fixed left-1/2 top-1/2 z-50 flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border bg-popover text-popover-foreground shadow-lift duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95",
+            "fixed left-1/2 top-1/2 z-50 flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border bg-popover text-popover-foreground shadow-lift outline-none duration-200 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-open:slide-in-from-bottom-2 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             className,
           )}
         >
@@ -163,14 +167,12 @@ export function Dialog({
                 </DialogPrimitive.Description>
               )}
             </div>
-            <DialogPrimitive.Close asChild>
-              <Button variant="ghost" size="icon-sm" aria-label="Close">
-                <X />
-              </Button>
+            <DialogPrimitive.Close render={<Button variant="ghost" size="icon-sm" aria-label="Close" />}>
+              <X />
             </DialogPrimitive.Close>
           </div>
-          <PortalContainerProvider value={content}>{children}</PortalContainerProvider>
-        </DialogPrimitive.Content>
+          {children}
+        </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );
@@ -238,19 +240,27 @@ export function PanelToggle({
 }
 
 export const Popover = PopoverPrimitive.Root;
+/** The element that opens the popover; pass your own button as `render={<button … />}`. */
 export const PopoverTrigger = PopoverPrimitive.Trigger;
 
-export function PopoverContent({ className, ...props }: ComponentProps<typeof PopoverPrimitive.Content>) {
+export function PopoverContent({
+  className,
+  side = "bottom",
+  align = "center",
+  sideOffset = 8,
+  ...props
+}: PopoverPrimitive.Popup.Props & Pick<PopoverPrimitive.Positioner.Props, "side" | "align" | "sideOffset">) {
   return (
     <PopoverPrimitive.Portal>
-      <PopoverPrimitive.Content
-        sideOffset={8}
-        className={cn(
-          "z-50 w-72 rounded-xl border bg-popover p-2 text-popover-foreground shadow-lift data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0",
-          className,
-        )}
-        {...props}
-      />
+      <PopoverPrimitive.Positioner side={side} align={align} sideOffset={sideOffset} className="z-50">
+        <PopoverPrimitive.Popup
+          className={cn(
+            "w-72 origin-(--transform-origin) rounded-xl border bg-popover p-2 text-popover-foreground shadow-lift outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0",
+            className,
+          )}
+          {...props}
+        />
+      </PopoverPrimitive.Positioner>
     </PopoverPrimitive.Portal>
   );
 }
