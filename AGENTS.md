@@ -64,7 +64,8 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   copying it from `bench/data/`, never by editing a record.
 - `shared/types.ts` — types used by both sides. Change the API shape here first. `shared/templates.ts` is
   the one shared file with runtime values (the list of architecture templates).
-- `src/` — React app. Design tokens live in `src/index.css`, primitives in `src/components/ui.tsx`.
+- `src/` — React app. Design tokens live in `src/index.css`, primitives in `src/components/ui/`:
+  `index.tsx` has the ones written for Atlas, a file beside it (`select.tsx`) came from shadcn/ui.
 - `data/` — runtime state, git-ignored: clones, generated wikis, SQLite database, token encryption key.
 
 ## Rules that are easy to break
@@ -219,6 +220,15 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   you care about is running, and cancel a job before stopping the server if it should not come back.
   A job writes only into its staging folder until it publishes, which is what makes starting again
   safe: keep it that way.
+- **UI components come from shadcn/ui on Base UI, and its CLI overwrites.** A component is added with
+  `npx shadcn add <name>` (`components.json` makes it the Base UI flavour) and is the project's code
+  from then on. Never run `shadcn init` again: it replaces the palette and the font in `src/index.css`
+  and the whole of `src/lib/utils.ts`. `shadcn add` also brings what a component leans on: its own
+  `button.tsx`, `input.tsx` or `textarea.tsx` next to the Atlas ones in `ui/index.tsx`, and the `cn`
+  package next to `cn` in `src/lib/utils.ts`. Keep one of each: point the new file at what is already
+  there, delete the copy and uninstall `cn`. Every primitive is on `@base-ui/react`; do not add a
+  Radix one, because a popup of one library inside a modal dialog of the other takes no clicks and
+  loses Escape to the dialog.
 - **Icons:** `lucide-react` has no brand icons; GitHub and GitLab marks are in `src/components/icons.tsx`.
 
 ## Running the agent costs real usage
