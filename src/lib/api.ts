@@ -65,14 +65,16 @@ export const api = {
   kbs: () => http<Kb[]>("GET", "/api/kbs"),
   kb: (id: string) => http<KbDetail>("GET", `/api/kbs/${id}`),
   kbPage: (id: string, path: string) => http<KbPage>("GET", `/api/kbs/${id}/page?${new URLSearchParams({ path })}`),
-  addRepos: (input: { repos: { url: string; connectionId?: string | null; branch?: string | null }[] }) =>
+  addRepos: (input: { repos: { url: string; connectionId?: string | null; branch?: string | null; context?: string | null; focus?: string | null }[] }) =>
     http<{ created: string[]; skipped: { url: string; reason: string }[] }>("POST", "/api/kbs/repos", input),
   composeSystem: (input: { title: string; description?: string; focus?: string; template: ArchTemplate; sourceIds: string[] }) =>
     http<{ id: string; jobId: string }>("POST", "/api/kbs/systems", input),
   /** Changes what a system is composed from or which template it follows, and recomposes it. */
-  recomposeSystem: (id: string, input: { sourceIds: string[]; template: ArchTemplate; focus: string }) =>
+  recomposeSystem: (id: string, input: { sourceIds: string[]; template: ArchTemplate; focus: string; context: string }) =>
     http<Job>("POST", `/api/kbs/${id}/refresh`, input),
   refreshKb: (id: string, mode: "update" | "regenerate") => http<Job>("POST", `/api/kbs/${id}/refresh`, { mode }),
+  /** Stores what the user tells the agent about a knowledge base; starts no job. */
+  updateKb: (id: string, patch: { context?: string; focus?: string }) => http<Kb>("PATCH", `/api/kbs/${id}`, patch),
   removeKb: (id: string) => http<{ ok: boolean }>("DELETE", `/api/kbs/${id}`),
 
   jobs: () => http<Job[]>("GET", "/api/jobs"),

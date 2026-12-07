@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 import type { AgentCheck } from "../shared/types.ts";
 import { claudeBackend } from "../server/agents/claude.ts";
-import { getSettings, saveSettings } from "../server/db.ts";
+import { getSettings, jobs, kbs, saveSettings } from "../server/db.ts";
 import { app } from "../server/index.ts";
 
 // The routes Settings are saved and checked through, asked as the browser asks them. A key the
@@ -32,6 +32,56 @@ test("the settings route stores the model and effort of Ask and leaves the ones 
   const refused = await send("PUT", "/api/settings", { askEffort: "not a level" });
   assert.equal(refused.status, 400);
   assert.equal(getSettings().askEffort, "low");
+});
+
+test("what the user tells the agent about a knowledge base is stored without starting a job, and is bounded", async () => {
+  kbs.create({ id: "notes", kind: "repo", title: "notes", repoUrl: "https://git.test/acme/notes", description: "A summary the agent wrote" });
+
+  const saved = await send("PATCH", "/api/kbs/notes", { context: "  The billing backend.  ", focus: "Roles." });
+  assert.equal(saved.status, 200);
+  const stored = (await saved.json()) as { context: string; focus: string; description: string; activeJobId: string | null };
+  assert.deepEqual([stored.context, stored.focus, stored.description, stored.activeJobId], ["The billing backend.", "Roles.", "A summary the agent wrote", null]);
+
+  // One field is changed without the other, and an empty text clears it.
+  assert.equal((await send("PATCH", "/api/kbs/notes", { focus: "" })).status, 200);
+  assert.deepEqual([kbs.get("notes")!.context, kbs.get("notes")!.focus], ["The billing backend.", null]);
+
+  assert.equal((await send("PATCH", "/api/kbs/notes", { context: "x".repeat(601) })).status, 400);
+  assert.equal((await send("PATCH", "/api/kbs/notes", { focus: "x".repeat(1001) })).status, 400);
+  assert.equal(kbs.get("notes")!.context, "The billing backend.");
+  assert.equal((await send("PATCH", "/api/kbs/nothing", { focus: "Roles." })).status, 404);
+  assert.equal((await send("POST", "/api/kbs/repos", { repos: [{ url: "https://git.test/acme/other", context: "x".repeat(601) }] })).status, 400);
+  assert.equal(kbs.findByRepoUrl("https://git.test/acme/other"), null);
+
+  // A body that is not JSON changes nothing and is no error of the server.
+  assert.equal((await app.request("/api/kbs/notes", { method: "PATCH" })).status, 200);
+  assert.equal(kbs.get("notes")!.context, "The billing backend.");
+
+  // While a job is under way a refresh is refused, not answered with that job as if it were new.
+  const active = jobs.create("notes", "notes", "update");
+  const busy = await send("POST", "/api/kbs/notes/refresh", { mode: "regenerate" });
+  assert.equal(busy.status, 409);
+  assert.deepEqual(jobs.list().filter((job) => job.kbId === "notes").map((job) => job.id), [active.id]);
+  jobs.setStatus(active.id, "cancelled");
+});
+
+test("an edited system shows what the user now says it is, and an empty text is not taken for one never given", async () => {
+  for (const id of ["part-a", "part-b"]) {
+    kbs.create({ id, kind: "repo", title: id, repoUrl: `https://git.test/acme/${id}` });
+    kbs.update(id, { pageCount: 1 });
+  }
+  const ref = (id: string) => ({ id, title: id, kind: "repo" as const, generatedAt: null, commitSha: null });
+  // As a system from before the field existed: the card has a text, and nothing says whose it is.
+  kbs.create({ id: "whole", kind: "system", title: "Whole", description: "Billing for ACME", sources: [ref("part-a"), ref("part-b")] });
+  assert.equal(kbs.get("whole")!.context, null);
+  const edit = async (context: string) => {
+    const answer = await send("POST", "/api/kbs/whole/refresh", { context });
+    assert.equal(answer.status, 200);
+    jobs.setStatus(((await answer.json()) as { id: string }).id, "cancelled");
+    return [kbs.get("whole")!.context, kbs.get("whole")!.description];
+  };
+  assert.deepEqual(await edit("Billing and invoicing for ACME"), ["Billing and invoicing for ACME", "Billing and invoicing for ACME"]);
+  assert.deepEqual(await edit(""), ["", ""], "cleared: the card is left to the next index page, and Edit offers nothing old");
 });
 
 test("the agent check is run for the purpose it names, and for the knowledge bases when it names none", async () => {

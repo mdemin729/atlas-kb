@@ -8,7 +8,7 @@ Development Kit.
 
 | Stage | What it does |
 | --- | --- |
-| 1. Repository knowledge bases | Pick repositories by URL or from a GitHub/GitLab connection. For each one the agent clones it, explores the code with read-only tools and writes Markdown pages with Mermaid diagrams. "Update" revises only the pages affected by new commits. |
+| 1. Repository knowledge bases | Pick repositories by URL or from a GitHub/GitLab connection. For each one the agent clones it, explores the code with read-only tools and writes Markdown pages with Mermaid diagrams. "Update" revises only the pages affected by new commits. You can say what a repository is and what the agent should emphasise. |
 | 2. System knowledge bases | Select several knowledge bases and compose the level above them: the system in its context, how the parts connect, integration contracts, end-to-end flows. The description follows an architecture template of your choice (C4 model, arc42 or 4+1 views). Sources and template can be changed later, and systems can be sources for larger systems. |
 | 3. Ask | A chat with an agent that reads the wikis and answers in Markdown with diagrams and links to the pages it used. Answers can be copied as Markdown. |
 | 4. Use from other agents | An MCP endpoint lets any other agent session find the wiki of the repository it is working in, search all wikis and read pages. See [Use the knowledge bases from another agent](#use-the-knowledge-bases-from-another-agent). |
@@ -327,6 +327,20 @@ larger system composed on top, finds them regardless of the template.
 Repository knowledge bases always have the same structure. They are the input every composition and every
 chat answer reads, so one predictable layout matters more there than a choice of style, and most template
 sections (stakeholders, deployment, quality goals) cannot be derived from a single codebase anyway.
+
+### What you can tell the agent
+
+Every knowledge base, of a repository or of a system, takes two optional texts of yours:
+
+| Text | What it is for |
+| --- | --- |
+| What is this repository / system? | Context the sources may not state: who uses it, what it belongs to, what a name stands for. A page that relies on it says that the owner states it, because there is no file to cite. |
+| Emphasis | Where the wiki should go deeper, or a page it should add. It never shortens `index.md`, `architecture.md` or `interfaces.md`, which other knowledge bases are built on. |
+
+For a repository they are entered when it is added by URL (one repository at a time), and with Edit on its
+page afterwards. Saving them starts nothing: a regeneration applies them to every page, and an update from
+new commits applies them only to the pages it revises. For a system they are in the compose dialog and in
+Edit, which recomposes.
 
 ### Safety of running an agent over untrusted repositories
 

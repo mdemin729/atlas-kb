@@ -595,6 +595,54 @@ test("a system is composed from the published wikis and remembers which version 
   assert.equal(calls.length, before);
 });
 
+test("the agent is told what the user said about a repository, and never its own summary as the user's words", async () => {
+  // Nothing was said: the prompt has no such section, also after the summary of index.md became the description.
+  const plain = await generated("silent");
+  assert.doesNotMatch(calls.at(-1)!.prompt, /What the user told you/);
+  assert.equal(kb("silent").description, "The service that takes orders");
+  plain.remote.commit({ "src/more.js": "export const more = 1;\n" }, "Second commit");
+  script.push(() => ({ text: "Nothing to change." }));
+  assert.equal((await ended(enqueue(kb("silent"), "update"))).status, "succeeded");
+  assert.doesNotMatch(calls.at(-1)!.prompt, /What the user told you|The service that takes orders/);
+
+  // Something was said: a generation and an update both carry it, and it stays the user's after publishing.
+  const remote = makeRemote("told");
+  remote.commit({ "README.md": "# told\n" }, "First commit");
+  kbs.create({ id: "told", kind: "repo", title: "told", repoUrl: remote.url, provider: "git", context: "The billing backend of ACME.", focus: "Every role and permission." });
+  script.push(wiki());
+  assert.equal((await ended(enqueue(kb("told"), "generate"))).status, "succeeded");
+  const generation = calls.at(-1)!.prompt;
+  assert.match(generation, /What this repository is, in the user's words:\n\nThe billing backend of ACME\./);
+  assert.match(generation, /What the user wants emphasised:\n\nEvery role and permission\./);
+  assert.match(generation, /the lists in `interfaces\.md` stay complete/, "an emphasis may not shorten what the graph is built on");
+  assert.ok(generation.indexOf("What the user told you") < generation.indexOf("What the wiki contains"));
+  assert.deepEqual([kb("told").context, kb("told").focus, kb("told").description], ["The billing backend of ACME.", "Every role and permission.", "The service that takes orders"]);
+
+  remote.commit({ "src/roles.js": "export const roles = [];\n" }, "Second commit");
+  script.push(() => ({ text: "Nothing to change." }));
+  assert.equal((await ended(enqueue(kb("told"), "update"))).status, "succeeded");
+  const update = calls.at(-1)!.prompt;
+  assert.match(update, /^Update an existing knowledge base/);
+  assert.match(update, /The billing backend of ACME\./);
+  assert.match(update, /Every role and permission\.[\s\S]*Do not rewrite an unaffected page for the sake of the emphasis\./);
+
+  // A system: its own summary is not handed back as what the user said, and what the user said of a source is.
+  const ref = (id: string) => ({ id, title: id, kind: "repo" as const, generatedAt: null, commitSha: kb(id).commitSha });
+  kbs.create({ id: "acme", kind: "system", title: "ACME", sources: [ref("silent"), ref("told")], template: DEFAULT_TEMPLATE });
+  const composed: Step = (run) => {
+    write(run, "index.md", page("ACME", "How the parts of ACME work together"));
+    write(run, "integration.md", page("Integration", "Who calls whom"));
+  };
+  script.push(composed, composed);
+  assert.equal((await ended(enqueue(kb("acme"), "compose"))).status, "succeeded");
+  assert.match(calls.at(-1)!.prompt, /The user's note on it: The billing backend of ACME\./);
+  assert.equal(kb("acme").description, "How the parts of ACME work together");
+  kbs.update("acme", { context: "Everything ACME bills with." });
+  assert.equal((await ended(enqueue(kb("acme"), "compose"))).status, "succeeded");
+  assert.match(calls.at(-1)!.prompt, /in the user's words: Everything ACME bills with\./);
+  assert.doesNotMatch(calls.at(-1)!.prompt, /in the user's words: How the parts/);
+});
+
 test("after a restart a queued job stays queued and an interrupted one starts again, but not for ever", async () => {
   for (const id of ["waiting", "interrupted", "unlucky"]) makeRemote(id).commit({ "README.md": `# ${id}\n` }, "First commit");
   // What a server process leaves in the database when it is stopped: a job in the queue, …

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useConnections } from "@/lib/queries";
 import { cn, timeAgo } from "@/lib/utils";
+import { ContextField, EmphasisField } from "./AgentNotes";
 import { Badge, Button, Checkbox, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Spinner, Textarea } from "./ui";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
@@ -99,6 +100,8 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const [mode, setMode] = useState<"url" | "browse">("url");
   const [urls, setUrls] = useState("");
   const [branch, setBranch] = useState("");
+  const [context, setContext] = useState("");
+  const [focus, setFocus] = useState("");
   const [connectionId, setConnectionId] = useState("");
   const [selected, setSelected] = useState<Map<string, string>>(new Map());
 
@@ -113,6 +116,8 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     if (!open) return;
     setUrls("");
     setBranch("");
+    setContext("");
+    setFocus("");
     setSelected(new Map());
   }, [open]);
 
@@ -121,7 +126,10 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       api.addRepos({
         repos:
           mode === "url"
-            ? urlList.map((url) => ({ url, branch: urlList.length === 1 ? branch || null : null }))
+            ? // What is said about one repository is not said about several: the fields are shown for one URL only.
+              urlList.map((url) =>
+                urlList.length === 1 ? { url, branch: branch || null, context: context.trim() || null, focus: focus.trim() || null } : { url },
+              )
             : [...selected.keys()].map((url) => ({ url, connectionId: activeConnection?.id })),
       }),
     onSuccess: (result) => {
@@ -170,13 +178,21 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
                 onChange={(e) => setUrls(e.target.value)}
               />
             </Field>
-            {urlList.length <= 1 && (
-              <Field label="Branch (optional)" hint="Defaults to the repository's default branch.">
-                <div className="relative">
-                  <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input className="pl-9" placeholder="main" value={branch} onChange={(e) => setBranch(e.target.value)} />
-                </div>
-              </Field>
+            {urlList.length <= 1 ? (
+              <>
+                <Field label="Branch (optional)" hint="Defaults to the repository's default branch.">
+                  <div className="relative">
+                    <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input className="pl-9" placeholder="main" value={branch} onChange={(e) => setBranch(e.target.value)} />
+                  </div>
+                </Field>
+                <ContextField kind="repo" value={context} onChange={setContext} />
+                <EmphasisField kind="repo" value={focus} onChange={setFocus} />
+              </>
+            ) : (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                What a repository is and what to emphasise can be said for one repository at a time: here with a single URL, or later with Edit on its page.
+              </p>
             )}
           </>
         ) : connections.length === 0 ? (

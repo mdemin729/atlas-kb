@@ -8,8 +8,9 @@ import type { Kb } from "@shared/types";
 import { api } from "@/lib/api";
 import { useKbs } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { ContextField, EmphasisField } from "./AgentNotes";
 import { KbPicker } from "./KbPicker";
-import { Button, Dialog, DialogBody, DialogFooter, Field, Input, Label, Textarea } from "./ui";
+import { Button, Dialog, DialogBody, DialogFooter, Field, Input, Label } from "./ui";
 
 function TemplatePicker({ value, onChange }: { value: ArchTemplate; onChange: (value: ArchTemplate) => void }) {
   const current = ARCH_TEMPLATES.find((t) => t.id === value) ?? ARCH_TEMPLATES[0];
@@ -83,7 +84,8 @@ export function ComposeDialog({
   useEffect(() => {
     if (!open) return;
     setTitle("");
-    setDescription("");
+    // A system from before the field existed has its text, if the user wrote one, on the card.
+    setDescription(system ? (system.context ?? system.description) : "");
     setFocus(system?.focus ?? "");
     setTemplate(system?.template ?? DEFAULT_TEMPLATE);
     // A source that was deleted since the last composition cannot be kept.
@@ -108,7 +110,7 @@ export function ComposeDialog({
     onError: (e) => toast.error("Could not start composition", { description: (e as Error).message }),
   });
   const recompose = useMutation({
-    mutationFn: () => api.recomposeSystem(system!.id, { sourceIds, template, focus: focus.trim() }),
+    mutationFn: () => api.recomposeSystem(system!.id, { sourceIds, template, focus: focus.trim(), context: description.trim() }),
     onSuccess: () => {
       invalidate();
       onOpenChange(false);
@@ -123,6 +125,7 @@ export function ComposeDialog({
     added > 0 && `${added} added`,
     removed > 0 && `${removed} removed`,
     system && template !== system.template && "template changed",
+    system && (description.trim() !== (system.context ?? "") || focus.trim() !== (system.focus ?? "")) && "notes changed",
   ].filter(Boolean);
 
   return (
@@ -132,21 +135,26 @@ export function ComposeDialog({
       title={system ? `Edit “${system.title}”` : "Compose a system knowledge base"}
       description={
         system
-          ? "Add or remove sources, or switch the architecture template. The agent then writes the system pages again from the selected sources."
+          ? "Add or remove sources, switch the architecture template, or change what the agent is told. The agent then writes the system pages again from the selected sources."
           : "Pick the knowledge bases that make up a system. The agent reads them and writes the level above: the system in its context, how the parts connect, and end-to-end flows."
       }
     >
       <DialogBody className="grid gap-4 pb-4">
         {!system && (
-          <>
-            <Field label="System name">
-              <Input autoFocus placeholder="e.g. Payments platform" value={title} onChange={(e) => setTitle(e.target.value)} />
-            </Field>
-            <Field label="What is this system? (optional)" hint="One or two sentences of context the repositories themselves may not state.">
-              <Textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
-            </Field>
-          </>
+          <Field label="System name">
+            <Input autoFocus placeholder="e.g. Payments platform" value={title} onChange={(e) => setTitle(e.target.value)} />
+          </Field>
         )}
+        <ContextField
+          kind="system"
+          value={description}
+          onChange={setDescription}
+          note={
+            system && system.context === null && system.description
+              ? "Taken from the card of this system, which may be the agent's own summary. Check that it says what you want the agent told, or clear it."
+              : undefined
+          }
+        />
         <Field label="Sources" hint="Other system knowledge bases can be sources too, which gives you more than two levels.">
           <div className="rounded-xl border p-2">
             <KbPicker
@@ -160,9 +168,7 @@ export function ComposeDialog({
           </div>
         </Field>
         <TemplatePicker value={template} onChange={setTemplate} />
-        <Field label="Emphasis (optional)" hint="Anything the agent should pay special attention to, e.g. “data flows between billing and ledger”.">
-          <Textarea rows={2} value={focus} onChange={(e) => setFocus(e.target.value)} />
-        </Field>
+        <EmphasisField kind="system" value={focus} onChange={setFocus} />
       </DialogBody>
       <DialogFooter>
         {system && <span className="mr-auto text-xs text-muted-foreground">{changes.length > 0 ? changes.join(" · ") : "No changes yet"}</span>}

@@ -105,6 +105,31 @@ Add where the repository warrants it:
 - \`development.md\` — how to build, run, test and deploy; required tooling; CI pipeline; configuration and environments.
 - \`glossary.md\` — domain terms and project-specific names that a newcomer (or an agent) would not know.`;
 
+/**
+ * What the user said about a repository and what they want emphasised, as a section of the prompt;
+ * empty when they said neither. Only `context` and `focus` go here, never `description`: that one
+ * holds the agent's own summary once a wiki is published, and must not come back as the user's words.
+ */
+function repoNotes(kb: Kb, update = false): string {
+  if (!kb.context && !kb.focus) return "";
+  const parts = ["## What the user told you"];
+  if (kb.context) {
+    parts.push(`What this repository is, in the user's words:
+
+${kb.context}
+
+This is context the code may not state: who uses the repository, what it belongs to, what a name stands for. Use it to understand what you read. Where a page states a fact that comes only from this text, say that it is stated by the owner and not determined from the repository, because there is no file to cite for it. Where the code contradicts it, describe the code and say that the two differ.`);
+  }
+  if (kb.focus) {
+    parts.push(`What the user wants emphasised:
+
+${kb.focus}
+
+Let this decide where the wiki goes deeper and which optional pages it has${update ? ", on the pages this update touches or adds" : ""}. It never removes anything: \`index.md\`, \`architecture.md\` and \`interfaces.md\` are written in full whatever is emphasised, and the lists in \`interfaces.md\` stay complete, because other knowledge bases are built on them.${update ? " Do not rewrite an unaffected page for the sake of the emphasis." : ""}`);
+  }
+  return `${parts.join("\n\n")}\n\n`;
+}
+
 export function generatePrompt(opts: { kb: Kb; repoDir: string; outDir: string; sha: string; branch: string }): string {
   return `Generate the knowledge base for the repository in the current working directory.
 
@@ -113,7 +138,7 @@ Branch: ${opts.branch}, commit ${opts.sha}
 Repository checkout (read-only): ${opts.repoDir}
 Output directory (write all pages here, and nowhere else): ${opts.outDir}
 
-${REPO_PAGE_SET}
+${repoNotes(opts.kb)}${REPO_PAGE_SET}
 
 ## How to work
 
@@ -152,7 +177,7 @@ ${commits}
 ${opts.diff.files.join("\n") || "(no file changes)"}
 \`\`\`
 
-${REPO_PAGE_SET}
+${repoNotes(opts.kb, true)}${REPO_PAGE_SET}
 
 ## How to work
 
@@ -279,14 +304,14 @@ export function composePrompt(opts: {
   const list = opts.sources
     .map(
       (s) =>
-        `- \`${s.id}/\` — ${s.title} (${s.kind === "repo" ? `repository ${s.repoUrl}` : "system knowledge base"})${s.description ? `: ${s.description}` : ""}`,
+        `- \`${s.id}/\` — ${s.title} (${s.kind === "repo" ? `repository ${s.repoUrl}` : "system knowledge base"})${s.description ? `: ${s.description}` : ""}${s.context ? ` The user's note on it: ${s.context.replace(/\s+/g, " ")}` : ""}`,
     )
     .join("\n");
   return `Compose the system-level knowledge base "${opts.kb.title}".
 
 Knowledge-base root (read-only, this is the current working directory): ${opts.kbRoot}
 Output directory (write all pages here, and nowhere else): ${opts.outDir}
-${opts.kb.description ? `\nWhat this system is, in the user's words: ${opts.kb.description}\n` : ""}${opts.kb.focus ? `\nWhat the user wants emphasised: ${opts.kb.focus}\n` : ""}
+${opts.kb.context ? `\nWhat this system is, in the user's words: ${opts.kb.context}\n` : ""}${opts.kb.focus ? `\nWhat the user wants emphasised: ${opts.kb.focus}\n` : ""}
 ## Source knowledge bases
 
 ${list}

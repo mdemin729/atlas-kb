@@ -39,7 +39,17 @@ async function seed() {
   saveSettings({ backend: "claude", model: "model-of-claude", effort: "high", maxConcurrentJobs: 3 });
   saveSettings({ backend: "adk", model: "model-of-adk" });
 
-  kbs.create({ id: "orders", kind: "repo", title: "orders", repoUrl: "https://git.test/acme/orders", provider: "github", connectionId: connection.id, branch: "main" });
+  kbs.create({
+    id: "orders",
+    kind: "repo",
+    title: "orders",
+    repoUrl: "https://git.test/acme/orders",
+    provider: "github",
+    connectionId: connection.id,
+    branch: "main",
+    context: "The checkout backend of the shop.",
+    focus: "The payment states.",
+  });
   await publish("orders", "2026-01-02T03:04:05.000Z", {
     "index.md": page("Orders", "The service that takes an order through checkout."),
     "components/api.md": page("API", "Endpoints of the orders service."),
@@ -237,6 +247,9 @@ test("a backup that cannot be trusted is refused before anything is replaced", a
   await refused("branch-option", withKb("orders", { branch: "--upload-pack=calc" }), /field "branch"/);
   await refused("provider", withKb("orders", { provider: "somewhere" }), /field "provider"/);
   await refused("title", withKb("orders", { title: null }), /field "title"/);
+  // What the user tells the agent goes into every prompt of a knowledge base.
+  await refused("context-long", withKb("orders", { context: "x".repeat(601) }), /field "context"/);
+  await refused("focus-long", withKb("orders", { focus: "x".repeat(1001) }), /field "focus"/);
   await refused("scope", everyRecord("chats", { scope: "{}" }), /"chats" \(.+\) cannot be restored: its field "scope"/);
   await refused("scope-elements", everyRecord("chats", { scope: "[{}]" }), /field "scope"/);
   await refused("steps", everyRecord("chat_messages", { steps: "[1]" }), /field "steps"/);

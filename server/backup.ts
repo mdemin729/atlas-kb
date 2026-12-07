@@ -294,7 +294,9 @@ const SHAPES = {
     branch: z.string().regex(/^(?!-)[\w./+@-]{1,200}$/).nullish(),
     commit_sha: z.string().refine(isCommitSha).nullish(),
     sources: json(z.array(z.looseObject({ id: kbIdShape, title: text, kind: z.enum(["repo", "system"]), generatedAt: maybe, commitSha: maybe }))),
-    focus: maybe,
+    // Both go into a prompt, so they are no longer than the API lets them be.
+    context: z.string().max(600).nullish(),
+    focus: z.string().max(1000).nullish(),
     template: maybe,
     created_at: text,
     updated_at: text,

@@ -64,7 +64,14 @@ export interface Kb {
   commitSha: string | null;
   // system KBs
   sources: KbSourceRef[];
-  /** Free-form guidance the user gave when composing a system KB. */
+  /**
+   * What the user says this repository or system is: facts its sources may not state. Unlike
+   * `description`, which the agent's own summary fills when it is empty, this is only ever the user's text.
+   * Null when nothing was said. For a system it is also null when it was composed before this field
+   * existed: its `description` may then be the user's text, which Edit offers for confirmation.
+   */
+  context: string | null;
+  /** What the user wants the agent to pay special attention to when it writes the pages. */
   focus: string | null;
   /** Architecture description template a system KB follows; null for repository KBs. */
   template: ArchTemplate | null;

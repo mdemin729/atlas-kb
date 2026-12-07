@@ -202,12 +202,25 @@ app.get("/api/connections/:id/repos", async (c) => {
 
 app.get("/api/kbs", (c) => c.json(kbs.list()));
 
+// What the user tells the agent about a knowledge base, in their own words. Both end up in a prompt,
+// so they are bounded.
+const contextInput = z.string().trim().max(600);
+const focusInput = z.string().trim().max(1000);
+
 /** Adds one or many repositories; each gets a knowledge base and a generation job in the queue. */
 app.post("/api/kbs/repos", async (c) => {
   const input = z
     .object({
       repos: z
-        .array(z.object({ url: z.string().min(3), connectionId: z.string().nullish(), branch: z.string().trim().nullish() }))
+        .array(
+          z.object({
+            url: z.string().min(3),
+            connectionId: z.string().nullish(),
+            branch: z.string().trim().nullish(),
+            context: contextInput.nullish(),
+            focus: focusInput.nullish(),
+          }),
+        )
         .min(1)
         .max(200),
     })
@@ -237,6 +250,8 @@ app.post("/api/kbs/repos", async (c) => {
       provider: detectProvider(parsed.host, conn),
       connectionId: conn?.id ?? null,
       branch: item.branch || null,
+      context: item.context || null,
+      focus: item.focus || null,
     });
     enqueue(kb, "generate");
     created.push(kb.id);
@@ -276,8 +291,8 @@ app.post("/api/kbs/systems", async (c) => {
   const input = z
     .object({
       title: z.string().trim().min(2).max(80),
-      description: z.string().trim().max(600).optional(),
-      focus: z.string().trim().max(1000).optional(),
+      description: contextInput.optional(),
+      focus: focusInput.optional(),
       template: z.enum(TEMPLATE_IDS).default(DEFAULT_TEMPLATE),
       sourceIds: sourceIdsInput,
     })
@@ -287,7 +302,9 @@ app.post("/api/kbs/systems", async (c) => {
     id: uniqueId(input.title, `${input.title}-system`),
     kind: "system",
     title: input.title,
+    // The user's text is what a card shows until there are pages, and what the agent is told for good.
     description: input.description ?? "",
+    context: input.description ?? "",
     focus: input.focus || null,
     template: input.template,
     sources: resolveSources(input.sourceIds),
@@ -313,12 +330,13 @@ app.post("/api/kbs/:id/refresh", async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   // A system can change what it is composed from and which template it follows; either way it is recomposed.
-  const { mode, sourceIds, template, focus } = z
+  const { mode, sourceIds, template, focus, context } = z
     .object({
       mode: z.enum(["update", "regenerate"]).default("update"),
       sourceIds: sourceIdsInput.optional(),
       template: z.enum(TEMPLATE_IDS).optional(),
-      focus: z.string().trim().max(1000).optional(),
+      focus: focusInput.optional(),
+      context: contextInput.optional(),
     })
     .parse(await c.req.json().catch(() => ({})));
   requireAgent("kb");
@@ -328,10 +346,30 @@ app.post("/api/kbs/:id/refresh", async (c) => {
       ...(sourceIds ? { sources: resolveSources(sourceIds, kb.id) } : {}),
       ...(template ? { template } : {}),
       ...(focus !== undefined ? { focus: focus || null } : {}),
+      // An empty text is kept as empty, not as "never said": see `Kb.context`. The card follows what
+      // the user says the system is; with nothing said, it is left to the summary of the new index page.
+      ...(context !== undefined && context !== kb.context ? { context, description: context } : {}),
     });
     return c.json(enqueue(kbs.get(kb.id)!, "compose"));
   }
+  // `enqueue` hands back a job that is already there, which would look like a new one to the caller.
+  if (kb.activeJobId) throw new HttpError(409, "A job is already running for this knowledge base.");
   return c.json(enqueue(kb, mode === "update" ? "update" : "generate"));
+});
+
+/**
+ * Stores what the user tells the agent about a knowledge base, and starts nothing: writing the pages
+ * again costs usage, so that is asked for separately. The next job reads what is stored here.
+ */
+app.patch("/api/kbs/:id", async (c) => {
+  const kb = kbs.get(c.req.param("id"));
+  if (!kb) throw new HttpError(404, "Knowledge base not found");
+  const { context, focus } = z.object({ context: contextInput.optional(), focus: focusInput.optional() }).parse(await c.req.json().catch(() => ({})));
+  kbs.update(kb.id, {
+    ...(context !== undefined ? { context: context || null } : {}),
+    ...(focus !== undefined ? { focus: focus || null } : {}),
+  });
+  return c.json(kbs.get(kb.id));
 });
 
 app.delete("/api/kbs/:id", async (c) => {

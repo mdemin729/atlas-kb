@@ -23,6 +23,7 @@ import { templateName } from "@shared/templates";
 import type { KbDetail, KbPageMeta } from "@shared/types";
 import { ComposeDialog } from "@/components/ComposeDialog";
 import { JobProgress } from "@/components/JobProgress";
+import { RepoNotesDialog } from "@/components/RepoNotesDialog";
 import { Markdown } from "@/components/Markdown";
 import { Badge, Button, Dialog, DialogFooter, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -206,7 +207,7 @@ function Header({ kb }: { kb: KbDetail }) {
           </Button>
           {system ? (
             <>
-              <Tooltip label="Add or remove sources, or switch the architecture template">
+              <Tooltip label="Change the sources, the architecture template or what the agent is told">
                 <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditOpen(true)}>
                   <SlidersHorizontal /> Edit
                 </Button>
@@ -216,6 +217,12 @@ function Header({ kb }: { kb: KbDetail }) {
               </Button>
             </>
           ) : (
+            <>
+            <Tooltip label="Say what this repository is and what the agent should emphasise">
+              <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+                <SlidersHorizontal /> Edit
+              </Button>
+            </Tooltip>
             <Popover open={menuOpen} onOpenChange={setMenuOpen}>
               <PopoverTrigger render={<Button variant="outline" size="sm" disabled={busy} loading={refresh.isPending} />}>
                   <RefreshCw /> Update <ChevronDown className="!size-3 opacity-60" />
@@ -252,6 +259,7 @@ function Header({ kb }: { kb: KbDetail }) {
                 ))}
               </PopoverContent>
             </Popover>
+            </>
           )}
           <Tooltip label="Delete knowledge base">
             <Button variant="ghost" size="icon" className="size-8" disabled={busy} onClick={() => setConfirmDelete(true)} aria-label="Delete">
@@ -260,7 +268,7 @@ function Header({ kb }: { kb: KbDetail }) {
           </Tooltip>
         </div>
       </div>
-      {system && <ComposeDialog open={editOpen} onOpenChange={setEditOpen} system={kb} />}
+      {system ? <ComposeDialog open={editOpen} onOpenChange={setEditOpen} system={kb} /> : <RepoNotesDialog open={editOpen} onOpenChange={setEditOpen} kb={kb} />}
       <Dialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}

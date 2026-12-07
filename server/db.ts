@@ -56,6 +56,7 @@ db.exec(`
     sources TEXT NOT NULL DEFAULT '[]',
     focus TEXT,
     template TEXT,
+    context TEXT,
     page_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -147,6 +148,7 @@ function ensureColumn(table: string, column: string, definition: string) {
   if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 ensureColumn("kbs", "template", "TEXT");
+ensureColumn("kbs", "context", "TEXT");
 ensureColumn("chats", "model", "TEXT");
 ensureColumn("chats", "backend", "TEXT");
 ensureColumn("chat_messages", "model", "TEXT");
@@ -246,7 +248,7 @@ const ARCHIVE = {
   kbs: {
     fields: [
       "id", "kind", "title", "description", "status", "repo_url", "provider", "connection_id", "branch", "commit_sha",
-      "sources", "focus", "template", "page_count", "created_at", "updated_at", "generated_at", "last_error",
+      "sources", "focus", "template", "page_count", "created_at", "updated_at", "generated_at", "last_error", "context",
     ],
     order: "id",
   },
@@ -399,6 +401,7 @@ function toKb(r: Row, generatedAtById: Map<string, string | null>, activeJobs: M
     branch: r.branch,
     commitSha: r.commit_sha,
     sources,
+    context: r.context ?? null,
     focus: r.focus,
     // Systems composed before templates existed follow the default one.
     template: r.kind === "system" ? (r.template ?? DEFAULT_TEMPLATE) : null,
@@ -433,6 +436,7 @@ export interface NewKb {
   connectionId?: string | null;
   branch?: string | null;
   sources?: KbSourceRef[];
+  context?: string | null;
   focus?: string | null;
   template?: ArchTemplate | null;
 }
@@ -444,6 +448,7 @@ const KB_COLUMNS: Record<string, string> = {
   connectionId: "connection_id",
   branch: "branch",
   commitSha: "commit_sha",
+  context: "context",
   focus: "focus",
   template: "template",
   pageCount: "page_count",
@@ -478,8 +483,8 @@ export const kbs = {
   create(input: NewKb): Kb {
     const ts = now();
     db.prepare(
-      `INSERT INTO kbs (id, kind, title, description, repo_url, provider, connection_id, branch, sources, focus, template, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO kbs (id, kind, title, description, repo_url, provider, connection_id, branch, sources, context, focus, template, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.id,
       input.kind,
@@ -490,6 +495,7 @@ export const kbs = {
       input.connectionId ?? null,
       input.branch ?? null,
       JSON.stringify(input.sources ?? []),
+      input.context ?? null,
       input.focus ?? null,
       input.template ?? null,
       ts,
@@ -507,6 +513,7 @@ export const kbs = {
       branch: string | null;
       commitSha: string | null;
       sources: KbSourceRef[];
+      context: string | null;
       focus: string | null;
       template: ArchTemplate | null;
       pageCount: number;

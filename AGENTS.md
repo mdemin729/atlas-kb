@@ -202,6 +202,13 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   `shared/templates.ts`, their page sets in `server/prompts.ts`. Every template must keep `index.md` and
   `integration.md`, because compositions and chat answers look for them. Repository knowledge bases keep one
   fixed structure.
+- **The user's words and the agent's summary are two fields.** `kbs.context` is what the user says a
+  repository or system is, and `kbs.focus` what they want emphasised; only these two go into a prompt
+  as the user's (`repoNotes` and `composePrompt` in `server/prompts.ts`). `kbs.description` is the text
+  of a card: `publish` in `server/jobs.ts` fills it from the summary of `index.md` when it is empty, so
+  never hand it to the agent as what the user said. Neither text may be filled from repository content,
+  and an emphasis never shortens `index.md`, `architecture.md` or `interfaces.md`: the prompt says so,
+  and `test/jobs.test.ts` checks it.
 - **No database migrations.** Tables are created with `CREATE TABLE IF NOT EXISTS`. A changed column does
   not reach an existing `data/atlas.db`; handle that explicitly (a new column also goes through
   `ensureColumn` in `server/db.ts`) or say that `data/` must be reset. The search index tables in
