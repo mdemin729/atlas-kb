@@ -7,11 +7,17 @@ import type { AgentCheck, AgentPurpose, AppSettings, Connection } from "@shared/
 import { Github, Gitlab } from "@/components/icons";
 import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Select } from "@/components/ui";
 import { api } from "@/lib/api";
+import { Select as ModelSelect, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useConnections, useModels, useSettings, useSystem } from "@/lib/queries";
 import { effortLabel, timeAgo } from "@/lib/utils";
 
 /** Select value that reveals a free-text field; never stored as a model. */
 const CUSTOM_MODEL = "__custom__";
+/**
+ * Select value of "no model stored". The select takes an empty value for "nothing chosen yet" and
+ * greys the field out, while the backend's default is a choice like any other.
+ */
+const DEFAULT_MODEL = "__default__";
 
 function Section({ icon, title, description, children, action }: { icon: ReactNode; title: string; description: ReactNode; children: ReactNode; action?: ReactNode }) {
   return (
@@ -217,6 +223,9 @@ function ModelEffortFields({
     setCustomOpen(false);
   };
   const ask = purpose === "ask";
+  const defaultLabel = models.defaultModel ? `Default (${models.defaultModel})` : models.selectionRequired ? "Choose a model…" : "Default";
+  // What the closed field shows: the list knows a model by a label, anything else is shown as it is stored.
+  const labelOf = (value: string) => (value === DEFAULT_MODEL ? defaultLabel : value === CUSTOM_MODEL ? "Custom model id…" : (models.find(value)?.label ?? value));
 
   return (
     <>
@@ -233,44 +242,57 @@ function ModelEffortFields({
               : ` The list comes from ${backendLabel} on this machine.`
         }`}
       >
-        {/* min-w-0 twice: a select is as wide as its longest option unless it is told it may shrink. */}
+        {/* min-w-0 twice: the field is as wide as its longest label unless it is told it may shrink. */}
         <div className="flex min-w-0 gap-2">
           {/* Not while a save is under way: after a change of backend the list is still the old backend's. */}
-          <Select
-            className="min-w-0 flex-1"
-            aria-label={`${keys.title}: model`}
-            value={selected}
-            disabled={!settings || saving}
-            onChange={(e) => {
-              if (e.target.value === CUSTOM_MODEL) {
+          <ModelSelect
+            value={selected || DEFAULT_MODEL}
+            onValueChange={(value) => {
+              if (value === CUSTOM_MODEL) {
                 setCustomDraft(known ? "" : stored);
                 setCustomOpen(true);
               } else {
                 setCustomOpen(false);
-                saveModel(e.target.value);
+                saveModel(!value || value === DEFAULT_MODEL ? "" : value);
               }
             }}
+            disabled={!settings || saving}
           >
-            <option value="">{models.defaultModel ? `Default (${models.defaultModel})` : models.selectionRequired ? "Choose a model…" : "Default"}</option>
-            {unlisted && !isCustom && <option value={stored}>{stored}</option>}
-            {ungrouped.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-            {groups.map((group) => (
-              <optgroup key={group} label={group}>
-                {models.models
-                  .filter((m) => m.group === group)
-                  .map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-              </optgroup>
-            ))}
-            {models.customAllowed && <option value={CUSTOM_MODEL}>Custom model id…</option>}
-          </Select>
+            <SelectTrigger aria-label={`${keys.title}: model`} className="min-w-0 flex-1 bg-card data-[size=default]:h-9">
+              <SelectValue className="block min-w-0 truncate">{(value: string) => labelOf(value)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false} align="start" className="max-h-[min(var(--available-height),24rem)]">
+              <SelectGroup>
+                <SelectItem value={DEFAULT_MODEL}>{defaultLabel}</SelectItem>
+                {unlisted && !isCustom && <SelectItem value={stored}>{stored}</SelectItem>}
+                {ungrouped.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+              {groups.map((group) => (
+                <SelectGroup key={group}>
+                  <SelectLabel>{group}</SelectLabel>
+                  {models.models
+                    .filter((m) => m.group === group)
+                    .map((m) => (
+                      <SelectItem key={m.value} value={m.value}>
+                        {m.label}
+                      </SelectItem>
+                    ))}
+                </SelectGroup>
+              ))}
+              {models.customAllowed && (
+                <>
+                  <SelectSeparator />
+                  <SelectGroup>
+                    <SelectItem value={CUSTOM_MODEL}>Custom model id…</SelectItem>
+                  </SelectGroup>
+                </>
+              )}
+            </SelectContent>
+          </ModelSelect>
           <Button
             variant="outline"
             size="icon"
