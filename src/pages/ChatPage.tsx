@@ -105,19 +105,40 @@ function AssistantAvatar() {
 
 /**
  * The repositories an answer can cite code of, by knowledge base id: `orders-api/src/app.ts:42` in
- * an answer then opens that file on the git host, at the commit the pages were written from.
+ * an answer then opens that file on the git host. The commit is the one the answer's steps read the
+ * code at, which can be newer than the pages; for a repository no step names, the commit of the pages.
  */
-function useSourceRepos(): Record<string, SourceRepo> {
+function useSourceRepos(steps: ChatStep[]): Record<string, SourceRepo> {
   const { data: kbs } = useKbs();
-  return useMemo(
-    () => Object.fromEntries((kbs ?? []).filter((kb) => kb.kind === "repo" && kb.repoUrl && kb.commitSha).map((kb) => [kb.id, { url: kb.repoUrl!, sha: kb.commitSha!, provider: kb.provider }])),
-    [kbs],
+  // The steps of an answer being written grow; the commits they name change only with a new repository.
+  const read = steps
+    .filter((step) => step.kb && step.commit)
+    .map((step) => `${step.kb}@${step.commit}`)
+    .filter((entry, i, all) => all.indexOf(entry) === i)
+    .join(" ");
+  return useMemo(() => {
+    const commits = new Map(read.split(" ").filter(Boolean).map((entry) => entry.split("@") as [string, string]));
+    return Object.fromEntries(
+      (kbs ?? [])
+        .filter((kb) => kb.kind === "repo" && kb.repoUrl && (commits.has(kb.id) || kb.commitSha))
+        .map((kb) => [kb.id, { url: kb.repoUrl!, sha: commits.get(kb.id) ?? kb.commitSha!, provider: kb.provider }]),
+    );
+  }, [kbs, read]);
+}
+
+/** The text of an answer while it arrives, with its code citations linked like those of a finished one. */
+function StreamingAnswer({ text, steps }: { text: string; steps: ChatStep[] }) {
+  const sourceRepos = useSourceRepos(steps);
+  return (
+    <Markdown base="" streaming sourceRepos={sourceRepos} className="prose-chat">
+      {text}
+    </Markdown>
   );
 }
 
 function Message({ message }: { message: ChatMessage }) {
   const models = useModels();
-  const sourceRepos = useSourceRepos();
+  const sourceRepos = useSourceRepos(message.steps);
   if (message.role === "user") {
     return (
       <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="flex justify-end">
@@ -561,11 +582,7 @@ export function ChatPage() {
                       <AssistantAvatar />
                       <div className="min-w-0 flex-1">
                         <Steps steps={pending.steps} live />
-                        {pending.text && (
-                          <Markdown base="" streaming className="prose-chat">
-                            {pending.text}
-                          </Markdown>
-                        )}
+                        {pending.text && <StreamingAnswer text={pending.text} steps={pending.steps} />}
                       </div>
                     </div>
                   </>

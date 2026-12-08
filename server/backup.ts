@@ -334,6 +334,7 @@ const SHAPES = {
     owner_id: maybe,
     // The hash of a guest's cookie, never the cookie.
     guest_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
+    session_code: z.number().int().min(0).max(1).optional(),
   }),
   chat_messages: z.looseObject({
     chat_id: text,
@@ -421,6 +422,7 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
     // in their harness, and a session that is not there may not be asked for.
     if (chat.agent_session_id !== null && !(chat.backend === "adk" && sessions.has(chat.agent_session_id))) {
       chat.agent_session_id = null;
+      chat.session_code = 0;
       sessionsDropped++;
     }
   }

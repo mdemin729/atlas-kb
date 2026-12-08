@@ -1,4 +1,4 @@
-import type { Row } from "./report.ts";
+import { kbCalls as wikiCalls, type Row } from "./report.ts";
 import { mean, paired } from "./stats.ts";
 import type { ArmId, Task } from "./types.ts";
 
@@ -8,10 +8,7 @@ import type { ArmId, Task } from "./types.ts";
 
 const f = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : "-");
 const signed = (x: number) => `${x >= 0 ? "+" : ""}${f(x)}`;
-const kbCalls = (row: Row) =>
-  Object.entries(row.record.toolCalls)
-    .filter(([tool]) => tool.startsWith("mcp__atlas__") && !/__(search_code|read_file|find_files)$/.test(tool))
-    .reduce((n, [, count]) => n + count, 0);
+const kbCalls = (row: Row) => wikiCalls(row.record);
 
 const COMPARISONS: [ArmId, ArmId][] = [
   ["kb", "clones"],

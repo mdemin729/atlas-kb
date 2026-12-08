@@ -161,6 +161,9 @@ export interface ChatStep {
   detail: string;
   /** True when the step was in the code of a repository (`<kb-id>/<path>` in `detail`), not in the pages. */
   code?: boolean;
+  /** For such a step: the repository's knowledge base and the commit its code was at, which a citation links to. */
+  kb?: string;
+  commit?: string;
 }
 
 export interface ChatMessage {

@@ -44,9 +44,16 @@ const table = (head: string[], rows: string[][]) =>
 
 const sum = (counts: Record<string, number>, keep: (tool: string) => boolean) =>
   Object.entries(counts).reduce((total, [tool, n]) => total + (keep(tool) ? n : 0), 0);
-/** Calls of the wiki tools; the server's tools that read code are counted apart (`cuts`). */
+/**
+ * Calls that consulted the wikis. The server's tools that read code are not such calls (`cuts`
+ * counts them), and in a session that used them neither is `find_knowledge_base`: there it is how
+ * a code tool gets the id of a repository, and says nothing about a page having been read.
+ */
 const CODE_TOOLS = ["mcp__atlas__search_code", "mcp__atlas__read_file", "mcp__atlas__find_files"];
-const kbCalls = (record: RunRecord) => sum(record.toolCalls, (tool) => tool.startsWith("mcp__atlas__") && !CODE_TOOLS.includes(tool));
+export function kbCalls(record: RunRecord): number {
+  const readCode = CODE_TOOLS.some((tool) => record.toolCalls[tool]);
+  return sum(record.toolCalls, (tool) => tool.startsWith("mcp__atlas__") && !CODE_TOOLS.includes(tool) && !(readCode && tool === "mcp__atlas__find_knowledge_base"));
+}
 const fileCalls = (record: RunRecord) => sum(record.toolCalls, (tool) => !tool.startsWith("mcp__"));
 const fetchedRepos = (record: RunRecord) => record.fetched?.length ?? 0;
 

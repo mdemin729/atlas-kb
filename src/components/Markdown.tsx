@@ -65,7 +65,9 @@ function atlasRehype(options: { sourceRepo?: SourceRepo; sourceRepos?: Record<st
     ) {
       const match = FILE_REF.exec(node.children[0].value ?? "");
       const slash = match ? match[1].indexOf("/") : -1;
-      const named = match && slash > 0 && options.sourceRepos ? options.sourceRepos[match[1].slice(0, slash)] : undefined;
+      const id = match && slash > 0 ? match[1].slice(0, slash) : "";
+      // The name comes from the text of an answer: only a repository's own id is one, never `constructor`.
+      const named = id && options.sourceRepos && Object.hasOwn(options.sourceRepos, id) ? options.sourceRepos[id] : undefined;
       const repo = named ?? options.sourceRepo;
       if (repo && match && (match[1].includes("/") || BARE_FILE_EXT.test(match[1])) && !match[1].startsWith("http")) {
         const original = { ...node };
@@ -73,7 +75,7 @@ function atlasRehype(options: { sourceRepo?: SourceRepo; sourceRepos?: Record<st
         node.properties = {
           href: blobUrl(repo, named ? match[1].slice(slash + 1) : match[1].replace(/^\.\//, ""), match[2]),
           className: ["source-ref"],
-          title: "Open in the repository at the documented commit",
+          title: named ? "Open in the repository at the commit that was read" : "Open in the repository at the documented commit",
         };
         node.children = [original];
         return;

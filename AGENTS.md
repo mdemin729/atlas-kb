@@ -248,7 +248,8 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   `readDirs`, and `claude.ts` does not hand those to Claude Code as directories of its own: inside
   its own directories Claude Code reads without asking, and it is the guard that keeps `.git` shut
   and follows links. A chat session that has read code is not resumed for an asker who may not
-  (`ChatStep.code` is the record of it). There is no router that decides which questions get code:
+  (`chats.session_code` is the record of it; a step counts as code only inside a clone the run was
+  given, and names the commit it read, which is what a citation in the answer links to). There is no router that decides which questions get code:
   the benchmark found no property of a question that predicts it, so the agent decides.
 - **The MCP endpoint is open on loopback and its output lands in other agents' contexts.** Keep its
   tools read-only and free of model calls, and keep tool results bounded (snippets, sections, capped

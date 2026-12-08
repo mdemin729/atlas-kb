@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Kb } from "../shared/types.ts";
 import { REPO_DIR } from "./config.ts";
 import { isCommitSha } from "./git.ts";
+import { parseRepoUrl } from "./providers.ts";
 
 // The code behind a repository knowledge base: the clone a job left in `data/repos/<id>`. A page
 // summarises; an answer that depends on a detail (a status code, the order of checks, which field
@@ -63,8 +64,16 @@ export async function sourcesOf(list: Kb[]): Promise<Source[]> {
       .map(async (kb): Promise<Source | null> => {
         const dir = sourceDir(kb.id);
         const state = await cloneState(dir);
-        // `syncRepo` clones `<url>.git`; a folder with another origin is another repository's clone.
-        if (!state || state.origin !== `${kb.repoUrl}.git`) return null;
+        // A job clones `<url>.git` of the address as `parseRepoUrl` reads it, which need not be the
+        // text of the record (one from a backup, say); a folder with another origin is another
+        // repository's clone.
+        let url: string;
+        try {
+          url = parseRepoUrl(kb.repoUrl!).url;
+        } catch {
+          return null;
+        }
+        if (!state || state.origin !== `${url}.git`) return null;
         return { kb, dir, commit: state.commit, current: !!kb.commitSha && state.commit === kb.commitSha };
       }),
   );

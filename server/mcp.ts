@@ -335,6 +335,30 @@ function toolsOf(source: Source): FileTools {
   return tools;
 }
 
+// A search is matched in the one worker the agents of Atlas search with too, a request at a time.
+// So the endpoint takes few code calls at once and lets few wait: whatever its callers send, an
+// agent's own search waits behind a couple of theirs at most, and a caller beyond that is told to
+// come back instead of being queued.
+const MAX_CODE_CALLS = 2;
+const MAX_CODE_WAITING = 16;
+let codeCalls = 0;
+const codeWaiting: (() => void)[] = [];
+
+/** Runs `work` when one of the few places for a code call is free; null when too many wait already. */
+async function inTurn<T>(work: () => Promise<T>): Promise<T | null> {
+  if (codeCalls >= MAX_CODE_CALLS) {
+    if (codeWaiting.length >= MAX_CODE_WAITING) return null;
+    await new Promise<void>((resolve) => codeWaiting.push(resolve)); // the place of the call that ended is handed over
+  } else codeCalls++;
+  try {
+    return await work();
+  } finally {
+    const next = codeWaiting.shift();
+    if (next) next();
+    else codeCalls--;
+  }
+}
+
 /** The first lines of a result, with a note where it was cut. */
 function capped(output: string, max: number, more: string): string {
   const lines = output.split("\n");
@@ -359,7 +383,9 @@ async function inCode(id: string, relPath: string | undefined, what: string, wor
   // A path is one inside the repository, whatever its form; the guard then follows links.
   const target = relPath ? resolveInside(source.dir, relPath.replace(/^[\\/]+/, "")) : source.dir;
   if (!target) return failure("That is not a path inside the repository. Pass one relative to its top folder, such as `src/app.ts`.");
-  const output = (await work(toolsOf(source), relPath ? target : undefined)).split(source.dir).join(".");
+  const raw = await inTurn(() => work(toolsOf(source), relPath ? target : undefined));
+  if (raw === null) return failure("The server is reading code for many callers at the moment. Try again in a few seconds.");
+  const output = raw.split(source.dir).join(".");
   if (output.startsWith("Error:")) return failure(output.startsWith("Error: Not permitted") ? `Error: "${relPath}" cannot be read.` : output);
   const mark = randomBytes(6).toString("hex");
   const behind = source.current

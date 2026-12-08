@@ -7,7 +7,7 @@ import { writeCatalog } from "./kb.ts";
 import { isInside } from "./paths.ts";
 import { chatInstructions } from "./prompts.ts";
 import { expandScope } from "./search.ts";
-import { sourcesOf } from "./source.ts";
+import { sourcesOf, type Source } from "./source.ts";
 
 // Question answering is the same agent with a different job: read-only access to
 // the folder of knowledge bases, no retrieval index. The agent navigates
@@ -91,26 +91,39 @@ export async function answer(
   let usedEffort: string | null = null;
   const started = Date.now();
 
-  /** Where a tool call went, as the asker may see it: a path in the library, or `<kb-id>/<path>` in the code. */
-  const place = (p: unknown): { text: string; code: boolean } => {
-    if (typeof p !== "string" || !p) return { text: "", code: false };
+  /** The clones this run may read; none until they are known, and none for an asker who may not read code. */
+  let sources: Source[] = [];
+  /** Whether the run goes on in the session the chat holds, and whether that one has read code before. */
+  let resumed = false;
+  let continuesCode = false;
+  /**
+   * Where a tool call went, as the asker may see it: a path in the library, or `<kb-id>/<path>` in
+   * the code, with the clone it is in. Only a clone the run was given is code: a call anywhere else
+   * under the folder of the clones was refused, and read nothing.
+   */
+  const place = (p: unknown): { text: string; source: Source | null } => {
+    if (typeof p !== "string" || !p) return { text: "", source: null };
     const full = path.resolve(KB_DIR, p);
-    const inCode = isInside(REPO_DIR, full);
-    const r = path.relative(inCode ? REPO_DIR : KB_DIR, full);
+    const source = sources.find((candidate) => isInside(candidate.dir, full)) ?? null;
+    const r = path.relative(source ? REPO_DIR : KB_DIR, full);
     // A path outside both was refused; where this server keeps its data is not the asker's to see.
-    return { text: r.startsWith("..") || path.isAbsolute(r) ? path.basename(full) : r.split(path.sep).join("/"), code: inCode };
+    return { text: r.startsWith("..") || path.isAbsolute(r) ? path.basename(full) : r.split(path.sep).join("/"), source };
   };
+  const readCode = () => steps.some((step) => step.code);
 
   try {
     await writeCatalog();
     // The clones of the repositories the chat is about: of every one, or of those its scope names
     // and the systems in it are composed from. Only clones that exist and are what they should be.
     const inScope = scope.length > 0 ? new Set(expandScope(scope.map((kb) => kb.id))) : null;
-    const sources = code ? await sourcesOf(all.filter((kb) => !inScope || inScope.has(kb.id))) : [];
+    sources = code ? await sourcesOf(all.filter((kb) => !inScope || inScope.has(kb.id))) : [];
     // A session that has read code is not continued for an asker who may not read code (any more):
-    // what it read is still in it. The chat goes on in a new session, which has only the question.
-    const hadCode = earlier.some((message) => message.steps.some((step) => step.code));
-    const resume = sources.length === 0 && hadCode ? null : chats.session(chatId, backend);
+    // what it read is still in it. The chat goes on in a new session, which has only the question,
+    // and that one is the chat's from then on.
+    const kept = chats.session(chatId, backend);
+    const resume = sources.length === 0 && chats.sessionReadCode(chatId) ? null : kept;
+    resumed = !!resume;
+    continuesCode = resumed && chats.sessionReadCode(chatId);
     const result = await runAgent({
       prompt: question,
       cwd: KB_DIR,
@@ -156,8 +169,8 @@ export async function answer(
                 ? at.text
                 : event.tool === "Grep"
                   ? `${event.pattern ?? ""}${at.text ? ` · ${at.text}` : ""}`
-                  : `${event.pattern ?? ""}${at.code && at.text ? ` · ${at.text}` : ""}`,
-            ...(at.code ? { code: true } : {}),
+                  : `${event.pattern ?? ""}${at.source && at.text ? ` · ${at.text}` : ""}`,
+            ...(at.source ? { code: true, kb: at.source.kb.id, commit: at.source.commit } : {}),
           };
           steps.push(step);
           send({ type: "step", step });
@@ -180,7 +193,7 @@ export async function answer(
       // What the run says it was at when it ended; a backend may only know then (the model's own default).
       effort: result.effort ?? usedEffort,
     });
-    updateChat(chatId, { sessionId: result.sessionId, backend });
+    updateChat(chatId, { sessionId: result.sessionId, backend, sessionReadCode: continuesCode || readCode() });
     send({ type: "done", message, chat: chats.get(chatId)! });
   } catch (e) {
     if (!chats.get(chatId)) return; // deleted in the meantime, which also stopped the answer
@@ -195,7 +208,8 @@ export async function answer(
       effort: usedEffort,
       error: text,
     });
-    chats.update(chatId, {});
+    // The chat keeps the session it had. If this answer went on in it, it holds what was read before the failure.
+    chats.update(chatId, resumed && readCode() ? { sessionReadCode: true } : {});
     send({ type: "done", message, chat: chats.get(chatId)! });
   } finally {
     activeChats.delete(chatId);

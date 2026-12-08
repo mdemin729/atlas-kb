@@ -5,10 +5,11 @@ import { test } from "node:test";
 import { parseVerdicts, scrub } from "../bench/judge.ts";
 import { BENCH_DIR, loadSuite, loadTasks } from "../bench/paths.ts";
 import { ARMS, taskPrompt } from "../bench/prompt.ts";
+import { kbCalls } from "../bench/report.ts";
 import { fileRecall, normalizeFile, parseAnswer, repoF1, score } from "../bench/scoring.ts";
 import { paired, shuffled, signFlipP } from "../bench/stats.ts";
 import type { StoreManifest } from "../bench/store.ts";
-import type { Judgment, Task } from "../bench/types.ts";
+import type { Judgment, RunRecord, Task } from "../bench/types.ts";
 
 // The parts of the benchmark that decide a score, without a model: how an answer is taken apart,
 // how verdicts become a number, and the statistics of the report.
@@ -146,4 +147,11 @@ test("only the arm that reads code through the MCP server is told that the code 
     ["kb-code"],
     "every other arm declines the code tools, and is given what the recorded runs were given",
   );
+});
+
+test("a session that went to the code is not counted as one that consulted the wikis", () => {
+  const calls = (toolCalls: Record<string, number>) => kbCalls({ toolCalls } as RunRecord);
+  assert.equal(calls({ mcp__atlas__find_knowledge_base: 2, mcp__atlas__search_code: 5, mcp__atlas__read_file: 7 }), 0, "finding the id of a repository for a code tool reads no page");
+  assert.equal(calls({ mcp__atlas__find_knowledge_base: 1, mcp__atlas__read_page: 2, mcp__atlas__read_file: 7 }), 2);
+  assert.equal(calls({ mcp__atlas__find_knowledge_base: 1, Read: 4 }), 1, "without the code tools the count is what it was in the recorded runs");
 });

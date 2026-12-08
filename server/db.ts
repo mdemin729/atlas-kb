@@ -192,6 +192,7 @@ ensureColumn("chats", "owner_id", "TEXT");
 ensureColumn("kbs", "owner_id", "TEXT");
 ensureColumn("jobs", "started_by", "TEXT");
 ensureColumn("chats", "guest_id", "TEXT");
+ensureColumn("chats", "session_code", "INTEGER NOT NULL DEFAULT 0");
 for (const column of ["backend", "model", "effort"]) ensureColumn("jobs", column, "TEXT");
 for (const table of ["jobs", "chat_messages"]) {
   ensureColumn(table, "input_tokens", "INTEGER");
@@ -303,7 +304,7 @@ const ARCHIVE = {
   },
   job_events: { fields: ["job_id", "seq", "ts", "kind", "message", "tool", "detail"], order: "job_id, seq" },
   chats: {
-    fields: ["id", "title", "scope", "model", "effort", "backend", "agent_session_id", "created_at", "updated_at", "owner_id", "guest_id"],
+    fields: ["id", "title", "scope", "model", "effort", "backend", "agent_session_id", "created_at", "updated_at", "owner_id", "guest_id", "session_code"],
     order: "created_at, rowid",
   },
   chat_messages: {
@@ -793,6 +794,11 @@ export const chats = {
     const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;
     return r?.agent_session_id ? { backend: chatBackend(r), sessionId: r.agent_session_id } : null;
   },
+  /**
+   * Whether the agent session the chat holds has read code of a repository. What a session read
+   * stays in it, so it is not continued for an asker who may not read code.
+   */
+  sessionReadCode: (id: string): boolean => !!(db.prepare("SELECT session_code FROM chats WHERE id = ?").get(id) as Row | undefined)?.session_code,
   create(scope: string[], model: string | null, backend: AgentBackendId, effort: string | null = null, owner?: ChatOwner): Chat {
     const id = newId();
     const ts = now();
@@ -804,7 +810,16 @@ export const chats = {
   /** Pass `backend` together with a model, an effort or a session id: it says which backend they belong to. */
   update(
     id: string,
-    patch: { title?: string; scope?: string[]; model?: string | null; effort?: string | null; sessionId?: string | null; backend?: AgentBackendId },
+    patch: {
+      title?: string;
+      scope?: string[];
+      model?: string | null;
+      effort?: string | null;
+      sessionId?: string | null;
+      backend?: AgentBackendId;
+      /** Whether the session the chat holds from now on has read code; goes with a session id, or marks the one it has. */
+      sessionReadCode?: boolean;
+    },
   ) {
     const sets = ["updated_at = ?"];
     const values: any[] = [now()];
@@ -816,7 +831,7 @@ export const chats = {
         // What the other backend left behind means nothing to this one.
         if (patch.model === undefined) sets.push("model = NULL");
         if (patch.effort === undefined) sets.push("effort = NULL");
-        if (patch.sessionId === undefined) sets.push("agent_session_id = NULL");
+        if (patch.sessionId === undefined) sets.push("agent_session_id = NULL", "session_code = 0");
       }
       sets.push("backend = ?");
       values.push(patch.backend);
@@ -824,6 +839,7 @@ export const chats = {
     if (patch.model !== undefined) (sets.push("model = ?"), values.push(patch.model));
     if (patch.effort !== undefined) (sets.push("effort = ?"), values.push(patch.effort));
     if (patch.sessionId !== undefined) (sets.push("agent_session_id = ?"), values.push(patch.sessionId));
+    if (patch.sessionReadCode !== undefined) (sets.push("session_code = ?"), values.push(patch.sessionReadCode ? 1 : 0));
     db.prepare(`UPDATE chats SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
   },
   remove: (id: string) => void db.prepare("DELETE FROM chats WHERE id = ?").run(id),

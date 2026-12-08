@@ -37,8 +37,8 @@ function clone(id: string, opts: { commit?: string; origin?: string; packed?: bo
   return dir;
 }
 
-function repoKb(id: string, commitSha = SHA) {
-  kbs.create({ id, kind: "repo", title: id, repoUrl: `https://git.test/acme/${id}`, provider: "git" });
+function repoKb(id: string, commitSha = SHA, repoUrl = `https://git.test/acme/${id}`) {
+  kbs.create({ id, kind: "repo", title: id, repoUrl, provider: "git" });
   mkdirSync(path.join(KB_DIR, id), { recursive: true });
   writeFileSync(path.join(KB_DIR, id, "index.md"), `# ${id}\n`);
   kbs.update(id, { status: "ready", pageCount: 1, generatedAt: "2026-01-02T03:04:05.000Z", commitSha });
@@ -50,6 +50,8 @@ const billing = repoKb("billing");
 const stale = repoKb("stale");
 const foreign = repoKb("foreign");
 const gone = repoKb("gone");
+// A record whose address is not in the form a job clones from, as one from a backup can be.
+const spelled = repoKb("spelled", SHA, "https://Git.Test/acme/spelled.git");
 kbs.create({
   id: "shop",
   kind: "system",
@@ -74,6 +76,10 @@ test("a clone is the code of a knowledge base only when it is the clone of its r
   assert.deepEqual(await cloneState(ordersDir), { origin: "https://git.test/acme/orders.git", commit: SHA });
   assert.equal((await cloneState(billingDir))?.commit, SHA, "a branch that git has packed is read from packed-refs");
   assert.equal(await cloneState(path.join(REPO_DIR, "gone")), null);
+
+  assert.deepEqual(await sourcesOf([spelled]), []);
+  const spelledDir = clone("spelled");
+  assert.deepEqual((await sourcesOf([spelled])).map((source) => source.dir), [spelledDir], "the origin is the address as a job reads it, not the text of the record");
 
   const found = await sourcesOf([orders, billing, stale, foreign, gone, kbs.get("shop")!]);
   assert.deepEqual(
@@ -106,10 +112,13 @@ test("the guard keeps the .git folder of a clone shut, and Claude Code asks it a
 const runs: AgentRun[] = [];
 /** The tool calls the scripted agent makes while it answers. */
 let reads: { tool: string; path: string | null; pattern: string | null }[] = [];
+/** Makes the scripted agent fail after its tool calls. */
+let fail = false;
 mock.method(claudeBackend, "run", async (run: AgentRun): Promise<AgentResult> => {
   runs.push(run);
   run.onEvent({ type: "init", sessionId: `session-${runs.length}`, model: "the-default", effort: null });
   for (const call of reads) run.onEvent({ type: "tool", ...call });
+  if (fail) throw new Error("The model stopped answering.");
   return { sessionId: `session-${runs.length}`, text: "An answer.", effort: null, costUsd: 0, tokens: null, numTurns: 1, durationMs: 1 };
 });
 
@@ -129,12 +138,12 @@ test("an asker who may read code gets the clones in scope, and nobody else gets 
   assert.match(plain.instructions, /knowledge bases are your only source/);
 
   const withCode = await ask(chats.create([], null, "claude").id, true);
-  assert.deepEqual([...(withCode.readDirs ?? [])].sort(), [billingDir, ordersDir, staleDir], "every clone that is one; no folder of another repository, none that is missing");
+  assert.deepEqual([...(withCode.readDirs ?? [])].sort(), [billingDir, ordersDir, path.join(REPO_DIR, "spelled"), staleDir], "every clone that is one; no folder of another repository, none that is missing");
   assert.equal(withCode.cwd, KB_DIR, "the library is still where the agent starts");
   assert.equal(withCode.writeDir, undefined);
   assert.match(withCode.instructions, /## The source code/);
   assert.ok(withCode.instructions.includes(REPO_DIR));
-  assert.match(withCode.instructions, /Checked out: `billing`, `orders`, `stale`\./);
+  assert.match(withCode.instructions, /Checked out: `billing`, `orders`, `spelled`, `stale`\./);
   assert.match(withCode.instructions, /checkout of `stale` is at a newer commit/);
   assert.match(withCode.instructions, /`<kb-id>\/<path>:<line>`/);
   assert.doesNotMatch(withCode.instructions, /foreign`|gone`/);
@@ -159,24 +168,56 @@ test("a step in the code is shown by repository and path, and never by where the
     { tool: "Grep", path: ordersDir, pattern: "POST /orders" },
     { tool: "Glob", path: billingDir, pattern: "**/*.kt" },
     { tool: "Read", path: path.resolve(REPO_DIR, "..", "secret.key"), pattern: null },
+    { tool: "Read", path: path.join(REPO_DIR, "foreign", "secret.txt"), pattern: null },
   ];
   const chat = chats.create([], null, "claude");
   await ask(chat.id, true);
   assert.deepEqual(chats.messages(chat.id).at(-1)!.steps, [
     { tool: "Read", detail: "orders/index.md" },
-    { tool: "Read", detail: "orders/src/routes.ts", code: true },
-    { tool: "Grep", detail: "POST /orders · orders", code: true },
-    { tool: "Glob", detail: "**/*.kt · billing", code: true },
+    { tool: "Read", detail: "orders/src/routes.ts", code: true, kb: "orders", commit: SHA },
+    { tool: "Grep", detail: "POST /orders · orders", code: true, kb: "orders", commit: SHA },
+    { tool: "Glob", detail: "**/*.kt · billing", code: true, kb: "billing", commit: SHA },
     { tool: "Read", detail: "secret.key" },
+    // A folder among the clones that the run was not given: the call was refused, and nothing of code was read.
+    { tool: "Read", detail: "secret.txt" },
   ]);
+});
 
-  // The session has read code. Asked again by someone who may not, it is not the one that goes on.
+test("a session that has read code is not continued for an asker who may not read code, and the chat goes on in a new one", async () => {
+  const chat = chats.create([], null, "claude");
+  reads = [{ tool: "Read", path: path.join(ordersDir, "README.md"), pattern: null }];
+  const first = await ask(chat.id, true);
+  assert.equal(first.resume, null);
   reads = [];
-  const again = await ask(chat.id, true);
-  assert.match(again.resume ?? "", /^session-/, "while code may be read, the chat goes on in its session");
+  const second = await ask(chat.id, true);
+  assert.equal(second.resume, "session-" + (runs.length - 1), "while code may be read, the chat goes on in its session");
+
   const without = await ask(chat.id, false);
   assert.equal(without.resume, null, "what the old session read is still in it");
   assert.deepEqual(without.readDirs, []);
+  const after = await ask(chat.id, false);
+  assert.equal(after.resume, "session-" + (runs.length - 1), "the new session has read no code: it is the chat's from then on");
+  const back = await ask(chat.id, true);
+  assert.equal(back.resume, "session-" + (runs.length - 1), "and it goes on when code may be read again");
+
+  // A refused attempt at the clones reads nothing, and takes no session from a chat.
+  const plain = chats.create([], null, "claude");
+  reads = [{ tool: "Read", path: path.join(ordersDir, "README.md"), pattern: null }];
+  await ask(plain.id, false);
+  assert.deepEqual(chats.messages(plain.id).at(-1)!.steps, [{ tool: "Read", detail: "README.md" }]);
+  reads = [];
+  assert.match((await ask(plain.id, false)).resume ?? "", /^session-/);
+
+  // An answer that fails after reading code leaves the session it went on in marked.
+  const failing = chats.create([], null, "claude");
+  await ask(failing.id, true);
+  reads = [{ tool: "Read", path: path.join(ordersDir, "README.md"), pattern: null }];
+  fail = true;
+  await answer(failing.id, "And then?", () => {}, { code: true });
+  fail = false;
+  reads = [];
+  assert.ok(chats.messages(failing.id).at(-1)!.error);
+  assert.equal((await ask(failing.id, false)).resume, null);
 });
 
 // ---------------------------------------------------------------------- MCP
