@@ -31,7 +31,8 @@ replayed from fixtures, what Settings and chats keep per backend, which model an
 (`test/chat.test.ts`, with a script in place of a backend's `run`), the routes Settings are saved and
 checked through (`test/routes.test.ts`, which asks `app` of `server/index.ts` without a port: that file
 starts the server only when node is started with it), who may call the API and the MCP endpoint
-(`test/access.test.ts`, `test/mcp.test.ts`), and backup and restore (`test/backup.test.ts`, where every
+(`test/access.test.ts`, `test/mcp.test.ts`), accounts and what each role may ask of every route
+(`test/auth.test.ts`, `test/roles.test.ts`), and backup and restore (`test/backup.test.ts`, where every
 case restores a backup into the installation it was made of).
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
@@ -170,9 +171,17 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   reach git only through `GIT_CONFIG_*` environment variables — never in a URL, a command line or a clone's
   config. A token goes only to the host its connection was made for: take the connection of a repository
   from `connections.forHost`, never from `connections.get` with the id a knowledge base or a request names.
-- **The API is not for other web pages.** It has no login, so `pageRefusal` in `server/access.ts` (the
-  Origin and Host check, shared with the MCP endpoint) stands before every `/api` route. Keep a new route
-  under `/api`, or give it the same check.
+- **The API is not for other web pages.** A session cookie acts for whoever is signed in, so
+  `pageRefusal` in `server/access.ts` (the Origin and Host check, shared with the MCP endpoint) and
+  `formRefusal` (a request that changes something is JSON) stand before every `/api` route. Keep a new
+  route under `/api`, or give it the same checks.
+- **Who may do what is decided in `server/policy.ts`, and nowhere else.** A route names its action in
+  its own line (`may("kb.manage")`) and nothing outside the policy compares a role; a right that
+  depends on what is asked for goes through `can`. A new route gets a line in the table of
+  `test/roles.test.ts`, which fails for a route without one. Without accounts, a server on loopback
+  takes every caller for its single user (`principal`); keep that, it is how Atlas runs locally.
+  [docs/access-control.md](docs/access-control.md) has the roles and what is still to come: chats do
+  not have owners yet, and every knowledge base is visible to everyone who may read.
 - **A backup is records, not a database, and a restore reads it as untrusted input.** `server/backup.ts`
   reads and writes the database only through `archive` in `server/db.ts`: plain records with nothing of
   SQLite in them, so another engine implements those functions and still reads old backups. The format

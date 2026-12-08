@@ -24,6 +24,8 @@ export type Action =
   | "ask"
   /** Choose the model and effort an answer is written with. */
   | "ask.model"
+  /** See which agent backend and models are in use: what the Jobs page and a model picker show. */
+  | "agent.read"
   /** See jobs and their logs, which narrate a repository. */
   | "jobs.read"
   /** Add repositories, compose systems, update, edit notes, delete, cancel a job. */
@@ -49,6 +51,7 @@ const NEEDS: Record<Action, Role> = {
   ask: "guest",
   account: "member",
   "ask.model": "editor",
+  "agent.read": "editor",
   "jobs.read": "editor",
   "kb.manage": "editor",
   "connections.list": "editor",

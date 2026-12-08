@@ -1,4 +1,4 @@
-import { DATA_DIR, HOST, PORT } from "./config.ts";
+import { DATA_DIR, HOST, INSTANCE_ID, PORT } from "./config.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
 
 // npm run backup  -- [folder]              writes a backup; the server may be running
@@ -8,9 +8,10 @@ import { createBackup, restoreBackup } from "./backup.ts";
 async function serverRuns(): Promise<boolean> {
   const host = ["0.0.0.0", "::"].includes(HOST) ? "127.0.0.1" : HOST.includes(":") ? `[${HOST}]` : HOST;
   try {
-    const response = await fetch(`http://${host}:${PORT}/api/system`, { signal: AbortSignal.timeout(2000) });
-    const info = (await response.json()) as { dataDir?: string };
-    return info.dataDir === DATA_DIR;
+    // A route that answers anyone: the server may have accounts, and this command has none.
+    const response = await fetch(`http://${host}:${PORT}/api/health`, { signal: AbortSignal.timeout(2000) });
+    const info = (await response.json()) as { instance?: string };
+    return info.instance === INSTANCE_ID;
   } catch {
     return false;
   }

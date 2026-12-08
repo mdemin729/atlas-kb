@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +7,8 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 
 /** All runtime state lives under one directory so it is easy to back up, move or wipe. */
 export const DATA_DIR = path.resolve(process.env.ATLAS_DATA_DIR ?? path.join(ROOT, "data"));
+/** Names this installation to a program that asks whether a server runs on its data directory, without telling where that is. */
+export const INSTANCE_ID = createHash("sha256").update(DATA_DIR).digest("hex").slice(0, 16);
 /** Generated knowledge bases: one folder of Markdown files per KB. */
 export const KB_DIR = path.join(DATA_DIR, "kbs");
 /** Local clones of source repositories (the agent reads from here). */

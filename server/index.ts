@@ -5,34 +5,34 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
 import type { AgentPurpose, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
-import { pageRefusal } from "./access.ts";
+import { formRefusal, pageRefusal } from "./access.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
 import {
   cookieOptions, createUser, endSession, endSessionsOf, hashPassword, passwordInput, prepareSetup, SESSION_COOKIE, sessionToken, setupMode, setupRefusal,
   signIn, startSession, temporaryPassword, USERNAME, verifyPassword,
 } from "./auth.ts";
 import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
-import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
+import { DATA_DIR, HOST, INSTANCE_ID, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
 import { chats, connections, getSettings, jobs, kbs, LastAdminError, saveSettings, users } from "./db.ts";
 import { gitVersion } from "./git.ts";
 import { cancel, enqueue, recordAgentOfOldJobs, resumeInterrupted, subscribe } from "./jobs.ts";
 import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
 import { handleMcp } from "./mcp.ts";
-import { describe, principal, refusal, type Action, type Principal } from "./policy.ts";
+import { can, describe, principal, refusal, type Action, type Principal } from "./policy.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
 import { removeKbIndex, syncIndex } from "./search.ts";
 
 /** The routes. A test asks them with `app.request`; only the server process listens on a port. */
 export const app = new Hono();
 
-type HttpStatus = 400 | 401 | 403 | 404 | 409 | 429;
+type HttpStatus = 400 | 401 | 403 | 404 | 409 | 415 | 429;
 
 class HttpError extends Error {
   status: HttpStatus;
@@ -55,11 +55,12 @@ app.onError((err, c) => {
   return c.json({ error: err.message || "Internal error" }, 500);
 });
 
-// The API has no login: it is for the app's own page and for programs on this machine. Another web
-// page must not reach it through a visitor's browser, neither to read (the wikis, the chats) nor to
-// change anything (start a job that costs usage, add a repository).
+// The API is for the app's own page and for programs. Another web page must not reach it through a
+// visitor's browser, neither to read (the wikis, the chats) nor to change anything (start a job that
+// costs usage, add a repository): a session cookie would otherwise act for whoever is signed in.
+// Who the caller is and what they may do comes after this, route by route (`may`).
 app.use("/api/*", async (c, next) => {
-  const refused = pageRefusal(c.req.raw);
+  const refused = pageRefusal(c.req.raw) ?? formRefusal(c.req.raw);
   if (refused) return c.json({ error: refused.message }, refused.status);
   await next();
 });
@@ -98,6 +99,27 @@ function allow(c: Context, action: Action): Principal {
   if (refused) throw new HttpError(refused.status, refused.message);
   return who;
 }
+
+/**
+ * What a route asks of its caller. Every route under /api names one, in its own line, except the
+ * ones of /api/auth that a caller needs before they are anyone; test/roles.test.ts looks for a route without.
+ */
+const may =
+  (action: Action): MiddlewareHandler =>
+  async (c, next) => {
+    allow(c, action);
+    await next();
+  };
+
+/** A chat's own model and effort are a way to spend more on an answer, so choosing them is a right of its own. */
+function allowModelChoice(c: Context, choice: { model?: string | null; effort?: string | null }) {
+  if ((choice.model || choice.effort) && !can(principal(c.req.raw), "ask.model")) {
+    throw new HttpError(403, "Your role answers with the model and effort of Settings.");
+  }
+}
+
+/** Says that a server is here and which installation it serves, without naming a path: a backup asks before it restores. */
+app.get("/api/health", (c) => c.json({ ok: true, instance: INSTANCE_ID }));
 
 const signedIn = (c: Context, user: User) => {
   setCookie(c, SESSION_COOKIE, startSession(user.id), cookieOptions);
@@ -161,14 +183,12 @@ app.post("/api/auth/password", async (c) => {
   return c.json(describe({ kind: "user", user: users.get(who.user.id)! }));
 });
 
-app.get("/api/users", (c) => {
-  allow(c, "users.manage");
+app.get("/api/users", may("users.manage"), (c) => {
   return c.json(users.list());
 });
 
 /** Creates an account with a temporary password, which is in this answer and nowhere afterwards. */
-app.post("/api/users", async (c) => {
-  allow(c, "users.manage");
+app.post("/api/users", may("users.manage"), async (c) => {
   const input = z.object({ username: usernameInput, displayName: displayNameInput.optional(), role: roleInput }).parse(await c.req.json());
   if (users.credentials(input.username)) throw new HttpError(409, "This username is taken.");
   const password = temporaryPassword();
@@ -177,8 +197,7 @@ app.post("/api/users", async (c) => {
 });
 
 /** Changes a role, a name, or whether the account may sign in. A changed role or a disabled account signs it out. */
-app.patch("/api/users/:id", async (c) => {
-  allow(c, "users.manage");
+app.patch("/api/users/:id", may("users.manage"), async (c) => {
   const patch = z.object({ role: roleInput, displayName: displayNameInput, disabled: z.boolean() }).partial().parse(await c.req.json());
   const before = users.get(c.req.param("id"));
   if (!before) throw new HttpError(404, "User not found");
@@ -194,8 +213,7 @@ app.patch("/api/users/:id", async (c) => {
 });
 
 /** Replaces a password with a temporary one and signs the account out everywhere. */
-app.post("/api/users/:id/reset-password", async (c) => {
-  allow(c, "users.manage");
+app.post("/api/users/:id/reset-password", may("users.manage"), async (c) => {
   const user = users.get(c.req.param("id"));
   if (!user) throw new HttpError(404, "User not found");
   const password = temporaryPassword();
@@ -206,29 +224,35 @@ app.post("/api/users/:id/reset-password", async (c) => {
 
 // ------------------------------------------------------------------ system
 
-app.get("/api/system", async (c) => {
+app.get("/api/system", may("agent.read"), async (c) => {
   const [git, gh, backends, provider] = await Promise.all([gitVersion(), run("gh", ["--version"]), listBackends(), describeProvider()]);
   const info: SystemInfo = {
     backend: activeBackendId(),
     backends,
     gitVersion: git,
     ghCliAvailable: !!gh,
-    dataDir: DATA_DIR,
+    // Where the data is on the server is for its administrator.
+    dataDir: can(principal(c.req.raw), "system.read") ? DATA_DIR : "",
     provider,
   };
   return c.json(info);
 });
 
 /** Checks the model and effort of one purpose; without a body, the ones that write the knowledge bases. */
-app.post("/api/system/agent-check", async (c) => {
+app.post("/api/system/agent-check", may("settings.manage"), async (c) => {
   const { purpose } = z.object({ purpose: z.enum(["kb", "ask"]).default("kb") }).parse(await c.req.json().catch(() => ({})));
   return c.json(await checkAgent(purpose));
 });
 
 /** `?refresh=1` asks the backend again instead of answering from what it remembers. */
-app.get("/api/models", async (c) => c.json(await listModels(c.req.query("refresh") === "1")));
+app.get("/api/models", may("agent.read"), async (c) => {
+  const refresh = c.req.query("refresh") === "1";
+  // Asking the provider again is the administrator's, as the choice of a model is.
+  if (refresh) allow(c, "settings.manage");
+  return c.json(await listModels(refresh));
+});
 
-app.get("/api/settings", (c) => c.json(getSettings()));
+app.get("/api/settings", may("agent.read"), (c) => c.json(getSettings()));
 
 /** An effort level in a backend's own words ("high", "xhigh", …); an empty string is the model's own default. */
 const effortLevel = z
@@ -237,7 +261,7 @@ const effortLevel = z
   .max(40)
   .regex(/^[a-z0-9_-]*$/i);
 
-app.put("/api/settings", async (c) => {
+app.put("/api/settings", may("settings.manage"), async (c) => {
   const patch = z
     .object({
       backend: z.enum(BACKEND_IDS),
@@ -254,7 +278,7 @@ app.put("/api/settings", async (c) => {
 
 // ------------------------------------------------------------- connections
 
-app.get("/api/connections", (c) => c.json(connections.list()));
+app.get("/api/connections", may("connections.list"), (c) => c.json(connections.list()));
 
 const connectionInput = z.object({
   provider: z.enum(["github", "gitlab"]),
@@ -280,7 +304,7 @@ async function addConnection(input: z.infer<typeof connectionInput>) {
   });
 }
 
-app.post("/api/connections", async (c) => {
+app.post("/api/connections", may("connections.manage"), async (c) => {
   const input = connectionInput.parse(await c.req.json());
   try {
     return c.json(await addConnection(input), 201);
@@ -290,7 +314,7 @@ app.post("/api/connections", async (c) => {
 });
 
 /** Convenience for a local setup: reuse the token the GitHub CLI is already logged in with. */
-app.post("/api/connections/import-gh", async (c) => {
+app.post("/api/connections/import-gh", may("connections.manage"), async (c) => {
   const { host } = z.object({ host: z.string().trim().optional() }).parse(await c.req.json().catch(() => ({})));
   const token = await run("gh", ["auth", "token", ...(host ? ["--hostname", host] : [])]);
   if (!token) throw new HttpError(400, "GitHub CLI is not installed or not logged in (run `gh auth login`).");
@@ -301,13 +325,13 @@ app.post("/api/connections/import-gh", async (c) => {
   }
 });
 
-app.delete("/api/connections/:id", (c) => {
+app.delete("/api/connections/:id", may("connections.manage"), (c) => {
   connections.remove(c.req.param("id"));
   forgetRepoCache(c.req.param("id"));
   return c.json({ ok: true });
 });
 
-app.get("/api/connections/:id/repos", async (c) => {
+app.get("/api/connections/:id/repos", may("connections.list"), async (c) => {
   const conn = connections.get(c.req.param("id"));
   const tokenEnc = conn && connections.tokenEnc(conn.id);
   if (!conn || !tokenEnc) throw new HttpError(404, "Connection not found");
@@ -323,7 +347,7 @@ app.get("/api/connections/:id/repos", async (c) => {
 
 // --------------------------------------------------------------------- kbs
 
-app.get("/api/kbs", (c) => c.json(kbs.list()));
+app.get("/api/kbs", may("kb.read"), (c) => c.json(kbs.list()));
 
 // What the user tells the agent about a knowledge base, in their own words. Both end up in a prompt,
 // so they are bounded.
@@ -331,7 +355,7 @@ const contextInput = z.string().trim().max(600);
 const focusInput = z.string().trim().max(1000);
 
 /** Adds one or many repositories; each gets a knowledge base and a generation job in the queue. */
-app.post("/api/kbs/repos", async (c) => {
+app.post("/api/kbs/repos", may("kb.manage"), async (c) => {
   const input = z
     .object({
       repos: z
@@ -410,7 +434,7 @@ function resolveSources(sourceIds: string[], systemId?: string): KbSourceRef[] {
 }
 
 /** Creates a system-level knowledge base composed from existing ones. */
-app.post("/api/kbs/systems", async (c) => {
+app.post("/api/kbs/systems", may("kb.manage"), async (c) => {
   const input = z
     .object({
       title: z.string().trim().min(2).max(80),
@@ -436,20 +460,22 @@ app.post("/api/kbs/systems", async (c) => {
   return c.json({ id: kb.id, jobId: job.id }, 201);
 });
 
-app.get("/api/kbs/:id", async (c) => {
+app.get("/api/kbs/:id", may("kb.read"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   const detail: KbDetail = { ...kb, pages: await listPages(kbDir(kb.id)), usedBy: kbs.usedBy(kb.id) };
   return c.json(detail);
 });
 
-app.get("/api/kbs/:id/page", async (c) => {
-  const page = await readPage(c.req.param("id"), c.req.query("path") ?? "index.md");
+app.get("/api/kbs/:id/page", may("kb.read"), async (c) => {
+  // Through the knowledge base, not straight to its folder: what may be read is decided by what it is.
+  const kb = kbs.get(c.req.param("id"));
+  const page = kb && (await readPage(kb.id, c.req.query("path") ?? "index.md"));
   if (!page) throw new HttpError(404, "Page not found");
   return c.json(page);
 });
 
-app.post("/api/kbs/:id/refresh", async (c) => {
+app.post("/api/kbs/:id/refresh", may("kb.manage"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   // A system can change what it is composed from and which template it follows; either way it is recomposed.
@@ -484,7 +510,7 @@ app.post("/api/kbs/:id/refresh", async (c) => {
  * Stores what the user tells the agent about a knowledge base, and starts nothing: writing the pages
  * again costs usage, so that is asked for separately. The next job reads what is stored here.
  */
-app.patch("/api/kbs/:id", async (c) => {
+app.patch("/api/kbs/:id", may("kb.manage"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   const { context, focus } = z.object({ context: contextInput.optional(), focus: focusInput.optional() }).parse(await c.req.json().catch(() => ({})));
@@ -495,7 +521,7 @@ app.patch("/api/kbs/:id", async (c) => {
   return c.json(kbs.get(kb.id));
 });
 
-app.delete("/api/kbs/:id", async (c) => {
+app.delete("/api/kbs/:id", may("kb.manage"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   if (kb.activeJobId) throw new HttpError(409, "A job is running for this knowledge base. Cancel it first.");
@@ -509,18 +535,18 @@ app.delete("/api/kbs/:id", async (c) => {
 
 // -------------------------------------------------------------------- jobs
 
-app.get("/api/jobs", (c) => c.json(jobs.list()));
+app.get("/api/jobs", may("jobs.read"), (c) => c.json(jobs.list()));
 
-app.get("/api/jobs/:id", (c) => {
+app.get("/api/jobs/:id", may("jobs.read"), (c) => {
   const job = jobs.get(c.req.param("id"));
   if (!job) throw new HttpError(404, "Job not found");
   return c.json({ ...job, events: jobs.events(job.id) });
 });
 
-app.post("/api/jobs/:id/cancel", (c) => c.json({ ok: cancel(c.req.param("id")) }));
+app.post("/api/jobs/:id/cancel", may("kb.manage"), (c) => c.json({ ok: cancel(c.req.param("id")) }));
 
 /** Live progress: replays the stored log, then streams new events until the job ends. */
-app.get("/api/jobs/:id/events", (c) => {
+app.get("/api/jobs/:id/events", may("jobs.read"), (c) => {
   const jobId = c.req.param("id");
   if (!jobs.get(jobId)) throw new HttpError(404, "Job not found");
   // EventSource resends the id of the last event it saw when it reconnects.
@@ -569,7 +595,7 @@ app.get("/api/jobs/:id/events", (c) => {
 
 // ------------------------------------------------------------------- chats
 
-app.get("/api/chats", (c) => c.json(chats.list()));
+app.get("/api/chats", may("ask"), (c) => c.json(chats.list()));
 
 /** A chat's own model: an alias or id, or null (also an empty string) to follow what Settings have for Ask. */
 const chatModel = z
@@ -582,20 +608,21 @@ const chatModel = z
 /** A chat's own effort level, or null (also an empty string) to follow what Settings have for Ask. */
 const chatEffort = effortLevel.nullable().transform((value) => value || null);
 
-app.post("/api/chats", async (c) => {
+app.post("/api/chats", may("ask"), async (c) => {
   const { scope, model, effort } = z
     .object({ scope: z.array(z.string()).default([]), model: chatModel.default(null), effort: chatEffort.default(null) })
     .parse(await c.req.json().catch(() => ({})));
+  allowModelChoice(c, { model, effort });
   return c.json(chats.create(scope, model, activeBackendId(), effort), 201);
 });
 
-app.get("/api/chats/:id", (c) => {
+app.get("/api/chats/:id", may("ask"), (c) => {
   const chat = chats.get(c.req.param("id"));
   if (!chat) throw new HttpError(404, "Chat not found");
   return c.json({ ...chat, messages: chats.messages(chat.id), busy: isChatBusy(chat.id) });
 });
 
-app.patch("/api/chats/:id", async (c) => {
+app.patch("/api/chats/:id", may("ask"), async (c) => {
   const patch = z
     .object({
       scope: z.array(z.string()).optional(),
@@ -604,6 +631,7 @@ app.patch("/api/chats/:id", async (c) => {
       effort: chatEffort.optional(),
     })
     .parse(await c.req.json());
+  allowModelChoice(c, patch);
   const id = c.req.param("id");
   if (!chats.get(id)) throw new HttpError(404, "Chat not found");
   // A model and an effort are in the words of the backend that is active when they are chosen, and
@@ -619,13 +647,13 @@ app.patch("/api/chats/:id", async (c) => {
   return c.json(chats.get(id));
 });
 
-app.delete("/api/chats/:id", (c) => {
+app.delete("/api/chats/:id", may("ask"), (c) => {
   removeChat(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 /** Sends a question; the answer is streamed back as server-sent events on the same response. */
-app.post("/api/chats/:id/messages", async (c) => {
+app.post("/api/chats/:id/messages", may("ask"), async (c) => {
   const chatId = c.req.param("id");
   const { text } = z.object({ text: z.string().trim().min(1).max(8000) }).parse(await c.req.json());
   const chat = chats.get(chatId);
@@ -648,7 +676,7 @@ app.post("/api/chats/:id/messages", async (c) => {
   });
 });
 
-app.post("/api/chats/:id/stop", (c) => c.json({ ok: stopAnswer(c.req.param("id")) }));
+app.post("/api/chats/:id/stop", may("ask"), (c) => c.json({ ok: stopAnswer(c.req.param("id")) }));
 
 // --------------------------------------------------------------------- mcp
 

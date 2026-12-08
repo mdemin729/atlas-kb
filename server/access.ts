@@ -34,3 +34,19 @@ export function pageRefusal(request: Request, listenHost: string = HOST): { stat
   }
   return null;
 }
+
+/**
+ * Why a request that changes something is not served because of how it was sent, or null when it is.
+ *
+ * A form on another page can send only a few content types, and JSON is not one of them; a browser
+ * also says when a request crosses sites. `pageRefusal` already turns such a request away by its
+ * Origin. This is the second lock on the same door, for a browser that leaves the Origin out.
+ */
+export function formRefusal(request: Request): { status: 403 | 415; message: string } | null {
+  if (request.headers.get("sec-fetch-site") === "cross-site") return { status: 403, message: "Cross-origin requests are not allowed." };
+  if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return null;
+  // A request without a body has no content type, and nothing in it to take for a form.
+  const type = request.headers.get("content-type");
+  if (type && type.split(";")[0].trim().toLowerCase() !== "application/json") return { status: 415, message: "Send JSON." };
+  return null;
+}
