@@ -30,6 +30,7 @@ try {
     console.log(`Backup written to ${dir}`);
     console.log(`  ${manifest.records.kbs} knowledge bases (${files} files), ${manifest.records.chats} chats, ${manifest.records.jobs} jobs`);
     console.log("  Connections are not in a backup: it holds no access token.");
+    if (manifest.records.users > 0) console.log(`  It holds ${manifest.records.users} accounts with the hashes of their passwords: keep it where the data folder may be kept.`);
     for (const warning of warnings) console.warn(`  Warning: ${warning}`);
   } else if (command === "restore") {
     if (!folder) throw new Error("Name the folder of the backup: npm run restore -- <folder> [--replace]");
@@ -39,6 +40,10 @@ try {
     console.log(`  ${result.kbs} knowledge bases, ${result.chats} chats`);
     if (result.previous) console.log(`  What was here before is backed up in ${result.previous}`);
     if (result.jobsStopped > 0) console.log(`  ${result.jobsStopped} jobs were unfinished in the backup; they are marked as failed and were not started again.`);
+    if (result.accounts > 0) console.log(`  ${result.accounts} accounts. Nobody is signed in; if none of them is yours, make one with: npm run admin -- create <name>`);
+    if (result.accountsDisabled.length > 0) {
+      console.log(`  These accounts came from the backup and are disabled until an administrator enables them: ${result.accountsDisabled.join(", ")}`);
+    }
     if (result.sessionsDropped > 0) console.log(`  ${result.sessionsDropped} chats keep their messages, but their agent starts without the memory of them.`);
     if (result.withoutConnection.length > 0) {
       console.log("  No connection of this installation has a token for these repositories; add one in Settings if they are private:");

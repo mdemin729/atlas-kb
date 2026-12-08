@@ -143,6 +143,39 @@ never returned to the browser, and handed to git through `GIT_CONFIG_*` environm
 host, so they never land in a clone's config, a URL or a process list. A token goes only to the host its
 connection was added for, whichever connection a knowledge base names.
 
+### Accounts and roles
+
+A fresh installation has no accounts. While it listens on `127.0.0.1`, whoever reaches it is its single
+user and may do everything. **Settings → Access → Create an administrator** turns access control on. From
+then on:
+
+| Role | May |
+| --- | --- |
+| Guest (not signed in) | what the administrator allows: nothing, read the knowledge bases, or read and ask |
+| Member | read and ask, with chats of their own |
+| Editor | also add repositories, compose systems, update and delete knowledge bases, see the jobs |
+| Administrator | also the agent and its models, the connections, the accounts |
+
+An administrator makes the other accounts in Settings; each gets a temporary password that its owner
+replaces at the first sign-in. There is no email and no self-registration. An account is disabled, never
+deleted. A chat belongs to whoever made it, and nobody else opens it. A guest's chats belong to their
+browser and are removed a week after the last question; a guest may ask 20 questions an hour per address
+(`ATLAS_GUEST_QUESTIONS_PER_HOUR`).
+
+On a network address (`ATLAS_HOST`) nothing is served until the first administrator exists. The setup
+page asks for a one-time token that the server prints in its log, or set `ATLAS_ADMIN_USER` and
+`ATLAS_ADMIN_PASSWORD` before the first start. Guests are off there until an administrator allows them.
+Set `ATLAS_SECURE_COOKIES=1` when the app is reached over HTTPS.
+
+```bash
+npm run admin -- list             # the accounts
+npm run admin -- reset <name>     # a new temporary password, when one is lost
+npm run admin -- create <name>    # a new administrator, when nobody can sign in
+```
+
+Every knowledge base is visible to everyone who may read at all. Visibility per knowledge base, teams and
+single sign-on are described in [docs/access-control.md](docs/access-control.md) and not built.
+
 ### Backup and restore
 
 ```bash
@@ -154,13 +187,20 @@ npm run restore -- /path/to/backup --replace
 
 A backup is a folder with everything that cannot be made again: the wikis (`kbs/<kb-id>/`, the Markdown
 pages and `kb.json`) and the records of the database as JSON lines (`db/<entity>.ndjson`: knowledge bases,
-jobs with their logs, chats, settings), plus a `manifest.json` with the format version and the SHA-256 of
+jobs with their logs, chats, accounts, settings), plus a `manifest.json` with the format version and the SHA-256 of
 every wiki file. It is always whole. That is a few megabytes, because what is large can be made again and is
 left out: the clones are fetched when a knowledge base is next updated, and the search index is built from
 the restored files.
 
 A backup holds no access token and no key. Connections stay with the installation they were added to: after
 a restore on another machine, add them again in Settings, and the repositories of their host use them.
+It does hold the accounts with the hashes of their passwords, so keep it where the data folder may be kept.
+
+Accounts are restored by one rule: an installation that has accounts keeps them. Its passwords and roles
+are not changed by a backup, an account of the backup is the account of the same name, and one that
+exists only in the backup comes back disabled until an administrator enables it. An installation without
+accounts takes the ones of the backup as they are. Either way nobody is signed in afterwards, and what
+guests may do is not taken from a backup.
 
 Restoring replaces the knowledge bases, jobs, chats and settings of an installation with the ones of the
 backup. An installation that has any is replaced only with `--replace`, and is backed up first (into
@@ -288,8 +328,9 @@ request until a token exists. A client sends the token as a bearer header:
 claude mcp add --transport http atlas http://atlas.internal:4317/mcp --header "Authorization: Bearer $ATLAS_MCP_TOKEN"
 ```
 
-The token protects `/mcp` only. The web UI and its API have no login, so a server on a network address is
-for a network you trust.
+Without a token a caller is a guest: once the installation has accounts and guests may not read, the
+endpoint is closed until a token is set. The token is one secret for all agents; the web UI and its API
+have accounts of their own (see "Accounts and roles").
 
 | Tool | What it returns |
 | --- | --- |
@@ -397,12 +438,15 @@ works; it says nothing about how the wikis of different models compare.
 
 ## Proof-of-concept limits
 
-- Single user, bound to `127.0.0.1`, no login for the web UI and its API. The API and the MCP endpoint
+- Accounts are a username and a password with four fixed roles. There is no single sign-on, no email,
+  no teams and no visibility per knowledge base: whoever may read, reads all of them. Limits per address
+  count the address of the connection, so behind a reverse proxy all guests are one. Sessions are plain
+  HTTP unless a proxy ends TLS in front of the server. The API and the MCP endpoint
   refuse browser cross-origin requests and, while the server listens on loopback, unexpected `Host` headers,
   so another web page cannot reach them through your browser. (Beyond loopback any `Host` is expected, and a
   page whose name was pointed at the server passes that check.) The MCP endpoint also asks for a token once one is set (`ATLAS_MCP_TOKEN`), and a
   server that listens beyond loopback keeps it closed without one. The token is one shared secret, not an
-  account per agent. The API has no token: beyond loopback it is open to every program that can reach it.
+  account per agent, and a program cannot use the API with a token: it signs in as a browser does.
 - Backup and restore are commands, not part of the UI, and a restore needs the server stopped. A backup is
   a folder; there is no archive file to upload or download, and no export of a single knowledge base.
 - The job queue lives in the server process, and an agent run cannot be handed to another process. After a

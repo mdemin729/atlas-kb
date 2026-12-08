@@ -203,7 +203,10 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   removed by name), nothing is replaced before every file matched its hash, and every field the app reads
   without looking twice has a shape in `SHAPES` (a JSON column, and anything that reaches git as an
   argument: a new column of that kind gets one too). Connections, tokens and
-  the key are never in a backup.
+  the key are never in a backup. Accounts are, and a fifth property goes with them, also with cases
+  there: a backup gives nobody a way in. An installation that has accounts keeps them as they are
+  (`settleAccounts`), an account that only the backup has comes back disabled, no session survives a
+  restore, and a setting that opens the installation (`guestAccess`) is never taken from a backup.
 - **One Mermaid version for both sides.** The server validates diagrams with the same `mermaid` package the
   browser renders with (`@streamdown/mermaid` depends on 11.x and must dedupe to the top-level install).
   Check `npm ls mermaid` after touching dependencies.
