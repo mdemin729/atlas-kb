@@ -7,6 +7,7 @@ import type { Kb } from "@shared/types";
 import { AddReposDialog } from "@/components/AddReposDialog";
 import { ComposeDialog } from "@/components/ComposeDialog";
 import { Badge, Button, Checkbox, EmptyState, Input, Segmented, Spinner } from "@/components/ui";
+import { useCan } from "@/lib/access";
 import { useJobs, useKbs } from "@/lib/queries";
 import { cn, shortSha, timeAgo } from "@/lib/utils";
 
@@ -33,9 +34,10 @@ function StatusBadge({ kb }: { kb: Kb }) {
   return null;
 }
 
-function KbCard({ kb, index, selected, onSelect, selecting }: { kb: Kb; index: number; selected: boolean; onSelect: () => void; selecting: boolean }) {
+function KbCard({ kb, index, selected, onSelect, selecting, canCompose }: { kb: Kb; index: number; selected: boolean; onSelect: () => void; selecting: boolean; canCompose: boolean }) {
   const system = kb.kind === "system";
-  const selectable = kb.pageCount > 0;
+  // Selecting is for composing a system from the selection.
+  const selectable = canCompose && kb.pageCount > 0;
   return (
     <motion.div
       layout
@@ -106,6 +108,7 @@ function KbCard({ kb, index, selected, onSelect, selecting }: { kb: Kb; index: n
 export function HomePage() {
   const { data: kbs = [], isLoading } = useKbs();
   const { data: jobs = [] } = useJobs();
+  const manages = useCan("kb.manage");
   const [filter, setFilter] = useState<"all" | "system" | "repo">("all");
   const [search, setSearch] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -147,14 +150,16 @@ export function HomePage() {
               Architecture wikis written by a coding agent from your repositories, and system-level wikis composed on top of
               them. Markdown and Mermaid on disk, readable by people and by other agents.
             </p>
-            <div className="mt-6 flex flex-wrap gap-2">
-              <Button variant="primary" size="lg" onClick={() => setAddOpen(true)}>
-                <Plus /> Add repositories
-              </Button>
-              <Button variant="outline" size="lg" onClick={() => setComposeOpen(true)} disabled={kbs.filter((kb) => kb.pageCount > 0).length < 2}>
-                <Boxes /> Compose a system
-              </Button>
-            </div>
+            {manages && (
+              <div className="mt-6 flex flex-wrap gap-2">
+                <Button variant="primary" size="lg" onClick={() => setAddOpen(true)}>
+                  <Plus /> Add repositories
+                </Button>
+                <Button variant="outline" size="lg" onClick={() => setComposeOpen(true)} disabled={kbs.filter((kb) => kb.pageCount > 0).length < 2}>
+                  <Boxes /> Compose a system
+                </Button>
+              </div>
+            )}
           </motion.div>
           <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
             {stats.map((stat, i) => (
@@ -202,13 +207,16 @@ export function HomePage() {
             icon={<GitBranch />}
             title="No knowledge bases yet"
             action={
-              <Button variant="primary" onClick={() => setAddOpen(true)}>
-                <Plus /> Add your first repository
-              </Button>
+              manages ? (
+                <Button variant="primary" onClick={() => setAddOpen(true)}>
+                  <Plus /> Add your first repository
+                </Button>
+              ) : undefined
             }
           >
-            Point Atlas at a GitHub or GitLab repository. The agent explores the code and writes an architecture wiki with
-            diagrams; it usually takes a few minutes per repository.
+            {manages
+              ? "Point Atlas at a GitHub or GitLab repository. The agent explores the code and writes an architecture wiki with diagrams; it usually takes a few minutes per repository."
+              : "Nothing has been added to this installation yet. An editor or an administrator adds repositories."}
           </EmptyState>
         ) : visible.length === 0 ? (
           <EmptyState icon={<Search />} title="Nothing matches the filter" />
@@ -216,7 +224,7 @@ export function HomePage() {
           <div className="grid gap-4 pb-24 sm:grid-cols-2 xl:grid-cols-3">
             <AnimatePresence mode="popLayout">
               {visible.map((kb, i) => (
-                <KbCard key={kb.id} kb={kb} index={i} selected={selected.has(kb.id)} selecting={selected.size > 0} onSelect={() => toggle(kb.id)} />
+                <KbCard key={kb.id} kb={kb} index={i} selected={selected.has(kb.id)} selecting={selected.size > 0} onSelect={() => toggle(kb.id)} canCompose={manages} />
               ))}
             </AnimatePresence>
           </div>

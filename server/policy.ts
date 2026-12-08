@@ -1,4 +1,4 @@
-import type { Me, Role, User } from "../shared/types.ts";
+import type { Action, Me, Role, User } from "../shared/types.ts";
 import { isLoopbackOnly } from "./access.ts";
 import { guestId, sessionToken, sessionUser, setupMode } from "./auth.ts";
 import { HOST } from "./config.ts";
@@ -6,6 +6,8 @@ import { getSettings, users, type ChatOwner } from "./db.ts";
 
 // Who is asking, and what they may do. This is the only place that compares a role: a route, a
 // tool or a job names an action and asks `can`. See docs/access-control.md for the table this follows.
+
+export type { Action };
 
 export type Principal =
   /** Nobody is signed in. */
@@ -16,32 +18,6 @@ export type Principal =
    */
   | { kind: "local" }
   | { kind: "user"; user: User };
-
-export type Action =
-  /** Read knowledge bases, search them and follow their relationships. */
-  | "kb.read"
-  /** Ask questions, in chats of one's own. */
-  | "ask"
-  /** Choose the model and effort an answer is written with. */
-  | "ask.model"
-  /** See which agent backend and models are in use: what the Jobs page and a model picker show. */
-  | "agent.read"
-  /** See jobs and their logs, which narrate a repository. */
-  | "jobs.read"
-  /** Add repositories, compose systems, update, edit notes, delete, cancel a job. */
-  | "kb.manage"
-  /** See which connections exist and the repositories behind one. */
-  | "connections.list"
-  /** Add and remove connections, which hold access tokens. */
-  | "connections.manage"
-  /** Agent backend, models, effort, concurrency, the model check. */
-  | "settings.manage"
-  /** Facts about the server and its storage. */
-  | "system.read"
-  /** Create accounts, change roles, disable, reset passwords. */
-  | "users.manage"
-  /** Change one's own password and end one's own sessions. */
-  | "account";
 
 const RANK: Record<Role, number> = { guest: 0, member: 1, editor: 2, admin: 3 };
 
@@ -116,4 +92,5 @@ export const describe = (who: Principal, listenHost: string = HOST): Me => ({
   role: roleOf(who),
   accounts: users.count() > 0,
   setup: setupMode(listenHost),
+  can: (Object.keys(NEEDS) as Action[]).filter((action) => can(who, action)),
 });

@@ -23,6 +23,7 @@ import { templateName } from "@shared/templates";
 import type { KbDetail, KbPageMeta } from "@shared/types";
 import { ComposeDialog } from "@/components/ComposeDialog";
 import { JobProgress } from "@/components/JobProgress";
+import { useCan } from "@/lib/access";
 import { RepoNotesDialog } from "@/components/RepoNotesDialog";
 import { Markdown } from "@/components/Markdown";
 import { Badge, Button, Dialog, DialogFooter, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
@@ -120,6 +121,8 @@ function Header({ kb }: { kb: KbDetail }) {
     void queryClient.invalidateQueries({ queryKey: ["kb", kb.id] });
     void queryClient.invalidateQueries({ queryKey: ["jobs"] });
   };
+  const manages = useCan("kb.manage");
+  const asks = useCan("ask");
   const refresh = useMutation({
     mutationFn: (mode: "update" | "regenerate") => api.refreshKb(kb.id, mode),
     onSuccess: invalidate,
@@ -202,10 +205,12 @@ function Header({ kb }: { kb: KbDetail }) {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => ask.mutate()} loading={ask.isPending} disabled={kb.pageCount === 0}>
-            <MessagesSquare /> Ask
-          </Button>
-          {system ? (
+          {asks && (
+            <Button variant="outline" size="sm" onClick={() => ask.mutate()} loading={ask.isPending} disabled={kb.pageCount === 0}>
+              <MessagesSquare /> Ask
+            </Button>
+          )}
+          {manages && (system ? (
             <>
               <Tooltip label="Change the sources, the architecture template or what the agent is told">
                 <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditOpen(true)}>
@@ -260,12 +265,14 @@ function Header({ kb }: { kb: KbDetail }) {
               </PopoverContent>
             </Popover>
             </>
+          ))}
+          {manages && (
+            <Tooltip label="Delete knowledge base">
+              <Button variant="ghost" size="icon" className="size-8" disabled={busy} onClick={() => setConfirmDelete(true)} aria-label="Delete">
+                <Trash2 />
+              </Button>
+            </Tooltip>
           )}
-          <Tooltip label="Delete knowledge base">
-            <Button variant="ghost" size="icon" className="size-8" disabled={busy} onClick={() => setConfirmDelete(true)} aria-label="Delete">
-              <Trash2 />
-            </Button>
-          </Tooltip>
         </div>
       </div>
       {system ? <ComposeDialog open={editOpen} onOpenChange={setEditOpen} system={kb} /> : <RepoNotesDialog open={editOpen} onOpenChange={setEditOpen} kb={kb} />}
@@ -294,6 +301,7 @@ function Header({ kb }: { kb: KbDetail }) {
 }
 
 export function KbPage() {
+  const seesJobs = useCan("jobs.read");
   const params = useParams();
   const kbId = params.kbId ?? "";
   const pagePath = params["*"] || "index.md";
@@ -379,11 +387,12 @@ export function KbPage() {
                     ? "The agent reads the source knowledge bases, matches what each part provides and consumes, and writes the level above them."
                     : "The agent clones the repository, explores the code with read-only tools and writes Markdown pages with diagrams. You can leave this page; the job keeps running."}
                 </p>
-                <JobProgress jobId={kb.activeJobId} />
+                {/* The log narrates the repository; a reader is told that the pages are on their way. */}
+                {seesJobs ? <JobProgress jobId={kb.activeJobId} /> : <p className="text-sm text-muted-foreground">The pages appear here when the job is finished.</p>}
               </>
             ) : (
               <EmptyState icon={<CircleAlert />} title={kb.status === "failed" ? "Generation failed" : "No pages yet"}>
-                {kb.lastError ?? "Start a generation job with the Update button above."}
+                {kb.lastError ?? (seesJobs ? "Start a generation job with the Update button above." : "This knowledge base has not been written yet.")}
               </EmptyState>
             )}
           </div>
@@ -415,7 +424,7 @@ export function KbPage() {
             <div className="mx-auto flex max-w-[1180px] gap-10 px-8 py-8">
               <article className="min-w-0 flex-1">
                 <AnimatePresence>
-                  {kb.activeJobId && (
+                  {kb.activeJobId && seesJobs && (
                     <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
                       <JobProgress jobId={kb.activeJobId} title="Updating this knowledge base" className="mb-8" />
                     </motion.div>

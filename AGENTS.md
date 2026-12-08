@@ -181,6 +181,9 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   depends on what is asked for goes through `can`. A new route gets a line in the table of
   `test/roles.test.ts`, which fails for a route without one. Without accounts, a server on loopback
   takes every caller for its single user (`principal`); keep that, it is how Atlas runs locally.
+  The page is told what its caller may do (`Me.can`) and shows or hides by it through `useCan` in
+  `src/lib/access.ts`: it never looks at a role either, and a query for something the caller may
+  not read is not sent (`enabled` in `src/lib/queries.ts`).
   [docs/access-control.md](docs/access-control.md) has the roles and what is still to come: every
   knowledge base is visible to everyone who may read.
 - **A chat belongs to whoever made it, and to nobody else.** An account, or a guest's browser by the

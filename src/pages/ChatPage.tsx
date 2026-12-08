@@ -10,6 +10,7 @@ import { Markdown } from "@/components/Markdown";
 import { Button, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
 import { usePersistentFlag } from "@/lib/hooks";
 import { api, streamChat } from "@/lib/api";
+import { useCan } from "@/lib/access";
 import { useChats, useKbs, useModels, useSettings } from "@/lib/queries";
 import { cn, effortLabel, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
 
@@ -282,6 +283,8 @@ export function ChatPage() {
   const location = useLocation();
   const queryClient = useQueryClient();
   const { data: chats = [] } = useChats();
+  // Without the right to choose, an answer is written with the model and effort of Settings.
+  const choosesModel = useCan("ask.model");
   const { data: allKbs = [] } = useKbs();
   const kbs = useMemo(() => allKbs.filter((kb) => kb.pageCount > 0), [allKbs]);
   const chat = useQuery({
@@ -595,8 +598,12 @@ export function ChatPage() {
             <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
               <div className="flex min-w-0 items-center gap-0.5">
                 <ScopePicker kbs={kbs} scope={scope} onChange={setScope} />
-                <ModelPicker model={model} onChange={setModel} />
-                <EffortPicker effort={effort} levels={effortsOf(model)} onChange={setEffort} />
+                {choosesModel && (
+                  <>
+                    <ModelPicker model={model} onChange={setModel} />
+                    <EffortPicker effort={effort} levels={effortsOf(model)} onChange={setEffort} />
+                  </>
+                )}
               </div>
               {pending || remoteBusy ? (
                 <Button size="icon" variant="secondary" className="size-8 rounded-full" onClick={() => chatId && void api.stopChat(chatId)} aria-label="Stop">

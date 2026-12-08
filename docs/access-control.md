@@ -1,7 +1,8 @@
 # Access control: requirements and roadmap
 
 Status: level 1 is under way. Done: accounts, sessions, the policy module, a role on every route,
-private chats and the guest setting with its limits (steps 1 to 3 of section 5). Everything else is a proposal. Written in December 2026 from a survey of the code,
+private chats, the guest setting with its limits, and the sign-in, setup and account screens
+(steps 1 to 4 of section 5). Everything else is a proposal. Written in December 2026 from a survey of the code,
 of comparable products and of current practice for password sign-in.
 
 ## 1. Where Atlas is today
