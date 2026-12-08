@@ -241,7 +241,15 @@ export interface AppSettings {
   /** Effort of the answers in Ask unless a chat picks its own; a level of `askModel`, independent of `effort`. */
   askEffort: string;
   maxConcurrentJobs: number;
+  /**
+   * What someone who is not signed in may do once the installation has accounts: nothing, read the
+   * knowledge bases, or read them and ask questions. Until it is chosen, a server that listens on
+   * this machine only lets guests ask and any other lets them do nothing.
+   */
+  guestAccess: GuestAccess;
 }
+
+export type GuestAccess = "off" | "read" | "ask";
 
 export interface ModelOption {
   /** What is passed to the backend: an alias such as "opus", a full model id, or "provider/model". */

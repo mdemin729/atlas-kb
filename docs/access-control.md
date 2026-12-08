@@ -1,7 +1,7 @@
 # Access control: requirements and roadmap
 
-Status: level 1 is under way. Done: accounts, sessions, the policy module and a role on every route
-(steps 1 and 2 of section 5). Everything else is a proposal. Written in December 2026 from a survey of the code,
+Status: level 1 is under way. Done: accounts, sessions, the policy module, a role on every route,
+private chats and the guest setting with its limits (steps 1 to 3 of section 5). Everything else is a proposal. Written in December 2026 from a survey of the code,
 of comparable products and of current practice for password sign-in.
 
 ## 1. Where Atlas is today
@@ -118,7 +118,8 @@ Makes it safe to put the demo on a network address and to show it to people who 
   browser cookie and expire after 7 days. Nobody lists or opens another's chat. Chats that exist
   when accounts are turned on go to the first administrator.
 - **L1-9 Guest access.** One setting: off, read, read and ask. With "ask", a limit of questions per
-  address per hour and a prompt length cap. Default: as today on loopback, off beyond loopback.
+  address per hour (20, `ATLAS_GUEST_QUESTIONS_PER_HOUR`) and a prompt length cap (2000 characters).
+  The address is the one of the connection, so behind a reverse proxy all guests share one allowance. Default: as today on loopback, off beyond loopback.
 - **L1-10 MCP.** Unchanged in form: `ATLAS_MCP_TOKEN` or open on loopback. It serves what a guest
   may read, and with guest access off it serves only a caller with the token.
 - **L1-11 Sign-in throttling.** Generic error text; a growing delay per account after five failures,

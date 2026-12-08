@@ -123,8 +123,10 @@ test("choosing the model or the effort of a chat is not for a guest or a member"
     const made = await send("POST", "/api/chats", cookies[role], { model: null, effort: "" });
     assert.equal(made.status, 201, "following Settings is no choice");
     const { id } = (await made.json()) as { id: string };
-    assert.equal((await send("PATCH", `/api/chats/${id}`, cookies[role], { effort: "max" })).status, 403, role);
-    assert.equal((await send("PATCH", `/api/chats/${id}`, cookies[role], { title: "Renamed" })).status, 200, role);
+    // A guest's chat is found by the cookie its browser was given with it.
+    const owner = cookies[role] ?? made.headers.get("set-cookie")!.split(";")[0];
+    assert.equal((await send("PATCH", `/api/chats/${id}`, owner, { effort: "max" })).status, 403, role);
+    assert.equal((await send("PATCH", `/api/chats/${id}`, owner, { title: "Renamed" })).status, 200, role);
     assert.deepEqual([chats.get(id)!.title, chats.get(id)!.effort], ["Renamed", null]);
   }
   assert.equal((await send("POST", "/api/chats", cookies.editor, { model: "a-costly-model" })).status, 201);

@@ -1,8 +1,8 @@
 import type { Me, Role, User } from "../shared/types.ts";
 import { isLoopbackOnly } from "./access.ts";
-import { sessionToken, sessionUser, setupMode } from "./auth.ts";
+import { guestId, sessionToken, sessionUser, setupMode } from "./auth.ts";
 import { HOST } from "./config.ts";
-import { users } from "./db.ts";
+import { getSettings, users, type ChatOwner } from "./db.ts";
 
 // Who is asking, and what they may do. This is the only place that compares a role: a route, a
 // tool or a job names an action and asks `can`. See docs/access-control.md for the table this follows.
@@ -78,7 +78,29 @@ export function can(who: Principal, action: Action): boolean {
   if (who.kind === "user" && who.user.mustChangePassword) return action === "account";
   // An installation without accounts has none to manage: its first one is the administrator made by the setup.
   if (who.kind === "local" && (action === "account" || action === "users.manage")) return false;
+  // What a guest may do is the administrator's choice (Settings): nothing, read, or read and ask.
+  if (who.kind === "guest" && (action === "kb.read" || action === "ask")) {
+    const access = getSettings().guestAccess;
+    // Anything but the two words that allow something allows nothing.
+    return access === "ask" || (action === "kb.read" && access === "read");
+  }
   return RANK[roleOf(who)] >= RANK[NEEDS[action]];
+}
+
+/**
+ * Whose chats a caller sees and makes: their account's, or those of their browser when they are a
+ * guest. Undefined for the single user of an installation without accounts, who has all of them.
+ */
+export function chatOwner(who: Principal, request: Request): ChatOwner | undefined {
+  if (who.kind === "local") return undefined;
+  return who.kind === "user" ? { ownerId: who.user.id, guestId: null } : { ownerId: null, guestId: guestId(request) };
+}
+
+/** Whether a chat is the caller's. Nobody opens another's chat, whatever their role. */
+export function ownsChat(owner: ChatOwner | undefined, chat: ChatOwner): boolean {
+  if (!owner) return true;
+  if (owner.ownerId) return chat.ownerId === owner.ownerId;
+  return !!owner.guestId && !chat.ownerId && chat.guestId === owner.guestId;
 }
 
 /** Why an action is refused: 401 asks to sign in, 403 says that signing in was not enough. */

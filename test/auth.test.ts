@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import type { Me, User } from "../shared/types.ts";
 import { forgetFailures, hashPassword, SESSION_COOKIE, setupRefusal, setupTokenForTests, verifyPassword } from "../server/auth.ts";
 import { db, users } from "../server/db.ts";
-import { app } from "../server/index.ts";
+import { app, signInLimit } from "../server/index.ts";
 import { can, principal, type Principal } from "../server/policy.ts";
 
 // Accounts: who the server takes a caller for, how the first administrator is made, and what a
@@ -32,6 +32,9 @@ const signIn = async (username: string, password: string) => {
 const me = async (cookie?: string) => (await (await send("GET", "/api/auth/me", undefined, cookie)).json()) as Me;
 
 const ADMIN_PASSWORD = "correct horse battery";
+
+// Every request of a test comes from one address, and this file signs in more often than one address may.
+beforeEach(() => signInLimit.clear());
 
 test("a password is stored as a salted hash that names its cost, and a stored hash cannot ask for more", async () => {
   const stored = await hashPassword("a long password");

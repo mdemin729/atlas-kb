@@ -4,28 +4,30 @@ import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
-import type { AgentPurpose, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
+import type { AgentPurpose, Chat, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
 import { formRefusal, pageRefusal } from "./access.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
 import {
-  cookieOptions, createUser, endSession, endSessionsOf, hashPassword, passwordInput, prepareSetup, SESSION_COOKIE, sessionToken, setupMode, setupRefusal,
+  cookieOptions, createUser, endSession, endSessionsOf, GUEST_CHAT_MS, GUEST_COOKIE, guestCookieOptions, hashPassword, newGuest, passwordInput, prepareSetup, SESSION_COOKIE, sessionToken, setupMode, setupRefusal,
   signIn, startSession, temporaryPassword, USERNAME, verifyPassword,
 } from "./auth.ts";
 import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
-import { DATA_DIR, HOST, INSTANCE_ID, PORT, REPO_DIR, ROOT } from "./config.ts";
+import { DATA_DIR, GUEST_QUESTIONS_PER_HOUR, HOST, INSTANCE_ID, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
 import { chats, connections, getSettings, jobs, kbs, LastAdminError, saveSettings, users } from "./db.ts";
 import { gitVersion } from "./git.ts";
 import { cancel, enqueue, recordAgentOfOldJobs, resumeInterrupted, subscribe } from "./jobs.ts";
 import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
 import { handleMcp } from "./mcp.ts";
-import { can, describe, principal, refusal, type Action, type Principal } from "./policy.ts";
+import { rateLimiter } from "./limits.ts";
+import { can, chatOwner, describe, ownsChat, principal, refusal, type Action, type Principal } from "./policy.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
 import { removeKbIndex, syncIndex } from "./search.ts";
 
@@ -111,6 +113,31 @@ const may =
     await next();
   };
 
+/**
+ * The address a request comes from, for counting what one caller does. It is the address of the
+ * connection: behind a proxy that is the proxy's, and all its visitors are counted as one. A header
+ * that names another address is not believed, because anyone can send one.
+ */
+function callerAddress(c: Context): string {
+  try {
+    return getConnInfo(c).remote.address ?? "unknown";
+  } catch {
+    return "unknown"; // asked without a connection, as a test does
+  }
+}
+
+/** Sign-in attempts of one address, whatever names it tries; the delay per name is in auth.ts. */
+export const signInLimit = rateLimiter(20, 60_000);
+/** Questions of guests from one address. Answers cost usage, and a guest is nobody in particular. */
+export const guestQuestionLimit = rateLimiter(GUEST_QUESTIONS_PER_HOUR, 3600_000);
+/** A guest's question is shorter than one of an account: 8000 characters are a document to work through. */
+const MAX_GUEST_QUESTION = 2000;
+
+function tooMany(c: Context, wait: number, message: string): never {
+  c.header("Retry-After", String(wait));
+  throw new HttpError(429, message);
+}
+
 /** A chat's own model and effort are a way to spend more on an answer, so choosing them is a right of its own. */
 function allowModelChoice(c: Context, choice: { model?: string | null; effort?: string | null }) {
   if ((choice.model || choice.effort) && !can(principal(c.req.raw), "ask.model")) {
@@ -151,11 +178,10 @@ app.post("/api/auth/setup", async (c) => {
 
 app.post("/api/auth/login", async (c) => {
   const { username, password } = z.object({ username: z.string().max(200), password: z.string().max(2000) }).parse(await c.req.json());
+  const wait = signInLimit.take(callerAddress(c));
+  if (wait > 0) tooMany(c, wait, "Too many attempts. Try again later.");
   const result = await signIn(username, password);
-  if (!result.ok && result.retryAfter > 0) {
-    c.header("Retry-After", String(result.retryAfter));
-    throw new HttpError(429, "Too many attempts. Try again later.");
-  }
+  if (!result.ok && result.retryAfter > 0) tooMany(c, result.retryAfter, "Too many attempts. Try again later.");
   if (!result.ok) throw new HttpError(401, "Wrong username or password.");
   return signedIn(c, result.user);
 });
@@ -270,6 +296,7 @@ app.put("/api/settings", may("settings.manage"), async (c) => {
       askModel: z.string().trim().max(100),
       askEffort: effortLevel,
       maxConcurrentJobs: z.number().int().min(1).max(8),
+      guestAccess: z.enum(["off", "read", "ask"]),
     })
     .partial()
     .parse(await c.req.json());
@@ -595,7 +622,19 @@ app.get("/api/jobs/:id/events", may("jobs.read"), (c) => {
 
 // ------------------------------------------------------------------- chats
 
-app.get("/api/chats", may("ask"), (c) => c.json(chats.list()));
+/** The caller's chat of this id. Another's chat is answered like one that does not exist. */
+function ownChat(c: Context, id: string): Chat {
+  const chat = chats.get(id);
+  const owner = chat && chats.owner(id);
+  if (!chat || !owner || !ownsChat(chatOwner(principal(c.req.raw), c.req.raw), owner)) throw new HttpError(404, "Chat not found");
+  return chat;
+}
+
+app.get("/api/chats", may("ask"), (c) => {
+  // Nobody comes back for a guest's chat once its cookie is gone; they are cleared when chats are asked for.
+  for (const id of chats.guestChatsUnusedSince(new Date(Date.now() - GUEST_CHAT_MS).toISOString())) removeChat(id);
+  return c.json(chats.list(chatOwner(principal(c.req.raw), c.req.raw)));
+});
 
 /** A chat's own model: an alias or id, or null (also an empty string) to follow what Settings have for Ask. */
 const chatModel = z
@@ -613,12 +652,18 @@ app.post("/api/chats", may("ask"), async (c) => {
     .object({ scope: z.array(z.string()).default([]), model: chatModel.default(null), effort: chatEffort.default(null) })
     .parse(await c.req.json().catch(() => ({})));
   allowModelChoice(c, { model, effort });
-  return c.json(chats.create(scope, model, activeBackendId(), effort), 201);
+  let owner = chatOwner(principal(c.req.raw), c.req.raw);
+  if (owner && !owner.ownerId && !owner.guestId) {
+    // A guest's first chat: from now on the browser carries what its chats are found by.
+    const guest = newGuest();
+    setCookie(c, GUEST_COOKIE, guest.token, guestCookieOptions);
+    owner = { ownerId: null, guestId: guest.id };
+  }
+  return c.json(chats.create(scope, model, activeBackendId(), effort, owner), 201);
 });
 
 app.get("/api/chats/:id", may("ask"), (c) => {
-  const chat = chats.get(c.req.param("id"));
-  if (!chat) throw new HttpError(404, "Chat not found");
+  const chat = ownChat(c, c.req.param("id"));
   return c.json({ ...chat, messages: chats.messages(chat.id), busy: isChatBusy(chat.id) });
 });
 
@@ -632,8 +677,7 @@ app.patch("/api/chats/:id", may("ask"), async (c) => {
     })
     .parse(await c.req.json());
   allowModelChoice(c, patch);
-  const id = c.req.param("id");
-  if (!chats.get(id)) throw new HttpError(404, "Chat not found");
+  const id = ownChat(c, c.req.param("id")).id;
   // A model and an effort are in the words of the backend that is active when they are chosen, and
   // choosing one makes the chat that backend's. While an answer is being written, the chat belongs
   // to the backend that writes it (the row may still name the one before): a choice for that backend
@@ -648,7 +692,7 @@ app.patch("/api/chats/:id", may("ask"), async (c) => {
 });
 
 app.delete("/api/chats/:id", may("ask"), (c) => {
-  removeChat(c.req.param("id"));
+  removeChat(ownChat(c, c.req.param("id")).id);
   return c.json({ ok: true });
 });
 
@@ -656,10 +700,16 @@ app.delete("/api/chats/:id", may("ask"), (c) => {
 app.post("/api/chats/:id/messages", may("ask"), async (c) => {
   const chatId = c.req.param("id");
   const { text } = z.object({ text: z.string().trim().min(1).max(8000) }).parse(await c.req.json());
-  const chat = chats.get(chatId);
-  if (!chat) throw new HttpError(404, "Chat not found");
+  const chat = ownChat(c, chatId);
+  const who = principal(c.req.raw);
+  if (who.kind === "guest" && text.length > MAX_GUEST_QUESTION) {
+    throw new HttpError(400, `A question asked without signing in has at most ${MAX_GUEST_QUESTION} characters.`);
+  }
   if (isChatBusy(chatId)) throw new HttpError(409, "An answer is already being prepared in this chat");
   requireAgent("ask", chat.model);
+  // Counted last: a question that is refused for another reason costs nothing and uses up nothing.
+  const wait = who.kind === "guest" ? guestQuestionLimit.take(callerAddress(c)) : 0;
+  if (wait > 0) tooMany(c, wait, "Too many questions from this address. Sign in, or try again later.");
   return streamSSE(c, async (stream) => {
     let open = true;
     // Leaving the page only stops the streaming; the answer is still finished and stored.
@@ -676,7 +726,7 @@ app.post("/api/chats/:id/messages", may("ask"), async (c) => {
   });
 });
 
-app.post("/api/chats/:id/stop", may("ask"), (c) => c.json({ ok: stopAnswer(c.req.param("id")) }));
+app.post("/api/chats/:id/stop", may("ask"), (c) => c.json({ ok: stopAnswer(ownChat(c, c.req.param("id")).id) }));
 
 // --------------------------------------------------------------------- mcp
 
