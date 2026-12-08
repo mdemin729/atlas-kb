@@ -32,7 +32,8 @@ replayed from fixtures, what Settings and chats keep per backend, which model an
 checked through (`test/routes.test.ts`, which asks `app` of `server/index.ts` without a port: that file
 starts the server only when node is started with it), who may call the API and the MCP endpoint
 (`test/access.test.ts`, `test/mcp.test.ts`), accounts and what each role may ask of every route
-(`test/auth.test.ts`, `test/roles.test.ts`), and backup and restore (`test/backup.test.ts`, where every
+(`test/auth.test.ts`, `test/roles.test.ts`), whose a chat is and what a guest may do
+(`test/guests.test.ts`), and backup and restore (`test/backup.test.ts`, where every
 case restores a backup into the installation it was made of).
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
@@ -180,8 +181,14 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   depends on what is asked for goes through `can`. A new route gets a line in the table of
   `test/roles.test.ts`, which fails for a route without one. Without accounts, a server on loopback
   takes every caller for its single user (`principal`); keep that, it is how Atlas runs locally.
-  [docs/access-control.md](docs/access-control.md) has the roles and what is still to come: chats do
-  not have owners yet, and every knowledge base is visible to everyone who may read.
+  [docs/access-control.md](docs/access-control.md) has the roles and what is still to come: every
+  knowledge base is visible to everyone who may read.
+- **A chat belongs to whoever made it, and to nobody else.** An account, or a guest's browser by the
+  hash of its cookie (`chats.owner_id`, `chats.guest_id`). A route that takes a chat id gets the chat
+  from `ownChat` in `server/index.ts`, never from `chats.get`: another's chat is answered as one that
+  does not exist, to an administrator too. What a guest may do at all is the `guestAccess` setting,
+  read in `can`; a value that is not one of its three words allows nothing, and the MCP endpoint
+  follows it for a caller without a token.
 - **A backup is records, not a database, and a restore reads it as untrusted input.** `server/backup.ts`
   reads and writes the database only through `archive` in `server/db.ts`: plain records with nothing of
   SQLite in them, so another engine implements those functions and still reads old backups. The format

@@ -156,13 +156,7 @@ export function startSession(userId: string): string {
 }
 
 /** The token a request carries in its cookie, if any. */
-export function sessionToken(request: Request): string | null {
-  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const at = part.indexOf("=");
-    if (at > 0 && part.slice(0, at).trim() === SESSION_COOKIE) return part.slice(at + 1).trim() || null;
-  }
-  return null;
-}
+export const sessionToken = (request: Request): string | null => cookieValue(request, SESSION_COOKIE);
 
 /** The user a session token stands for: none when it ended, was left unused, or its account is disabled. */
 export function sessionUser(token: string | null): User | null {
@@ -187,6 +181,35 @@ export const endSessionsOf = (userId: string, exceptToken?: string | null) =>
   sessions.removeOfUser(userId, exceptToken ? hashToken(exceptToken) : "");
 
 export const cookieOptions = { httpOnly: true, sameSite: "Lax", path: "/", secure: SECURE_COOKIES, maxAge: SESSION_MS / 1000 } as const;
+
+// ------------------------------------------------------------------ guests
+
+// A guest has no account, but their chats are theirs: the browser keeps a random token in a cookie,
+// and a chat stores its hash. Whoever has the cookie has the chats, for as long as they are kept.
+export const GUEST_COOKIE = "atlas_guest";
+/** A guest's chat is removed a week after the last question in it. */
+export const GUEST_CHAT_MS = 7 * 24 * 3600_000;
+export const guestCookieOptions = { ...cookieOptions, maxAge: GUEST_CHAT_MS / 1000 } as const;
+
+const cookieValue = (request: Request, name: string): string | null => {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const at = part.indexOf("=");
+    if (at > 0 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim() || null;
+  }
+  return null;
+};
+
+/** What the chats of the guest behind a request are stored under; null for a browser that has none yet. */
+export function guestId(request: Request): string | null {
+  const token = cookieValue(request, GUEST_COOKIE);
+  return token ? hashToken(token) : null;
+}
+
+/** A token for a guest's cookie and the id its chats are stored under. */
+export function newGuest(): { token: string; id: string } {
+  const token = randomBytes(24).toString("base64url");
+  return { token, id: hashToken(token) };
+}
 
 // ---------------------------------------------------- the first administrator
 

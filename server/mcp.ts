@@ -6,7 +6,7 @@ import { templateName } from "../shared/templates.ts";
 import type { Kb } from "../shared/types.ts";
 import { isLoopbackOnly, pageRefusal } from "./access.ts";
 import { HOST, MCP_TOKEN } from "./config.ts";
-import { kbs } from "./db.ts";
+import { getSettings, kbs, users } from "./db.ts";
 import { hierarchy, kbDir, listPages, readPage } from "./kb.ts";
 import { parseRepoUrl } from "./providers.ts";
 import {
@@ -417,7 +417,12 @@ const rpcError = (status: number, message: string) =>
 export interface McpAccess {
   host: string;
   token?: string;
+  /** Whether a caller without a token is served at all; by default, whether a guest may read. */
+  guests?: boolean;
 }
+
+/** A caller without a token is nobody in particular: it reads what a guest may read. */
+const guestsMayRead = () => users.count() === 0 || ["read", "ask"].includes(getSettings().guestAccess);
 
 /** Compares two secrets without the time it takes saying where they differ or how long the right one is. */
 const sameSecret = (given: string, expected: string) => {
@@ -434,15 +439,17 @@ const sameSecret = (given: string, expected: string) => {
  *
  * Those two checks keep a browser out, not a program on the network. So a caller must also present
  * the token when one is set, and a server that listens beyond loopback serves nobody without one.
+ * Without a token the caller is a guest: where guests may not read, the endpoint is closed to them.
  */
 export function mcpRefusal(request: Request, access: McpAccess = { host: HOST, token: MCP_TOKEN }): { status: 401 | 403; message: string } | null {
   const fromPage = pageRefusal(request, access.host);
   if (fromPage) return fromPage;
   const loopbackOnly = isLoopbackOnly(access.host);
   if (!access.token) {
-    return loopbackOnly
+    if (!loopbackOnly) return { status: 403, message: "This server listens beyond the local machine, so its MCP endpoint is closed until ATLAS_MCP_TOKEN is set." };
+    return (access.guests ?? guestsMayRead())
       ? null
-      : { status: 403, message: "This server listens beyond the local machine, so its MCP endpoint is closed until ATLAS_MCP_TOKEN is set." };
+      : { status: 403, message: "Guests may not read the knowledge bases here, so the MCP endpoint is closed until ATLAS_MCP_TOKEN is set." };
   }
   const given = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization")?.trim() ?? "")?.[1];
   if (!given || !sameSecret(given, access.token)) {

@@ -21,7 +21,8 @@ import type {
   User,
   UserRole,
 } from "../shared/types.ts";
-import { DB_PATH } from "./config.ts";
+import { isLoopbackOnly } from "./access.ts";
+import { DB_PATH, HOST } from "./config.ts";
 
 // SQLite holds the application state (what exists, what is running, who said what).
 // The knowledge itself is NOT here: wiki pages are plain Markdown files on disk.
@@ -108,7 +109,10 @@ db.exec(`
     backend TEXT,
     agent_session_id TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    -- Whose chat it is: an account, or the browser of a guest (the hash of its cookie). Neither: made before accounts existed.
+    owner_id TEXT,
+    guest_id TEXT
   );
 
   CREATE TABLE IF NOT EXISTS chat_messages (
@@ -180,6 +184,8 @@ ensureColumn("chat_messages", "model", "TEXT");
 ensureColumn("chats", "effort", "TEXT");
 ensureColumn("chat_messages", "effort", "TEXT");
 ensureColumn("jobs", "starts", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("chats", "owner_id", "TEXT");
+ensureColumn("chats", "guest_id", "TEXT");
 for (const column of ["backend", "model", "effort"]) ensureColumn("jobs", column, "TEXT");
 for (const table of ["jobs", "chat_messages"]) {
   ensureColumn(table, "input_tokens", "INTEGER");
@@ -193,7 +199,7 @@ export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------------------------------------------------------------- settings
 
-const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2 };
+const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2, guestAccess: isLoopbackOnly(HOST) ? "ask" : "off" };
 
 /**
  * The settings that are in a backend's own words. The value of the active backend is under the plain
@@ -723,8 +729,31 @@ const toMessage = (r: Row): ChatMessage => ({
   createdAt: r.created_at,
 });
 
+/** Whose a chat is: an account, or a guest's browser. */
+export interface ChatOwner {
+  ownerId: string | null;
+  guestId: string | null;
+}
+
 export const chats = {
-  list: (): Chat[] => (db.prepare("SELECT * FROM chats ORDER BY updated_at DESC").all() as Row[]).map(toChat),
+  /** The chats of one owner; without an owner, all of them (an installation without accounts has one user). */
+  list(owner?: ChatOwner): Chat[] {
+    const rows = !owner
+      ? db.prepare("SELECT * FROM chats ORDER BY updated_at DESC").all()
+      : owner.ownerId
+        ? db.prepare("SELECT * FROM chats WHERE owner_id = ? ORDER BY updated_at DESC").all(owner.ownerId)
+        : db.prepare("SELECT * FROM chats WHERE guest_id = ? AND owner_id IS NULL ORDER BY updated_at DESC").all(owner.guestId ?? "");
+    return (rows as Row[]).map(toChat);
+  },
+  owner(id: string): ChatOwner | null {
+    const r = db.prepare("SELECT owner_id, guest_id FROM chats WHERE id = ?").get(id) as Row | undefined;
+    return r ? { ownerId: r.owner_id ?? null, guestId: r.guest_id ?? null } : null;
+  },
+  /** The chats made before accounts existed become those of one account. */
+  claimUnowned: (userId: string) => void db.prepare("UPDATE chats SET owner_id = ? WHERE owner_id IS NULL AND guest_id IS NULL").run(userId),
+  /** The chats of guests that nobody wrote in since the given time. */
+  guestChatsUnusedSince: (time: string): string[] =>
+    (db.prepare("SELECT id FROM chats WHERE guest_id IS NOT NULL AND owner_id IS NULL AND updated_at < ?").all(time) as Row[]).map((r) => r.id),
   get(id: string): Chat | null {
     const r = db.prepare("SELECT * FROM chats WHERE id = ?").get(id) as Row | undefined;
     return r ? toChat(r) : null;
@@ -739,18 +768,12 @@ export const chats = {
     const r = db.prepare("SELECT backend, agent_session_id FROM chats WHERE id = ?").get(id) as Row | undefined;
     return r?.agent_session_id ? { backend: chatBackend(r), sessionId: r.agent_session_id } : null;
   },
-  create(scope: string[], model: string | null, backend: AgentBackendId, effort: string | null = null): Chat {
+  create(scope: string[], model: string | null, backend: AgentBackendId, effort: string | null = null, owner?: ChatOwner): Chat {
     const id = newId();
     const ts = now();
-    db.prepare("INSERT INTO chats (id, title, scope, model, effort, backend, created_at, updated_at) VALUES (?, 'New chat', ?, ?, ?, ?, ?, ?)").run(
-      id,
-      JSON.stringify(scope),
-      model,
-      effort,
-      backend,
-      ts,
-      ts,
-    );
+    db.prepare(
+      "INSERT INTO chats (id, title, scope, model, effort, backend, created_at, updated_at, owner_id, guest_id) VALUES (?, 'New chat', ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(id, JSON.stringify(scope), model, effort, backend, ts, ts, owner?.ownerId ?? null, owner?.ownerId ? null : (owner?.guestId ?? null));
     return chats.get(id)!;
   },
   /** Pass `backend` together with a model, an effort or a session id: it says which backend they belong to. */
@@ -857,9 +880,12 @@ export const users = {
   create(input: { username: string; displayName?: string; role: UserRole; passwordHash: string; mustChangePassword: boolean }): User {
     const id = newId();
     const ts = now();
+    const first = users.count() === 0;
     db.prepare(
       "INSERT INTO users (id, username, display_name, role, password_hash, must_change_password, created_at, password_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     ).run(id, input.username.toLowerCase(), input.displayName || input.username, input.role, input.passwordHash, input.mustChangePassword ? 1 : 0, ts, ts);
+    // What was asked before there were accounts was asked by whoever ran the installation: its first account.
+    if (first) chats.claimUnowned(id);
     return users.get(id)!;
   },
   /**

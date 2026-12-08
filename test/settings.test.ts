@@ -10,7 +10,7 @@ import { chats, db, getSettings, jobs, saveSettings, seedAskSettings } from "../
 test("each backend keeps its own model", () => {
   assert.deepEqual(
     getSettings(),
-    { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2 },
+    { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2, guestAccess: "ask" },
     "the defaults of a new installation",
   );
   saveSettings({ model: "opus" });
@@ -23,7 +23,7 @@ test("each backend keeps its own model", () => {
   assert.equal(saveSettings({ backend: "adk" }).model, "gemini-test");
   assert.deepEqual(
     saveSettings({ backend: "claude", model: "haiku" }),
-    { backend: "claude", model: "haiku", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2 },
+    { backend: "claude", model: "haiku", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2, guestAccess: "ask" },
     "a model given together with the backend wins",
   );
   assert.deepEqual(agentSelection("kb"), { backend: "claude", model: "haiku", effort: null });

@@ -37,6 +37,9 @@ export const ADMIN_PASSWORD = process.env.ATLAS_ADMIN_PASSWORD || undefined;
 /** Marks the session cookie `Secure`. Set it when the app is reached over HTTPS (behind a proxy that ends TLS). */
 export const SECURE_COOKIES = process.env.ATLAS_SECURE_COOKIES === "1";
 
+/** How many questions one address may ask in an hour without signing in; 0 switches the limit off. */
+export const GUEST_QUESTIONS_PER_HOUR = nonNegative(process.env.ATLAS_GUEST_QUESTIONS_PER_HOUR, 20);
+
 /** Optional path to a specific Claude Code binary; by default the Agent SDK uses the one it ships with. */
 export const CLAUDE_PATH = process.env.ATLAS_CLAUDE_PATH || undefined;
 /** The OpenCode executable; it is not bundled, so by default it is looked up on PATH. */
