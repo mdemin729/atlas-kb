@@ -312,3 +312,39 @@ export interface AgentCheck {
   /** How to fix a failed check; Markdown-free text with `code` spans. */
   hint: string | null;
 }
+
+// ------------------------------------------------------------------ access
+
+/** What a signed-in person may do; each role has everything of the one before it. */
+export type UserRole = "member" | "editor" | "admin";
+/** A role, or the absence of a session. */
+export type Role = "guest" | UserRole;
+
+export interface User {
+  id: string;
+  /** Lowercase and unique; what a person signs in with. */
+  username: string;
+  displayName: string;
+  role: UserRole;
+  /** Set by a temporary password: nothing but changing it is allowed until it is changed. */
+  mustChangePassword: boolean;
+  /** A disabled account cannot sign in. Accounts are never deleted: what they made keeps its owner. */
+  disabledAt: string | null;
+  createdAt: string;
+}
+
+/** Who the server takes the caller for. */
+export interface Me {
+  user: User | null;
+  role: Role;
+  /**
+   * Whether the installation has accounts. Without any, a server that listens on this machine only
+   * works as it did before accounts existed, and everyone who reaches it is its administrator.
+   */
+  accounts: boolean;
+  /**
+   * How the first administrator is made while there are no accounts: "open" on a server that
+   * listens on this machine only, "token" when the one-time token of the server log is asked for.
+   */
+  setup: "open" | "token" | null;
+}

@@ -25,6 +25,15 @@ export const HOST = process.env.ATLAS_HOST ?? "127.0.0.1";
  */
 export const MCP_TOKEN = process.env.ATLAS_MCP_TOKEN?.trim() || undefined;
 
+/**
+ * The first administrator of an installation that is set up without anyone at a browser. Used once,
+ * while there are no accounts; the password must be changed at the first sign-in.
+ */
+export const ADMIN_USER = process.env.ATLAS_ADMIN_USER?.trim() || undefined;
+export const ADMIN_PASSWORD = process.env.ATLAS_ADMIN_PASSWORD || undefined;
+/** Marks the session cookie `Secure`. Set it when the app is reached over HTTPS (behind a proxy that ends TLS). */
+export const SECURE_COOKIES = process.env.ATLAS_SECURE_COOKIES === "1";
+
 /** Optional path to a specific Claude Code binary; by default the Agent SDK uses the one it ships with. */
 export const CLAUDE_PATH = process.env.ATLAS_CLAUDE_PATH || undefined;
 /** The OpenCode executable; it is not bundled, so by default it is looked up on PATH. */

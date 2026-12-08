@@ -5,30 +5,38 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { deleteCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
-import type { AgentPurpose, KbDetail, KbSourceRef, RemoteRepo, SystemInfo } from "../shared/types.ts";
+import type { AgentPurpose, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
 import { pageRefusal } from "./access.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
+import {
+  cookieOptions, createUser, endSession, endSessionsOf, hashPassword, passwordInput, prepareSetup, SESSION_COOKIE, sessionToken, setupMode, setupRefusal,
+  signIn, startSession, temporaryPassword, USERNAME, verifyPassword,
+} from "./auth.ts";
 import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
 import { DATA_DIR, HOST, PORT, REPO_DIR, ROOT } from "./config.ts";
 import { decrypt, encrypt } from "./crypto.ts";
-import { chats, connections, getSettings, jobs, kbs, saveSettings } from "./db.ts";
+import { chats, connections, getSettings, jobs, kbs, LastAdminError, saveSettings, users } from "./db.ts";
 import { gitVersion } from "./git.ts";
 import { cancel, enqueue, recordAgentOfOldJobs, resumeInterrupted, subscribe } from "./jobs.ts";
 import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
 import { handleMcp } from "./mcp.ts";
+import { describe, principal, refusal, type Action, type Principal } from "./policy.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
 import { removeKbIndex, syncIndex } from "./search.ts";
 
 /** The routes. A test asks them with `app.request`; only the server process listens on a port. */
 export const app = new Hono();
 
+type HttpStatus = 400 | 401 | 403 | 404 | 409 | 429;
+
 class HttpError extends Error {
-  status: 400 | 404 | 409;
-  constructor(status: 400 | 404 | 409, message: string) {
+  status: HttpStatus;
+  constructor(status: HttpStatus, message: string) {
     super(message);
     this.status = status;
   }
@@ -80,6 +88,121 @@ const run = (cmd: string, args: string[]) =>
   new Promise<string | null>((resolve) =>
     execFile(cmd, args, { timeout: 15_000, windowsHide: true }, (err, stdout) => resolve(err ? null : stdout.trim())),
   );
+
+// ------------------------------------------------------------------ access
+
+/** Refuses the request unless the caller may do the action; hands back who the caller is. */
+function allow(c: Context, action: Action): Principal {
+  const who = principal(c.req.raw);
+  const refused = refusal(who, action);
+  if (refused) throw new HttpError(refused.status, refused.message);
+  return who;
+}
+
+const signedIn = (c: Context, user: User) => {
+  setCookie(c, SESSION_COOKIE, startSession(user.id), cookieOptions);
+  return c.json(describe({ kind: "user", user }));
+};
+
+const usernameInput = z.string().trim().toLowerCase().regex(USERNAME, "2 to 40 characters: letters, digits, dot, dash and underscore, starting with a letter or a digit");
+const passwordField = z.string().superRefine((value, ctx) => {
+  const problem = passwordInput(value);
+  if (problem) ctx.addIssue({ code: "custom", message: problem });
+});
+const displayNameInput = z.string().trim().min(1).max(80);
+const roleInput = z.enum(["member", "editor", "admin"]);
+
+/** Who the server takes the caller for, and whether the first administrator is still to be made. */
+app.get("/api/auth/me", (c) => c.json(describe(principal(c.req.raw))));
+
+/** Makes the first administrator and signs them in. Possible only while there are no accounts. */
+app.post("/api/auth/setup", async (c) => {
+  const input = z.object({ username: usernameInput, password: passwordField, token: z.string().max(200).optional() }).parse(await c.req.json());
+  const refused = setupRefusal(input.token);
+  if (refused) throw new HttpError(403, refused);
+  const passwordHash = await hashPassword(input.password);
+  // The hash was awaited, and another setup may have finished meanwhile. From the check to the new row nothing is awaited.
+  if (setupMode() === null) throw new HttpError(403, "This installation already has an administrator.");
+  const user = users.create({ username: input.username, role: "admin", passwordHash, mustChangePassword: false });
+  return signedIn(c, user);
+});
+
+app.post("/api/auth/login", async (c) => {
+  const { username, password } = z.object({ username: z.string().max(200), password: z.string().max(2000) }).parse(await c.req.json());
+  const result = await signIn(username, password);
+  if (!result.ok && result.retryAfter > 0) {
+    c.header("Retry-After", String(result.retryAfter));
+    throw new HttpError(429, "Too many attempts. Try again later.");
+  }
+  if (!result.ok) throw new HttpError(401, "Wrong username or password.");
+  return signedIn(c, result.user);
+});
+
+/** Ends the session of this browser; with `everywhere`, every session of the account. */
+app.post("/api/auth/logout", async (c) => {
+  const { everywhere } = z.object({ everywhere: z.boolean().default(false) }).parse(await c.req.json().catch(() => ({})));
+  const who = principal(c.req.raw);
+  if (everywhere && who.kind === "user") endSessionsOf(who.user.id);
+  endSession(sessionToken(c.req.raw));
+  deleteCookie(c, SESSION_COOKIE, { path: "/" });
+  return c.json({ ok: true });
+});
+
+/** Changes one's own password. Every other browser of the account is signed out. */
+app.post("/api/auth/password", async (c) => {
+  const who = allow(c, "account");
+  if (who.kind !== "user") throw new HttpError(403, "There is no account to change the password of.");
+  const { current, password } = z.object({ current: z.string().max(2000), password: passwordField }).parse(await c.req.json());
+  const stored = users.passwordHash(who.user.id);
+  if (!stored || !(await verifyPassword(current, stored))) throw new HttpError(400, "The current password is wrong.");
+  if (current === password) throw new HttpError(400, "The new password is the same as the current one.");
+  users.setPassword(who.user.id, await hashPassword(password), false);
+  endSessionsOf(who.user.id, sessionToken(c.req.raw));
+  return c.json(describe({ kind: "user", user: users.get(who.user.id)! }));
+});
+
+app.get("/api/users", (c) => {
+  allow(c, "users.manage");
+  return c.json(users.list());
+});
+
+/** Creates an account with a temporary password, which is in this answer and nowhere afterwards. */
+app.post("/api/users", async (c) => {
+  allow(c, "users.manage");
+  const input = z.object({ username: usernameInput, displayName: displayNameInput.optional(), role: roleInput }).parse(await c.req.json());
+  if (users.credentials(input.username)) throw new HttpError(409, "This username is taken.");
+  const password = temporaryPassword();
+  const user = await createUser({ ...input, password, mustChangePassword: true });
+  return c.json({ user, temporaryPassword: password }, 201);
+});
+
+/** Changes a role, a name, or whether the account may sign in. A changed role or a disabled account signs it out. */
+app.patch("/api/users/:id", async (c) => {
+  allow(c, "users.manage");
+  const patch = z.object({ role: roleInput, displayName: displayNameInput, disabled: z.boolean() }).partial().parse(await c.req.json());
+  const before = users.get(c.req.param("id"));
+  if (!before) throw new HttpError(404, "User not found");
+  let after: User;
+  try {
+    after = users.update(before.id, patch)!;
+  } catch (e) {
+    if (e instanceof LastAdminError) throw new HttpError(409, e.message);
+    throw e;
+  }
+  if (after.role !== before.role || (after.disabledAt && !before.disabledAt)) endSessionsOf(after.id);
+  return c.json(after);
+});
+
+/** Replaces a password with a temporary one and signs the account out everywhere. */
+app.post("/api/users/:id/reset-password", async (c) => {
+  allow(c, "users.manage");
+  const user = users.get(c.req.param("id"));
+  if (!user) throw new HttpError(404, "User not found");
+  const password = temporaryPassword();
+  users.setPassword(user.id, await hashPassword(password), true);
+  endSessionsOf(user.id);
+  return c.json({ user: users.get(user.id), temporaryPassword: password });
+});
 
 // ------------------------------------------------------------------ system
 
@@ -572,5 +695,6 @@ if (startedAsServer()) {
 
   serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
     console.log(`Atlas API listening on http://${info.address}:${info.port}  (data: ${DATA_DIR})`);
+    void prepareSetup().catch((e) => console.error("Could not prepare the first administrator:", e));
   });
 }

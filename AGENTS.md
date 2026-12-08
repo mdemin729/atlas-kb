@@ -17,6 +17,7 @@ only what you would otherwise get wrong.
 | Benchmark the knowledge bases against plain checkouts (costs usage) | `npm run bench -- <command>` |
 | Back up the installation into a new folder (the server may run) | `npm run backup -- [folder]` |
 | Restore a backup (stop the server first) | `npm run restore -- <folder> [--replace]` |
+| List accounts, reset a password, make an administrator (no server needed) | `npm run admin -- list \| reset <name> \| create <name>` |
 | Build the web app into `dist/` | `npm run build` |
 | Serve API plus the built web app on :4317 | `npm start` |
 
