@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { USERNAME } from "./auth.ts";
 import { DATA_DIR, KB_DIR, REPO_DIR, ROOT, STAGING_DIR } from "./config.ts";
 import { archive, ARCHIVE_ENTITIES, chats, connections, jobs, kbs, type ArchiveData, type ArchiveRecord } from "./db.ts";
 import { isCommitSha } from "./git.ts";
@@ -62,6 +63,10 @@ export interface RestoreResult {
   sessionsDropped: number;
   /** Repositories no connection of this installation has a token for. */
   withoutConnection: string[];
+  /** How many accounts the installation has after the restore. */
+  accounts: number;
+  /** Accounts that came from the backup into an installation that had accounts already: they cannot sign in until an administrator enables them. */
+  accountsDisabled: string[];
   /** Where the state that was replaced has been backed up, when there was any. */
   previous: string | null;
 }
@@ -305,7 +310,30 @@ const SHAPES = {
   }),
   jobs: z.looseObject({ kb_id: text, kb_title: text, type: text, status: text, created_at: text, backend: maybe, model: maybe, effort: maybe }),
   job_events: z.looseObject({ job_id: text, seq: z.number().int(), ts: text, kind: text, message: text, tool: maybe, detail: maybe }),
-  chats: z.looseObject({ title: text, scope: json(z.array(z.string())), model: maybe, effort: maybe, backend: maybe, agent_session_id: maybe, created_at: text, updated_at: text }),
+  users: z.looseObject({
+    username: z.string().regex(USERNAME),
+    display_name: z.string().min(1).max(80),
+    role: z.enum(["member", "editor", "admin"]),
+    // Read by `verifyPassword`, which refuses a cost no hash of this app has; here only that it is one line of the right alphabet.
+    password_hash: z.string().regex(/^scrypt\$[\w=,]{1,40}\$[\w-]{1,100}\$[\w-]{1,100}$/).nullish(),
+    must_change_password: z.number().int().min(0).max(1).optional(),
+    disabled_at: maybe,
+    created_at: text,
+    password_changed_at: maybe,
+  }),
+  chats: z.looseObject({
+    title: text,
+    scope: json(z.array(z.string())),
+    model: maybe,
+    effort: maybe,
+    backend: maybe,
+    agent_session_id: maybe,
+    created_at: text,
+    updated_at: text,
+    owner_id: maybe,
+    // The hash of a guest's cookie, never the cookie.
+    guest_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
+  }),
   chat_messages: z.looseObject({
     chat_id: text,
     role: z.enum(["user", "assistant"]),
@@ -339,6 +367,7 @@ function checkShapes(data: ArchiveData) {
  */
 function settle(data: ArchiveData, manifest: BackupManifest) {
   checkShapes(data);
+  const here = archive.dump();
   const pagesOf = new Map(manifest.kbs.map((kb) => [kb.id, Object.keys(kb.files).filter((file) => file !== "kb.json").length]));
   const seen = new Set<string>();
   const withoutConnection: string[] = [];
@@ -392,8 +421,12 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
   }
   for (const message of data.chat_messages) checkKey(message.id, "a message");
 
+  const accounts = settleAccounts(data, here, manifest);
+
   data.settings = data.settings.filter((setting) => {
     if (typeof setting.key !== "string" || !/^[A-Za-z]+(\.[a-z0-9_-]+)?$/.test(setting.key)) return false;
+    // What a visitor without an account may do is chosen on the installation, not by a backup: see below.
+    if (setting.key === "guestAccess") return false;
     let value: unknown;
     try {
       value = JSON.parse(String(setting.value));
@@ -403,7 +436,64 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
     if (setting.key === "maxConcurrentJobs") return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 8;
     return typeof value === "string" && value.length <= 200;
   });
-  return { jobsStopped, sessionsDropped, withoutConnection };
+  // A backup must not be able to open the installation to guests. The choice made here stays; where
+  // none was made, the default applies again and an administrator chooses.
+  data.settings.push(...here.settings.filter((setting) => setting.key === "guestAccess"));
+  return { jobsStopped, sessionsDropped, withoutConnection, ...accounts };
+}
+
+/**
+ * Decides which accounts the installation has after the restore, and whose the chats are.
+ *
+ * An installation without accounts takes the ones of the backup as they are: it is being made from
+ * that backup, wikis and all. One that has accounts keeps them, passwords and roles included: a
+ * backup is input, and an administrator in it would be a way in. There an account of the backup is
+ * the account of the same name here, and one that exists only in the backup comes back disabled,
+ * so that its chats have an owner and nobody can sign in to it until an administrator says so.
+ */
+function settleAccounts(data: ArchiveData, here: ArchiveData, manifest: BackupManifest) {
+  const names = new Set<string>();
+  const ids = new Set<string>();
+  for (const user of data.users) {
+    checkKey(user.id, "an account");
+    if (names.has(String(user.username)) || ids.has(String(user.id))) throw new Error(`The backup has two accounts that are "${String(user.username)}".`);
+    names.add(String(user.username));
+    ids.add(String(user.id));
+  }
+
+  /** The id an account of the backup has after the restore; none when it is not restored. */
+  const becomes = new Map<string, string>();
+  const accountsDisabled: string[] = [];
+  if (here.users.length === 0) {
+    for (const user of data.users) becomes.set(String(user.id), String(user.id));
+  } else {
+    const sameName = new Map(here.users.map((user) => [user.username, String(user.id)]));
+    const taken = new Set(here.users.map((user) => String(user.id)));
+    const kept = [...here.users];
+    for (const user of data.users) {
+      const local = sameName.get(user.username);
+      if (local) {
+        becomes.set(String(user.id), local);
+      } else if (!taken.has(String(user.id))) {
+        // Under the id of another account here it would be that account: it is left out, and its chats are handed on below.
+        user.disabled_at ??= manifest.createdAt;
+        kept.push(user);
+        becomes.set(String(user.id), String(user.id));
+        accountsDisabled.push(String(user.username));
+      }
+    }
+    data.users = kept;
+  }
+
+  // A chat nobody would find again goes to the oldest administrator who can sign in, as the chats
+  // made before there were accounts went to the first account.
+  const heir = data.users.find((user) => user.role === "admin" && user.disabled_at == null)?.id ?? null;
+  for (const chat of data.chats) {
+    chat.owner_id = typeof chat.owner_id === "string" ? (becomes.get(chat.owner_id) ?? null) : null;
+    if (chat.owner_id) chat.guest_id = null;
+    else if (chat.guest_id == null && data.users.length > 0) chat.owner_id = heir;
+  }
+  return { accounts: data.users.length, accountsDisabled };
 }
 
 /**

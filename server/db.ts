@@ -272,10 +272,15 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
 // The format grows by adding: a field that is new is added to the list of its entity, and a record
 // from an older backup simply does not have it and gets the column's default. A field is never
 // renamed or given another meaning. Connections are not carried: a token is readable only with the
-// key of the installation it was entered on.
+// key of the installation it was entered on. Accounts are carried, with the hashes of their
+// passwords, so that what they made keeps its owner; sessions never are, so a restore signs nobody in.
 
 const ARCHIVE = {
   settings: { fields: ["key", "value"], order: "key" },
+  users: {
+    fields: ["id", "username", "display_name", "role", "password_hash", "must_change_password", "disabled_at", "created_at", "password_changed_at"],
+    order: "created_at, rowid",
+  },
   kbs: {
     fields: [
       "id", "kind", "title", "description", "status", "repo_url", "provider", "connection_id", "branch", "commit_sha",
@@ -291,7 +296,10 @@ const ARCHIVE = {
     order: "created_at, rowid",
   },
   job_events: { fields: ["job_id", "seq", "ts", "kind", "message", "tool", "detail"], order: "job_id, seq" },
-  chats: { fields: ["id", "title", "scope", "model", "effort", "backend", "agent_session_id", "created_at", "updated_at"], order: "created_at, rowid" },
+  chats: {
+    fields: ["id", "title", "scope", "model", "effort", "backend", "agent_session_id", "created_at", "updated_at", "owner_id", "guest_id"],
+    order: "created_at, rowid",
+  },
   chat_messages: {
     fields: [
       "id", "chat_id", "role", "content", "steps", "cost_usd", "input_tokens", "output_tokens", "duration_ms", "model",
@@ -335,6 +343,8 @@ export const archive = {
   restore(data: Partial<ArchiveData>): void {
     db.exec("BEGIN IMMEDIATE");
     try {
+      // Whatever accounts the records bring, nobody is signed in to them by a restore.
+      db.exec("DELETE FROM sessions");
       for (const entity of [...ARCHIVE_ENTITIES].reverse()) db.exec(`DELETE FROM ${entity}`);
       for (const entity of ARCHIVE_ENTITIES) {
         const known: readonly string[] = ARCHIVE[entity].fields;

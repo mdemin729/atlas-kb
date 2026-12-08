@@ -1,8 +1,6 @@
 # Access control: requirements and roadmap
 
-Status: level 1 is under way. Done: accounts, sessions, the policy module, a role on every route,
-private chats, the guest setting with its limits, and the sign-in, setup and account screens
-(steps 1 to 4 of section 5). Everything else is a proposal. Written in December 2026 from a survey of the code,
+Status: level 1 is built (section 5, steps 1 to 5). Levels 2 to 4 are a proposal. Written in December 2026 from a survey of the code,
 of comparable products and of current practice for password sign-in.
 
 ## 1. Where Atlas is today
@@ -253,7 +251,7 @@ Nothing is ever keyed on a username or an email, only on `users.id`.
    choice is to let them pick and rely on budgets.
 2. **Guests by default.** Proposed: off beyond loopback until the administrator chooses.
 3. **Users in a restore.** A backup is read as untrusted input, and a backup that carries an
-   administrator is a way in. Proposed: a restore into an installation that has users keeps those
+   administrator is a way in. Built as proposed: a restore into an installation that has users keeps those
    users and maps ownership by username; accounts that exist only in the backup come back disabled.
    A restore into an empty installation takes the accounts as they are.
 4. **Editors and private repository names.** At level 1 an Editor can list every repository a

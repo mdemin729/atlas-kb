@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { BACKUP_FORMAT_VERSION, createBackup, restoreBackup, type BackupManifest } from "../server/backup.ts";
 import { DATA_DIR, KB_DIR, REPO_DIR } from "../server/config.ts";
-import { archive, chats, connections, db, getSettings, jobs, kbs, saveSettings } from "../server/db.ts";
+import { archive, chats, connections, db, getSettings, jobs, kbs, saveSettings, sessions, users } from "../server/db.ts";
 import { kbDir, listPages, writeManifest } from "../server/kb.ts";
 import { search } from "../server/search.ts";
 
@@ -340,4 +340,149 @@ test("a file that not every system can store is left out of a backup, and the ba
   assert.deepEqual(Object.keys(manifest.kbs[0].files).map((file) => file.toLowerCase()).sort(), ["components/api.md", "index.md", "kb.json"]);
   await restoreBackup(dir, { replace: true });
   assert.equal(kbs.get("orders")!.pageCount, 2);
+});
+
+// ---------------------------------------------------------------- accounts
+
+/** What a stored password looks like; no test here signs in, so nothing is ever compared with it. */
+const hashOf = (name: string) => `scrypt$ln=17,r=8,p=1$${Buffer.from(`salt-of-${name}`).toString("base64url")}$${Buffer.from(`hash-of-${name}`).toString("base64url")}`;
+const account = (username: string, role: "member" | "editor" | "admin") => users.create({ username, role, passwordHash: hashOf(username), mustChangePassword: false });
+const ownerOf = (chatId: string) => chats.owner(chatId)?.ownerId ?? null;
+const guest = "a".repeat(64);
+
+/** The seeded installation with accounts: an administrator, a member with a chat, and a guest's chat. */
+async function seedWithAccounts() {
+  const seeded = await seed();
+  const root = account("root", "admin");
+  const ed = account("ed", "member");
+  const ofEd = chats.create([], null, "claude", null, { ownerId: ed.id, guestId: null });
+  const ofGuest = chats.create([], null, "claude", null, { ownerId: null, guestId: guest });
+  sessions.create("the-hash-of-a-session-token", root.id, new Date(Date.now() + 3600_000).toISOString());
+  return { ...seeded, root, ed, ofEd, ofGuest };
+}
+
+test("accounts come back with what they made, and a restore signs nobody in", async () => {
+  const { root, ed, ofEd, ofGuest, ofClaude } = await seedWithAccounts();
+  assert.equal(ownerOf(ofClaude.id), root.id, "what was asked before there were accounts is the first account's");
+  const { dir, manifest } = await createBackup(path.join(out, "accounts"));
+  assert.equal(manifest.records.users, 2);
+  assert.equal(existsSync(path.join(dir, "db", "sessions.ndjson")), false, "no session is in a backup");
+  assert.equal(readFileSync(path.join(dir, "db", "users.ndjson"), "utf8").includes("the-hash-of-a-session-token"), false);
+
+  // The installation is lost; a new one has no accounts and takes the ones of the backup as they are.
+  await seed();
+  assert.equal(users.count(), 0);
+  const result = await restoreBackup(dir, { replace: true });
+  assert.deepEqual([result.accounts, result.accountsDisabled], [2, []]);
+  assert.deepEqual(users.get(root.id), root);
+  assert.deepEqual(users.get(ed.id), ed);
+  assert.equal(users.passwordHash(root.id), hashOf("root"));
+  assert.deepEqual([ownerOf(ofEd.id), ownerOf(ofClaude.id)], [ed.id, root.id]);
+  assert.deepEqual(chats.owner(ofGuest.id), { ownerId: null, guestId: guest });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()!.n, 0);
+});
+
+test("an installation that has accounts keeps them: a backup makes no administrator and changes no password", async () => {
+  const before = await seedWithAccounts();
+  const { dir } = await createBackup(path.join(out, "foreign"));
+  const copy = copyOf(dir, "foreign-accounts");
+
+  // The installation the backup is restored into: its own administrator of the same name, and no "ed".
+  await seed();
+  const root = account("root", "admin");
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashOf("the root of this installation"), root.id);
+  sessions.create("a-session-of-this-installation", root.id, new Date(Date.now() + 3600_000).toISOString());
+
+  const ofMallory = { ...records(copy, "chats")[0], id: "chatofmallory", owner_id: "mallory-id" };
+  const ofIntruder = { ...records(copy, "chats")[0], id: "chatofintruder", owner_id: root.id };
+  const ofNobody = { ...records(copy, "chats")[0], id: "chatofnobody", owner_id: "an-account-the-backup-lacks" };
+  writeRecords(copy, "chats", [...records(copy, "chats"), ofMallory, ofIntruder, ofNobody]);
+  const mallory = { id: "mallory-id", username: "mallory", display_name: "Mallory", role: "admin", password_hash: hashOf("a password mallory knows"), created_at: "2020-01-01T00:00:00.000Z" };
+  writeRecords(copy, "users", [
+    ...records(copy, "users"),
+    mallory,
+    // An account that says it has the id of the administrator here.
+    { ...mallory, id: root.id, username: "intruder" },
+  ]);
+
+  const result = await restoreBackup(copy, { replace: true });
+  assert.deepEqual(users.get(root.id), root, "the administrator here is who they were");
+  assert.equal(users.passwordHash(root.id), hashOf("the root of this installation"), "with the password they had");
+  assert.deepEqual(result.accountsDisabled.sort(), ["ed", "mallory"]);
+  assert.equal(result.accounts, 3);
+  assert.equal(users.credentials("intruder"), null);
+
+  const restored = (name: string) => users.credentials(name)!.user;
+  assert.ok(restored("mallory").disabledAt, "an administrator of the backup cannot sign in");
+  assert.ok(restored("ed").disabledAt);
+  assert.equal(users.list().filter((user) => user.role === "admin" && !user.disabledAt).length, 1);
+
+  // The chats follow: by name to the account here, to the disabled account they belong to, and
+  // the ones nobody would find again to the administrator.
+  assert.equal(ownerOf(before.ofClaude.id), root.id, "the root of the backup is the root here");
+  assert.equal(ownerOf(before.ofEd.id), before.ed.id);
+  assert.equal(ownerOf("chatofmallory"), "mallory-id");
+  assert.equal(ownerOf("chatofintruder"), root.id);
+  assert.equal(ownerOf("chatofnobody"), root.id);
+  assert.deepEqual(chats.owner(before.ofGuest.id), { ownerId: null, guestId: guest });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()!.n, 0, "nobody stays signed in over a restore either");
+});
+
+test("a backup from before there were accounts leaves the accounts here alone and gives its chats to the administrator", async () => {
+  const before = await seed();
+  const { dir } = await createBackup(path.join(out, "before-accounts"));
+  const copy = copyOf(dir, "no-accounts");
+  rmSync(path.join(copy, "db", "users.ndjson"));
+  writeRecords(copy, "chats", records(copy, "chats").map(({ owner_id, guest_id, ...chat }) => chat));
+
+  await seed();
+  const reader = account("reader", "member");
+  const root = account("root", "admin");
+  const result = await restoreBackup(copy, { replace: true });
+  assert.deepEqual([result.accounts, result.accountsDisabled], [2, []]);
+  assert.deepEqual(users.list().map((user) => user.username), ["reader", "root"]);
+  assert.equal(ownerOf(before.ofClaude.id), root.id, "not the oldest account: the oldest administrator");
+  assert.notEqual(reader.id, root.id);
+});
+
+test("a backup does not choose what a visitor without an account may do", async () => {
+  await seed();
+  saveSettings({ guestAccess: "read" });
+  const { dir } = await createBackup(path.join(out, "guests"));
+  assert.ok(records(dir, "settings").some((setting) => setting.key === "guestAccess"));
+
+  await seed();
+  saveSettings({ guestAccess: "off" });
+  await restoreBackup(dir, { replace: true });
+  assert.equal(getSettings().guestAccess, "off", "what was chosen here stays");
+
+  await seed();
+  await restoreBackup(dir, { replace: true });
+  assert.equal(getSettings().guestAccess, "ask", "nothing was chosen here: the default of a server on this machine, not the word of the backup");
+});
+
+test("an account the app could not read is refused before anything is replaced", async () => {
+  await seedWithAccounts();
+  const { dir } = await createBackup(path.join(out, "odd-accounts"));
+  const spoiled = (name: string, change: (user: Record<string, unknown>) => Record<string, unknown>[]) => {
+    const copy = copyOf(dir, name);
+    const [first, ...rest] = records(copy, "users");
+    writeRecords(copy, "users", [...change(first), ...rest]);
+    return copy;
+  };
+  const cases: [string, (user: Record<string, unknown>) => Record<string, unknown>[]][] = [
+    ["odd-role", (user) => [{ ...user, role: "owner" }]],
+    ["odd-name", (user) => [{ ...user, username: "Not A Name" }]],
+    ["odd-hash", (user) => [{ ...user, password_hash: "plain text" }]],
+    ["odd-id", (user) => [{ ...user, id: "../../etc" }]],
+    ["odd-flag", (user) => [{ ...user, must_change_password: "yes" }]],
+    ["same-name-twice", (user) => [user, { ...user, id: "another-id" }]],
+  ];
+  await seed();
+  const kept = account("kept", "admin");
+  for (const [name, change] of cases) {
+    await assert.rejects(restoreBackup(spoiled(name, change), { replace: true }), name);
+    assert.deepEqual(users.list(), [kept], name);
+    assert.ok(kbs.get("orders"), name);
+  }
 });
