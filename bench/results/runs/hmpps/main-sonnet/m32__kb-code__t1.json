@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m32",
+  "arm": "kb-code",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-08T23:15:29.101Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1061217,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3114,
+      "cacheRead": 70760,
+      "cacheWrite": 16865,
+      "costUsd": 0.1057
+    },
+    "claude-haiku-5-5": {
+      "input": 2062,
+      "output": 431,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0004217
+    }
+  },
+  "firstCallCacheRead": 4527,
+  "wallMs": 23486,
+  "durationMs": 22834,
+  "durationApiMs": 24643,
+  "numTurns": 12,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 2,
+    "mcp__atlas__find_files": 1,
+    "mcp__atlas__search_code": 3,
+    "mcp__atlas__read_file": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What a failed send does today**\n\n- `AuditClient.sendMessage` defaults to `logOnError = false` and `throwOnError = true` (`hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts:144`).\n- When `sqsClient.send` rejects, the `catch` block logs only if `logOnError` is set. It then rethrows because `throwOnError` is true (`AuditClient.ts:168-170`).\n- With `enabled=false` it returns `null` before any of this (`AuditClient.ts:142`).\n- `AuditService.logAuditEvent` forwards `messageOptions` to the client (`AuditService.ts:86-88`). So the UI can already pass `{ logOnError: true, throwOnError: false }`.\n- `AuditService.logPageView(pageName, eventDetails)` takes no options and calls `sendMessage` with the defaults (`AuditService.ts:111-115`). Page views therefore always throw on a failed send.\n- The library cannot be made best-effort for page views from the UI alone, because of that missing argument.\n\n**What the user sees**\n\n- The UI's `await auditService.logAuditEvent(...)` calls sit inside async handlers on Express `^5.3.0` (`hmpps-manage-users/package.json:50`). A rejected promise therefore goes to the error handler.\n- `createErrorHandler` reads `error.status ?? error.responseStatus` (`hmpps-manage-users/server/errorHandler.ts:13`).\n- An AWS SDK error carries neither field. I did not run it against a real SQS failure. The status is therefore most likely undefined, so the page is a **500** and renders `pages/error` (`errorHandler.ts:26-28`). In production it shows \"Something went wrong…\" (`errorHandler.ts:20-22`).\n- Only a 401 or 403 would redirect to `/sign-out` (`errorHandler.ts:15-18`). I did not establish whether an SQS auth failure could produce one.\n- Example of the problem: `hmpps-manage-users/server/routes/emailDomains/createRouter.ts:57-72` creates the domain and then awaits the audit. A throw there gives a 500 after the change has been saved.\n\n**Changes needed**\n\n1. **Ordinary events.** Pass `{ logOnError: true, throwOnError: false }` at every `logAuditEvent` call. Examples:\n   - `server/routes/emailDomains/createRouter.ts:66`\n   - `server/routes/bulkUserRoles/createRouter.ts:232,247`\n   - `server/routes/bulkUserRoles/downloadRouter.ts:20,42`\n   - `server/routes/dpsUser/searchDpsUserRouter.ts:63`\n   - `server/middleware/route/downloadMiddleware.ts:23`\n   - `server/middleware/auditSearchRequest.ts:17`\n\n   My search output was truncated, so grep for the rest. The existing tests assert `toHaveBeenCalledWith` on the exact arguments and will need updating. A less invasive option is to wrap the service once in `server/services/index.ts:20` with a best-effort decorator.\n2. **Page views.** `logPageView` has no `messageOptions` parameter, so there are two options:\n   - **Library change (preferred).** Add an optional second or third `messageOptions` parameter to `AuditService.logPageView` and forward it to `sendMessage`. Publish a new version and bump `@ministryofjustice/hmpps-audit-client` from 2.1.0 in the UI.\n   - **UI only.** Wrap the call in `try/catch` and log the error. Page-view call sites include:\n     - `server/routes/groups/listRouter.ts:40`\n     - `server/routes/groups/detailsRouter.ts:25`\n     - `server/routes/roles/listRouter.ts:43`\n     - `server/routes/roles/detailsRouter.ts:24`\n     - `server/routes/emailDomains/listRouter.ts:16`\n     - `server/routes/bulkUserRoles/listRouter.ts:24`\n     - `server/routes/bulkUserRoles/detailsRouter.ts:24`\n     - `server/routes/userCommon/userDetailsHandlers.ts:33`\n     - `server/routes/userAllowList/manage/viewUserRouter.ts:19`\n3. **Test mock.** `createAuditServiceMock` (`server/routes/testutils/routerTestHelpers.ts:29`) needs no change, but add a rejecting-send test.\n\n```json\n{\"repos\":[\"hmpps-typescript-lib\",\"hmpps-manage-users\"],\"files\":[\"hmpps-typescript-lib/packages/audit-client/src/main/AuditClient.ts\",\"hmpps-typescript-lib/packages/audit-client/src/main/AuditService.ts\",\"hmpps-manage-users/server/errorHandler.ts\",\"hmpps-manage-users/server/routes/emailDomains/createRouter.ts\",\"hmpps-manage-users/server/middleware/auditSearchRequest.ts\",\"hmpps-manage-users/server/services/index.ts\",\"hmpps-manage-users/server/routes/groups/listRouter.ts\",\"hmpps-manage-users/package.json\"]}\n```"
+}

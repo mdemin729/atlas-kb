@@ -1,0 +1,65 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m29",
+  "arm": "kb-code",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-08T23:06:12.528Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1530294,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2110,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000223
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 4298,
+      "cacheRead": 62024,
+      "cacheWrite": 25901,
+      "costUsd": 0.1528064
+    }
+  },
+  "firstCallCacheRead": 4527,
+  "wallMs": 27575,
+  "durationMs": 26817,
+  "durationApiMs": 26942,
+  "numTurns": 13,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__search_code": 8,
+    "mcp__atlas__get_relationships": 1,
+    "mcp__atlas__read_file": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Three of the five services would pick up both changes: hmpps-manage-users-api, nomis-user-roles-api and hmpps-audit-api. hmpps-external-users-api and token-verification-api would pick up neither. I did not check whether the three starter versions match the lib as cloned.\n\n**What the lib does today**\n- `AuthAwareTokenConverter.extractAuthorities` adds the JWT `authorities` claim as `SimpleGrantedAuthority` (`hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt:44-51`, claim handling at line 46).\n- `/info` is in the default open paths in `UnauthorizedRequestPathsCustomizerBuilder.defaultUnauthorizedRequestPaths` (`.../auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt:55-59`). Those defaults apply unless `includeDefaults` is set to false (line 44).\n- `Oauth2CustomizerDsl.kt:57` falls back to `AuthAwareTokenConverter()` when no converter is supplied.\n\n**Would pick up both changes** (each depends on `hmpps-kotlin-spring-boot-starter:3.1.0` in its `build.gradle.kts`)\n- hmpps-manage-users-api: `build.gradle.kts:18`. It has no custom security config or converter, so it uses the lib defaults for both.\n- nomis-user-roles-api: `build.gradle.kts:16`. It has no custom security config or converter either.\n- hmpps-audit-api: `build.gradle.kts:35`. Its `ResourceServerConfiguration.kt:10-16` only adds `/queue-admin/retry-all-dlqs` to the open paths and keeps the defaults, so it would still inherit the change to `/info`.\n\n**Would not pick up either change**\n- hmpps-external-users-api: its `build.gradle.kts` has only the SQS starter (line 25), not the Kotlin starter. It has its own `config/AuthAwareTokenConverter.kt`, which reads the `authorities` claim at lines 31-38. Its `config/ResourceServerConfiguration.kt` hard-codes `\"/info\"` at line 25 and uses its own converter at line 34.\n- token-verification-api: it has no lib dependency. Its own `AuthAwareTokenConverter` is in `config/ResourceServerConfiguration.kt:45-62` and reads the claim at line 54. The same file hard-codes `/info` at line 33.\n\n**What would break for the three that pick it up**\n- Role checks would fail for tokens that carry roles only in the `authorities` claim. That means 403s, or empty role lists, for:\n  - `hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/UserService.kt:124` (`myRoles`)\n  - `nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt:85,651` (the `OAUTH_ADMIN` check)\n  - `hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/services/AuditAthenaClient.kt:220` (the `ROLE_QUERY_AUDIT_*` check)\n- I did not check their `@PreAuthorize` or `hasRole` usage.\n- Each repo's `InfoTest.kt` calls `/info` (`.uri(\"/info\")` at lines 14 and 24 in manage-users-api, nomis-user-roles-api and hmpps-audit-api). If those tests expect an unauthenticated 200, they would start getting 401. Any health probe or monitor that calls `/info` without a token would fail too.\n- The fix for `/info` is to add it back with `unauthorizedRequestPaths { addPaths = setOf(\"/info\") }`. For the claim, either pass a custom converter or request roles through the standard scope claims. Whether the upstream change adds an opt-in flag is not established here.\n\n```json\n{\"repos\":[\"hmpps-kotlin-lib\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-audit-api\",\"hmpps-external-users-api\",\"token-verification-api\"],\"files\":[\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/AuthAwareTokenConverter.kt\",\"hmpps-kotlin-lib/hmpps-kotlin-spring-boot-autoconfigure/src/main/kotlin/uk/gov/justice/hmpps/kotlin/auth/dsl/UnauthorizedRequestPathsCustomizerDsl.kt\",\"hmpps-audit-api/src/main/kotlin/uk/gov/justice/digital/hmpps/hmppsauditapi/config/ResourceServerConfiguration.kt\",\"hmpps-external-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/externalusersapi/config/ResourceServerConfiguration.kt\",\"token-verification-api/src/main/kotlin/uk/gov/justice/digital/hmpps/tokenverification/config/ResourceServerConfiguration.kt\",\"hmpps-manage-users-api/build.gradle.kts\",\"nomis-user-roles-api/build.gradle.kts\",\"nomis-user-roles-api/src/main/kotlin/uk/gov/justice/digital/hmpps/nomisuserrolesapi/service/UserService.kt\"]}\n```"
+}

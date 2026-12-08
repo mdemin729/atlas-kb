@@ -1,0 +1,64 @@
+{
+  "suite": "hmpps",
+  "run": "main-sonnet",
+  "task": "m06",
+  "arm": "kb-code",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-08T23:01:14.134Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2580089,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2068,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00022030000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5363,
+      "cacheRead": 190266,
+      "cacheWrite": 46274,
+      "costUsd": 0.25778860000000003
+    }
+  },
+  "firstCallCacheRead": 4527,
+  "wallMs": 35442,
+  "durationMs": 34765,
+  "durationApiMs": 35114,
+  "numTurns": 23,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 2,
+    "mcp__atlas__search_code": 9,
+    "mcp__atlas__read_file": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "In the UI, a local administrator (ROLE_MAINTAIN_ACCESS_ROLES without the _ADMIN role) can change the email of a GENERAL-account user they administer. The API repeats that check. The new address is written to HMPPS Auth, not NOMIS. I read only the two manage-users repositories, so the nomis-user-roles-api side and the Auth side are inferred from the callers.\n\n**UI checks (hmpps-manage-users)**\n- `authRoleGuardMiddleware([MAINTAIN_ACCESS_ROLES, MAINTAIN_ACCESS_ROLES_ADMIN])` guards the router (`hmpps-manage-users/server/routes/dpsUser/manage/changeEmailRouter.ts:33`).\n- `changeEmailAccessGuard` then runs (`hmpps-manage-users/server/routes/dpsUser/manage/changeEmailAccess.ts:30-43`). The `_ADMIN` role passes straight away.\n- For a local administrator it calls `getDpsUser`, which hits manage-users-api `GET /prisonusers/{u}/details`. It requires `accountType === 'GENERAL'`, then calls `dpsUserService.isAdministeredBy` (`changeEmailAccess.ts:18-23`).\n- `isAdministeredBy` calls manage-users-api `GET /prisonusers/{u}/administered-by` (`hmpps-manage-users/server/data/manageUsersApiClient.ts:352`). That endpoint asks nomis-user-roles-api `GET /users/{username}/administered-by/{lsaUsername}`, using the username from the caller's token (`hmpps-manage-users-api/.../resource/prison/UserController.kt:352-365`, `.../adapter/nomis/UserApiService.kt:108`).\n- If the check fails or throws, the user is redirected to `/authError`.\n\n**API checks (hmpps-manage-users-api)**\n- `POST /prisonusers/{username}/email` requires either role (`.../resource/prison/UserController.kt:367-368`). For a non-admin caller it passes the token username as `localAdministratorUsername` (`UserController.kt:394-398`).\n- `UserService.changeEmail` (`.../service/prison/UserService.kt:41-62`) first loads the user with `GET /users/{username}` on nomis-user-roles-api.\n- `checkLocalAdministratorCanManageUser` then calls `findUserDetailsByUsername`, another `GET /users/{username}` on nomis-user-roles-api. It throws `AccessDeniedException` unless `accountType` is GENERAL. It then calls `findUserAdministeredBy` and throws unless `administered` is true.\n\n**Where it is written, and validation**\n- manage-users-api calls `authApiService.updateEmail`, which does `PUT /api/prisonuser/{username}/email` on HMPPS Auth (`.../adapter/auth/AuthApiService.kt:95`). It does not write to NOMIS.\n- `confirmRecognised` runs first (`UserService.kt:45`).\n- `VerifyEmailService.requestVerification` (`.../service/external/VerifyEmailService.kt:21-59,61-86`) runs before the write. It checks, in order: blank, maximum 240 characters, format, first/last character, adjacent `.` and `@`, a single `@`, whitespace, allowed characters, then the domain, then `.gsi.gov.uk`.\n- The domain check calls `VerifyEmailDomainApiService.validateEmailDomain`, which does `GET /validate/email-domain`. I assume this goes to hmpps-external-users-api but did not confirm it.\n- The UI validates first, before calling the API (`hmpps-manage-users/server/presentation/validation/userValidation.ts:4-26`, wired in at `changeEmailRouter.ts:49`). It checks presence, format, characters and the 240-character limit, but not the domain.\n\n**Disallowed domain**\n- The API raises `ValidEmailException(\"domain\")`, which becomes a 400. I did not check the exception-to-400 mapping.\n- `changeEmailPostHandler` catches the 400 and adds an error with `emailVerificationError` (`hmpps-manage-users/server/routes/userCommon/changeEmailHandlers.ts:77-78`, `.../presentation/errors.ts:6-7`).\n- It flashes the error and redirects back to the change-email form. The administrator sees \"The email domain is not allowed. Enter a work email address\" on the `#email` field.\n- The attempt and failure are audited (`changeEmailHandlers.ts:72-76`).\n\n```json\n{\"repos\":[\"hmpps-manage-users\",\"hmpps-manage-users-api\",\"nomis-user-roles-api\",\"hmpps-external-users-api\"],\"files\":[\"hmpps-manage-users/server/routes/dpsUser/manage/changeEmailAccess.ts\",\"hmpps-manage-users/server/routes/dpsUser/manage/changeEmailRouter.ts\",\"hmpps-manage-users/server/routes/userCommon/changeEmailHandlers.ts\",\"hmpps-manage-users/server/presentation/errors.ts\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/resource/prison/UserController.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/prison/UserService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/service/external/VerifyEmailService.kt\",\"hmpps-manage-users-api/src/main/kotlin/uk/gov/justice/digital/hmpps/manageusersapi/adapter/nomis/UserApiService.kt\"]}\n```"
+}

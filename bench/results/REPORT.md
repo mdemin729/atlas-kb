@@ -27,6 +27,12 @@ questions about a system of nine little-known public repositories.
    thirds of the cost and time. On questions about a single repository it was close to the code
    (0.91 to 0.92 against 0.98 to 0.99).
 
+6. **Added on 8 December 2026: the code served next to the wikis closes that gap.** A session with
+   no checkout that reads the code through the same MCP server (`kb-code`) scored 0.83, against 0.66
+   for the wikis alone (+0.17 [+0.10, +0.24]) and 0.85 for local checkouts (−0.01 [−0.04, +0.02]),
+   at the cost of a session with checkouts. It did not read the wikis on the way. See
+   "The code over MCP" below.
+
 So for answering questions about code that an agent can read, these models do as well from local
 checkouts as with the wikis. What the wikis bought in this benchmark is a tenth of the cost and of
 the time, in the one setting where the agent starts with no code and is told to consult them.
@@ -303,6 +309,73 @@ written by Opus ($126) it is about 7,400. Wikis that go stale and have to be upd
 numbers up. The benchmark did not measure whether the wikis
 written by Sonnet serve as well as those written by Opus: here the nine repositories the questions
 are about had Opus wikis.
+
+## The code over MCP
+
+Added on 8 December 2026, after the Atlas MCP server learned to serve the code of the repositories:
+three read-only tools over the clone it keeps of each one (`search_code`, a regular expression over
+one repository; `read_file`, 400 lines at a time; `find_files`, a glob). The question: does an agent
+that has no checkout, and is pointed at Atlas alone, then answer as well as one with the code on disk?
+
+### What was run
+
+One arm more, `kb-code`, in the series that names the repositories: no checkout, no file tools, the
+MCP server with its five wiki tools and the three code tools, and the sentence "Architecture wikis of
+these repositories and of the system as a whole are served by the `atlas` tools, and so is their
+code. Start with the wikis to find where the answer lies, then confirm the details in the code."
+36 tasks, one trial, Claude Sonnet 5.5 on the same Claude Code 2.1.322, judged by the same judge.
+All 36 sessions ended normally. The other arms are the recorded ones; they were not run again.
+
+| Arm | Sessions | Score | False claims per answer | Fully correct | Cost | Model time | Model calls |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `kb-only` | 36 | 0.66 | 0.39 | 50% | $0.10 | 20 s | 5.6 |
+| `kb-code` | 36 | 0.83 | 0.14 | 89% | $0.16 | 27 s | 7.0 |
+| `clones` | 72 | 0.85 | 0.15 | 82% | $0.16 | 30 s | 6.6 |
+| `fetch-kb-told` | 36 | 0.86 | 0.06 | 89% | $0.15 | 29 s | 7.2 |
+
+| Comparison | Score | Cost | Model time |
+| --- | --- | --- | --- |
+| `kb-code` vs `kb-only` | +0.17 [+0.10, +0.24] | ×1.65 [1.50, 1.82] | ×1.39 [1.32, 1.46] |
+| `kb-code` vs `clones` | −0.01 [−0.04, +0.02] | ×1.01 [0.94, 1.08] | ×0.91 [0.87, 0.96] |
+| `kb-code` vs `fetch-kb-told` | −0.02 [−0.09, +0.04] | ×1.03 [0.95, 1.13] | ×0.96 [0.90, 1.01] |
+
+### What the tables say
+
+**1. The gap of the wikis alone is closed.** On the cross-repository tasks the difference to
+`kb-only` is +0.21 [+0.13, +0.30]; on the seven single-repository ones the wikis were already close
+(0.95 with the code against 0.91). False statements fell from 0.39 per answer to 0.14, the level of
+a session with checkouts. The one task on which Sonnet fails with checkouts too (m23) it fails here.
+
+**2. It costs what reading checkouts costs.** The same $0.16 per question as `clones`, 65% more than
+the wikis alone. Reading code in bounded pieces through a server did not take more model calls than
+reading files on disk (7.0 against 6.6), and took 9% less model time.
+
+**3. The sessions did not read the wikis.** Told to start with them, 35 sessions of 36 went from
+`find_knowledge_base` (which gives the id a code tool needs) straight to the code: 185 calls of
+`search_code`, 263 of `read_file`, 15 of `find_files`, against no call of `read_page` or `search` and
+one of `get_relationships`. This is the first series again: a session that can read the code does.
+So this arm measures the code tools, and says nothing in favour of the wikis.
+
+**4. No reason for a router.** Whether the wikis suffice for a question is not something the
+question shows. Of the 29 cross-repository tasks `kb-only` was fully correct on 11 on Sonnet and 12
+on Opus, and the two models agree on only 7 of them; every `kb-only` answer of Sonnet hedges, right
+or wrong. An oracle that skipped the code exactly where the wikis suffice would save about $0.03 of
+$0.16 per question on Sonnet. The agent is left to decide for itself.
+
+### Limits of this addition
+
+- One trial on one model: the benchmark sees differences of about 0.05, not smaller ones. Opus was
+  not run.
+- The prompt of this arm has a sentence no other arm has, and its tools differ from `Read`, `Glob`
+  and `Grep` on a local checkout: this compares two ways to the same code, not one change.
+- It measures an agent outside Atlas that uses the MCP server. Ask, the chat inside Atlas, was given
+  the clones in the same change, with file tools of its own and another prompt; it was tried by hand
+  and not measured.
+- The repositories are small. Whether search over a served clone holds up on a repository a hundred
+  times larger was not measured.
+
+Recorded cost of the addition: $5.77 for the 36 sessions and $0.20 for a trial session; the 36 judge
+calls are not recorded.
 
 ## Cost of the benchmark
 

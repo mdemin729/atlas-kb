@@ -26,7 +26,7 @@ The tasks are in `bench/tasks/`, the suites in `bench/suites/`.
 | `pilot` | `pilot1` | Claude Fable 5.2 | Gemini 3.8 Flash | The pilot on five fastify repositories, nine tasks. Run before the benchmark was confined to Opus and Sonnet; kept as the record of why that set was dropped. |
 | `pilot` | `pilot1-opus-judge` | the same sessions | Claude Opus 5.5 | The same answers judged again, to see how far the two judges agree. |
 | `hmpps` | `main-opus` | Claude Opus 5.5 | Claude Opus 5.5 | The main series: nine repositories named in the task, 36 tasks, eight arms. |
-| `hmpps` | `main-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The same on Sonnet, two trials of the four main arms. |
+| `hmpps` | `main-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The same on Sonnet, two trials of the four main arms. On 8 December 2026 a ninth arm was added to it, `kb-code` (one trial): the code read through the MCP server. |
 | `hmpps-org` | `open-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The open series: forty repositories, none named in the task. |
 
 ## Working the numbers out again
