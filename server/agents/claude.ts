@@ -27,6 +27,8 @@ export function agentEnv(): NodeJS.ProcessEnv {
     for (const key of Object.keys(env)) if (hostOnly.test(key)) delete env[key];
   }
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
+  // Would have Claude Code load a CLAUDE.md from a directory it was only given to read.
+  delete env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD;
   env.CLAUDE_AGENT_SDK_CLIENT_APP = "atlas-kb/0.1";
   return env;
 }
@@ -54,7 +56,10 @@ export function toolPermission(guard: PathGuard, cwd: string): NonNullable<Optio
 export function sandboxOptions(run: Pick<AgentRun, "cwd" | "readDirs" | "writeDir">) {
   return {
     cwd: run.cwd,
-    additionalDirectories: [...(run.readDirs ?? []), ...(run.writeDir ? [run.writeDir] : [])],
+    // The directories a run may only read are not made Claude Code's own: inside its own
+    // directories it reads without asking, and a read there must be the guard's to decide (it
+    // keeps a clone's `.git` shut, and follows links). So every read outside `cwd` asks `canUseTool`.
+    additionalDirectories: run.writeDir ? [run.writeDir] : [],
     // The base tool set: no shell, no network, no subagents. Repository content is
     // untrusted input, so the agent gets nothing it could be talked into misusing.
     tools: run.writeDir ? [...READ_TOOLS, ...WRITE_TOOLS] : READ_TOOLS,

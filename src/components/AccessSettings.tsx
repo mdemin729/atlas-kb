@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, KeyRound, Plus, UserRoundCheck, UserRoundX } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import type { AppSettings, GuestAccess, User, UserRole } from "@shared/types";
+import type { AppSettings, CodeAccess, GuestAccess, User, UserRole } from "@shared/types";
 import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Tooltip } from "@/components/ui";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ROLE_LABELS, useCan, useMe } from "@/lib/access";
@@ -25,6 +25,47 @@ const GUESTS: { value: GuestAccess; label: string; text: string }[] = [
   { value: "read", label: "Read", text: "Anyone who reaches this server reads the knowledge bases, in the app and over MCP." },
   { value: "ask", label: "Read and ask", text: "Anyone also asks questions, which costs usage: a limited number per address and hour." },
 ];
+
+const CODE: { value: CodeAccess; label: string; text: string }[] = [
+  { value: "off", label: "Nobody", text: "Answers come from the pages alone, in Ask and over MCP. Cheaper, and less exact on details." },
+  { value: "members", label: "Signed in", text: "For whoever is signed in, and for an agent with the MCP token, an answer is checked against the clones of the repositories." },
+  { value: "everyone", label: "Every reader", text: "Also for a visitor without an account who may read: they can be shown any file of any repository here." },
+];
+
+/**
+ * Who gets answers that are checked against the code. Without accounts there is one user, and the
+ * choice is whether the code is read at all.
+ */
+function CodeAccessSetting({ accounts }: { accounts: boolean }) {
+  const queryClient = useQueryClient();
+  const { data: settings } = useSettings();
+  const save = useMutation({
+    mutationFn: (codeAccess: CodeAccess) => api.saveSettings({ codeAccess }),
+    onSuccess: (next: AppSettings) => queryClient.setQueryData(["settings"], next),
+    onError: (e) => toast.error("Could not save", { description: (e as Error).message }),
+  });
+  const chosen = settings?.codeAccess ?? "members";
+  const options = accounts
+    ? CODE
+    : [
+        { value: "off" as const, label: "Off", text: "Answers come from the pages alone, in Ask and over MCP. Cheaper, and less exact on details." },
+        { value: "members" as const, label: "On", text: "An answer is checked against the clones of the repositories, and another agent can search and read them over MCP." },
+      ];
+  // A word the server holds that this list does not offer (every reader, on an installation without accounts) reads as on.
+  const value = options.some((option) => option.value === chosen) ? chosen : "members";
+  return (
+    <>
+      <h3 className="text-sm font-semibold">Source code in answers</h3>
+      <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+        The pages summarise; the code has the details. Reading it makes an answer more exact and costs more usage per question.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Segmented id="code-access" value={value} onChange={(next) => next !== chosen && save.mutate(next)} options={options.map(({ value, label }) => ({ value, label }))} />
+        <span className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{options.find((option) => option.value === value)?.text}</span>
+      </div>
+    </>
+  );
+}
 
 /** A temporary password, shown once: the server keeps only its hash. */
 function TemporaryPassword({ shown, onClose }: { shown: { user: User; password: string } | null; onClose: () => void }) {
@@ -185,6 +226,7 @@ function UserRow({ user, self, onPassword }: { user: User; self: boolean; onPass
 export function AccessSettings() {
   const { data: me } = useMe();
   const manages = useCan("users.manage");
+  const canSet = useCan("settings.manage");
   const queryClient = useQueryClient();
   const { data: settings } = useSettings();
   const { data: users = [] } = useUsers();
@@ -223,6 +265,11 @@ export function AccessSettings() {
             <SetupForm needsToken={me.setup === "token"} onDone={() => (setSetupOpen(false), toast.success("Access control is on"))} />
           </DialogBody>
         </Dialog>
+        {canSet && (
+          <div className="mt-6 border-t pt-5">
+            <CodeAccessSetting accounts={false} />
+          </div>
+        )}
       </>
     );
   }
@@ -236,6 +283,10 @@ export function AccessSettings() {
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <Segmented id="guest-access" value={guests} onChange={(value) => value !== guests && saveGuests.mutate(value)} options={GUESTS.map(({ value, label }) => ({ value, label }))} />
         <span className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{GUESTS.find((g) => g.value === guests)?.text}</span>
+      </div>
+
+      <div className="mt-6 border-t pt-5">
+        <CodeAccessSetting accounts />
       </div>
 
       <div className="mt-6 flex items-center justify-between border-t pt-5">

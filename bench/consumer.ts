@@ -23,6 +23,8 @@ const SETTING_SOURCES: Options["settingSources"] = process.env.ATLAS_BENCH_SETTI
 
 export const MCP_SERVER = "atlas";
 const MCP_PREFIX = `mcp__${MCP_SERVER}__`;
+/** The tools of the server that read a repository's code; the others read the wikis. */
+export const CODE_TOOLS = ["search_code", "read_file", "find_files"].map((name) => `${MCP_PREFIX}${name}`);
 export const FETCH_TOOL_NAME = `mcp__${WORKSPACE_SERVER}__${FETCH_TOOL}`;
 export const LIST_TOOL_NAME = `mcp__${WORKSPACE_SERVER}__${LIST_TOOL}`;
 
@@ -124,7 +126,9 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
     // `alwaysLoad` puts the five tool definitions in the prompt from the first turn. Left to tool
     // search, whether a tool is deferred depends on the model and the version of the harness.
     mcpServers: {
-      ...(run.arm.mcp ? { [MCP_SERVER]: { type: "http" as const, url: run.mcpUrl, alwaysLoad: true } } : {}),
+      // Only the arm that is about them gets the server's code tools. The others decline them, so
+      // that they are given exactly what the arms of the earlier runs were given.
+      ...(run.arm.mcp ? { [MCP_SERVER]: { type: "http" as const, url: run.arm.code ? run.mcpUrl : `${run.mcpUrl}?code=off`, alwaysLoad: true } } : {}),
       ...(run.arm.fetch || run.listing ? { [WORKSPACE_SERVER]: workspaceServer(run, fetched) } : {}),
     },
     systemPrompt: { type: "preset", preset: "claude_code" },
@@ -182,6 +186,11 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
         // A treatment run without its treatment would be scored as one; stop before it costs anything.
         if (run.arm.mcp && !attached) {
           out.error = "The Atlas MCP server was not connected when the session started.";
+          abortController.abort();
+        }
+        // The code tools must be there for the arm that has them, and for no other.
+        if (run.arm.mcp && attached && CODE_TOOLS.every((name) => out.tools.includes(name)) !== !!run.arm.code) {
+          out.error = run.arm.code ? "The MCP server did not offer its code tools when the session started." : "The MCP server offered its code tools to an arm that declines them.";
           abortController.abort();
         }
         // The same for a session that could not get at any code.

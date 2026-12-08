@@ -324,6 +324,7 @@ app.put("/api/settings", may("settings.manage"), async (c) => {
       askEffort: effortLevel,
       maxConcurrentJobs: z.number().int().min(1).max(8),
       guestAccess: z.enum(["off", "read", "ask"]),
+      codeAccess: z.enum(["off", "members", "everyone"]),
     })
     .partial()
     .parse(await c.req.json());
@@ -743,6 +744,8 @@ app.post("/api/chats/:id/messages", may("ask"), async (c) => {
   // A chat keeps the model and effort chosen in it; they count only while its owner may choose.
   const ownChoice = can(who, "ask.model");
   requireAgent("ask", ownChoice ? chat.model : null);
+  // Decided here, once: what the agent can read is fixed before it starts.
+  const code = can(who, "code.read");
   // Counted last: a question that is refused for another reason costs nothing and uses up nothing.
   const wait = who.kind === "guest" ? guestQuestionLimit.take(callerAddress(c)) : 0;
   if (wait > 0) tooMany(c, wait, "Too many questions from this address. Sign in, or try again later.");
@@ -759,7 +762,7 @@ app.post("/api/chats/:id/messages", may("ask"), async (c) => {
       (event) => {
         if (open) void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
       },
-      { ownChoice },
+      { ownChoice, code },
     ).catch((e) => {
       if (open) void stream.writeSSE({ data: JSON.stringify({ type: "error", message: (e as Error).message }) });
     });

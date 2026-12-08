@@ -33,6 +33,10 @@ test("reads are allowed inside the working directory, the extra directories and 
   assert.equal(await guard.mayRead(fx.base), false);
   assert.equal(await guard.mayRead(`${fx.repo}-evil`), false);
 
+  assert.equal(await guard.mayRead(path.join(fx.repo, ".git", "config")), false, "the .git folder of a clone is nothing an agent reads");
+  assert.equal(await guard.mayRead(path.join(fx.repo, "sub", ".git", "HEAD")), false);
+  assert.equal(await guard.mayRead(path.join(fx.repo, ".gitignore")), true);
+
   const extra = pathGuard({ cwd: fx.repo, readDirs: [fx.secretDir] });
   assert.equal(await extra.mayRead(fx.secretFile), true, "an extra read directory is readable");
   assert.equal(await extra.mayWrite(path.join(fx.secretDir, "x.md")), false, "but not writable");

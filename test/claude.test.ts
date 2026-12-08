@@ -27,7 +27,8 @@ test("a run has file tools only, and loads nothing from the repository", () => {
     assert.equal(options.cwd, fx.repo);
   }
   assert.deepEqual(writing.additionalDirectories, [fx.out]);
-  assert.deepEqual(sandboxOptions({ cwd: fx.repo, readDirs: [fx.secretDir] }).additionalDirectories, [fx.secretDir]);
+  // Claude Code reads inside a directory of its own without asking; a directory a run may only read stays the guard's to answer for.
+  assert.deepEqual(sandboxOptions({ cwd: fx.repo, readDirs: [fx.secretDir] }).additionalDirectories, []);
 });
 
 test("the permission callback answers with the path guard", async () => {

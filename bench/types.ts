@@ -49,7 +49,7 @@ export interface Task {
 }
 
 /** What a session is given. The model, the prompt and the limits are the same in every arm. */
-export type ArmId = "closed" | "clones" | "kb" | "fetch" | "fetch-kb" | "kb-told" | "fetch-kb-told" | "kb-only";
+export type ArmId = "closed" | "clones" | "kb" | "fetch" | "fetch-kb" | "kb-told" | "fetch-kb-told" | "kb-only" | "kb-code";
 
 export interface Arm {
   id: ArmId;
@@ -64,6 +64,12 @@ export interface Arm {
   mcp: boolean;
   /** The prompt says that the knowledge bases exist and asks to start with them. */
   told?: boolean;
+  /**
+   * The MCP server also serves the code of the repositories (its tools that search and read a
+   * clone). Every other arm with the server declines them, and is given what it was given before
+   * those tools existed.
+   */
+  code?: boolean;
 }
 
 export type RunStatus = "ok" | "max_turns" | "max_budget" | "error";

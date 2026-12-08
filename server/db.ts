@@ -205,7 +205,7 @@ export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------------------------------------------------------------- settings
 
-const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2, guestAccess: isLoopbackOnly(HOST) ? "ask" : "off" };
+const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2, guestAccess: isLoopbackOnly(HOST) ? "ask" : "off", codeAccess: "members" };
 
 /**
  * The settings that are in a backend's own words. The value of the active backend is under the plain

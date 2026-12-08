@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Cpu, FileSearch, FileText, Gauge, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, Code, Copy, Cpu, FileSearch, FileText, Gauge, Library, MessagesSquare, Plus, Sparkles, Square, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import type { ChatDetail, ChatMessage, ChatStep, Kb } from "@shared/types";
 import { KbPicker } from "@/components/KbPicker";
-import { Markdown } from "@/components/Markdown";
+import { Markdown, type SourceRepo } from "@/components/Markdown";
 import { Button, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip } from "@/components/ui";
 import { usePersistentFlag } from "@/lib/hooks";
 import { api, streamChat } from "@/lib/api";
@@ -31,9 +31,15 @@ function Steps({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
       </div>
     ) : null;
   }
-  const reads = steps.filter((s) => s.tool === "Read").length;
-  const searches = steps.length - reads;
-  const summary = [reads && `${reads} ${reads === 1 ? "page" : "pages"} read`, searches && `${searches} ${searches === 1 ? "search" : "searches"}`]
+  // A read in the code of a repository is a source file; any other read is a page of the library.
+  const pages = steps.filter((s) => s.tool === "Read" && !s.code).length;
+  const files = steps.filter((s) => s.tool === "Read" && s.code).length;
+  const searches = steps.length - pages - files;
+  const summary = [
+    pages && `${pages} ${pages === 1 ? "page" : "pages"} read`,
+    files && `${files} source ${files === 1 ? "file" : "files"} read`,
+    searches && `${searches} ${searches === 1 ? "search" : "searches"}`,
+  ]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -51,7 +57,7 @@ function Steps({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
           <motion.ul initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             {steps.map((step, i) => (
               <li key={i} className="flex items-center gap-2 py-0.5 pl-1 font-mono text-[12px] text-muted-foreground">
-                {step.tool === "Read" ? <FileText className="size-3 shrink-0" /> : <FileSearch className="size-3 shrink-0" />}
+                {step.tool !== "Read" ? <FileSearch className="size-3 shrink-0" /> : step.code ? <Code className="size-3 shrink-0" /> : <FileText className="size-3 shrink-0" />}
                 <span className="truncate">{step.detail || step.tool}</span>
               </li>
             ))}
@@ -97,8 +103,21 @@ function AssistantAvatar() {
   );
 }
 
+/**
+ * The repositories an answer can cite code of, by knowledge base id: `orders-api/src/app.ts:42` in
+ * an answer then opens that file on the git host, at the commit the pages were written from.
+ */
+function useSourceRepos(): Record<string, SourceRepo> {
+  const { data: kbs } = useKbs();
+  return useMemo(
+    () => Object.fromEntries((kbs ?? []).filter((kb) => kb.kind === "repo" && kb.repoUrl && kb.commitSha).map((kb) => [kb.id, { url: kb.repoUrl!, sha: kb.commitSha!, provider: kb.provider }])),
+    [kbs],
+  );
+}
+
 function Message({ message }: { message: ChatMessage }) {
   const models = useModels();
+  const sourceRepos = useSourceRepos();
   if (message.role === "user") {
     return (
       <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="flex justify-end">
@@ -112,7 +131,7 @@ function Message({ message }: { message: ChatMessage }) {
       <div className="min-w-0 flex-1">
         <Steps steps={message.steps} />
         {message.content && (
-          <Markdown base="" className="prose-chat">
+          <Markdown base="" sourceRepos={sourceRepos} className="prose-chat">
             {message.content}
           </Markdown>
         )}
@@ -285,6 +304,7 @@ export function ChatPage() {
   const { data: chats = [] } = useChats();
   // Without the right to choose, an answer is written with the model and effort of Settings.
   const choosesModel = useCan("ask.model");
+  const readsCode = useCan("code.read");
   const { data: allKbs = [] } = useKbs();
   const kbs = useMemo(() => allKbs.filter((kb) => kb.pageCount > 0), [allKbs]);
   const chat = useQuery({
@@ -617,7 +637,10 @@ export function ChatPage() {
             </div>
           </div>
           <p className="mx-auto mt-2 max-w-3xl text-center text-[11px] text-muted-foreground">
-            Answers come from the generated knowledge bases, not from the live code. Enter to send, Shift+Enter for a new line.
+            {readsCode
+              ? "Answers come from the generated knowledge bases and are checked against the code they were generated from."
+              : "Answers come from the generated knowledge bases, not from the live code."}{" "}
+            Enter to send, Shift+Enter for a new line.
           </p>
         </div>
       </section>

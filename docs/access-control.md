@@ -64,6 +64,7 @@ the name and the meaning stay.
 | --- | --- | --- | --- | --- |
 | Read knowledge bases, search, graph | if guests are allowed | yes | yes | yes |
 | Ask (own chats only) | if guests may ask, within a limit | yes | yes | yes |
+| Answers checked against the code; the code tools of MCP | only if the administrator opens code to every reader | yes, unless switched off | yes, unless switched off | yes, unless switched off |
 | Choose model and effort of a chat | no, Ask defaults | no, Ask defaults | yes | yes |
 | See jobs and their logs | no | no | yes | yes |
 | Add repositories, compose, update, edit notes, delete, cancel a job | no | no | yes | yes |
@@ -78,6 +79,12 @@ the name and the meaning stay.
 Notes on the table:
 
 - Job logs carry file paths and the agent's narration of a repository, so they are not for readers.
+- The code of a repository is more than its pages say, so it has a setting of its own, `codeAccess`
+  (off, signed in, every reader; action `code.read`). The default opens it to whoever is signed in:
+  a Member already reads pages that cite and quote the code, and an answer from the pages alone is
+  measurably worse (`bench/results`). This is a judgement as well; an installation whose Members
+  must not see source switches it off. Over MCP the installation's token stands for an account.
+  A restore never takes the setting from a backup.
 - The model picker in Ask is a way to spend more per answer; Members answer with the Ask defaults.
   This is the one line of the table that is a judgement and may be relaxed.
 - An Editor has to list the repositories of a connection to add them, which shows private
@@ -221,7 +228,7 @@ Level 1:
   disabled_at, created_at, password_changed_at)`
 - `sessions(id, token_hash UNIQUE, user_id, created_at, last_seen_at, expires_at)`
 - `chats.owner_id`, `chats.guest_id`; `kbs.owner_id`; `jobs.started_by` (through `ensureColumn`)
-- setting `guestAccess`
+- settings `guestAccess`, `codeAccess`
 
 Level 2: `kbs.visibility`; `api_tokens(id, user_id, name, prefix, token_hash UNIQUE, created_at,
 expires_at, last_used_at, revoked_at)`; `audit_log(id, at, actor_id, action, target, detail)`.

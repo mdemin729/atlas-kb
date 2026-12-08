@@ -26,9 +26,20 @@ export function pathPolicy(run: Roots): PathPolicy {
   };
 }
 
+/**
+ * Whether a path goes through the `.git` folder of a clone. Nothing an agent is asked for is there,
+ * and some things nobody should be handed are: the reflog names whoever runs the server, and the
+ * objects hold branches the knowledge base is not about.
+ */
+const inGitFolder = (root: string, target: string) =>
+  path
+    .relative(path.resolve(root), path.resolve(target))
+    .split(/[\\/]+/)
+    .some((part) => part.toLowerCase() === ".git");
+
 /** `target` must be absolute. Says nothing about links: use `pathGuard` to decide a tool call. */
 export function mayRead(policy: PathPolicy, target: string): boolean {
-  return policy.readRoots.some((root) => isInside(root, target));
+  return policy.readRoots.some((root) => isInside(root, target) && !inGitFolder(root, target));
 }
 
 /**
@@ -46,7 +57,7 @@ export function mayWrite(policy: PathPolicy, target: string): boolean {
 export function denial(policy: PathPolicy): string {
   return policy.writeDir
     ? `Not permitted. You may read inside the working directories and write only .md files inside ${policy.writeDir}.`
-    : "Not permitted. This session is read-only and limited to the knowledge base directory.";
+    : "Not permitted. This session is read-only and limited to its working directories.";
 }
 
 /** Tool inputs carry paths in whatever form the model typed them; normalise before checking. */

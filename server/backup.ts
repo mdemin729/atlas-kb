@@ -361,6 +361,9 @@ function checkShapes(data: ArchiveData) {
   }
 }
 
+/** The settings that say who is let in. A restore never takes them from a backup. */
+const OPENING_SETTINGS = ["guestAccess", "codeAccess"];
+
 /**
  * Makes the records of a backup fit to be the state of this installation, and refuses the ones
  * that cannot be. What a record says is not believed where the files or this installation know
@@ -428,7 +431,7 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
   data.settings = data.settings.filter((setting) => {
     if (typeof setting.key !== "string" || !/^[A-Za-z]+(\.[a-z0-9_-]+)?$/.test(setting.key)) return false;
     // What a visitor without an account may do is chosen on the installation, not by a backup: see below.
-    if (setting.key === "guestAccess") return false;
+    if (OPENING_SETTINGS.includes(setting.key)) return false;
     let value: unknown;
     try {
       value = JSON.parse(String(setting.value));
@@ -438,9 +441,10 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
     if (setting.key === "maxConcurrentJobs") return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 8;
     return typeof value === "string" && value.length <= 200;
   });
-  // A backup must not be able to open the installation to guests. The choice made here stays; where
-  // none was made, the default applies again and an administrator chooses.
-  data.settings.push(...here.settings.filter((setting) => setting.key === "guestAccess"));
+  // A backup must not be able to open the installation to guests, or the code of its repositories
+  // to more readers. The choices made here stay; where none was made, the default applies again and
+  // an administrator chooses.
+  data.settings.push(...here.settings.filter((setting) => OPENING_SETTINGS.includes(String(setting.key))));
   return { jobsStopped, sessionsDropped, withoutConnection, ...accounts };
 }
 

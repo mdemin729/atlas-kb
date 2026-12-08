@@ -72,9 +72,13 @@ test("a refused request gets an error an MCP client can show, and an accepted on
   const hello = (await accepted.json()) as { result: { serverInfo: { name: string } } };
   assert.ok(hello.result.serverInfo.name);
 
-  // What the endpoint offers is a fixed set of tools that only read.
-  const listed = await handleMcp(request({}, { jsonrpc: "2.0", id: 2, method: "tools/list" }), local);
+  // What the endpoint offers is a fixed set of tools that only read: the wikis, and for a caller
+  // who may read code (test/code.test.ts) the clones behind them.
+  const listed = await handleMcp(request({}, { jsonrpc: "2.0", id: 2, method: "tools/list" }), { ...local, code: false });
   assert.equal(listed.status, 200);
-  const tools = (await listed.json()) as { result: { tools: { name: string }[] } };
+  const tools = (await listed.json()) as { result: { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] } };
   assert.deepEqual(tools.result.tools.map((tool) => tool.name).sort(), ["find_knowledge_base", "get_overview", "get_relationships", "read_page", "search"]);
+  const withCode = (await (await handleMcp(request({}, { jsonrpc: "2.0", id: 3, method: "tools/list" }), { ...local, code: true })).json()) as typeof tools;
+  assert.equal(withCode.result.tools.length, 8);
+  assert.ok(withCode.result.tools.every((tool) => tool.annotations?.readOnlyHint === true));
 });

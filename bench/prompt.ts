@@ -28,6 +28,11 @@ export const ARMS: Record<Arm["id"], Arm> = {
   "fetch-kb-told": { id: "fetch-kb-told", clones: false, fetch: true, mcp: true, told: true },
   /** The wikis and no code at all: how far their content alone carries an answer. */
   "kb-only": { id: "kb-only", clones: false, fetch: false, mcp: true, told: true },
+  /**
+   * No checkout and no way to get one: the wikis, and the code as the same MCP server serves it.
+   * What an agent has that is pointed at Atlas and at nothing else.
+   */
+  "kb-code": { id: "kb-code", clones: false, fetch: false, mcp: true, told: true, code: true },
 };
 
 /** The sentence of the arms that are told. It names no tool: the MCP server describes its own. */
@@ -36,6 +41,14 @@ export const TOLD =
 
 /** The same for the arm that has the wikis and nothing else. */
 export const TOLD_ONLY = "Architecture wikis of these repositories and of the system as a whole are served by the `atlas` tools.";
+
+/** The same for the arm that reads the code through the server as well. It names no tool either. */
+export const TOLD_CODE =
+  "Architecture wikis of these repositories and of the system as a whole are served by the `atlas` tools, and so is their code. Start with the wikis to find where the answer lies, then confirm the details in the code.";
+export const TOLD_OPEN_CODE =
+  "Architecture wikis of these repositories and of the systems they form are served by the `atlas` tools, and so is their code. Start with the wikis to find where the answer lies, then confirm the details in the code.";
+/** Where the code is, for that arm. */
+const NOT_CHECKED_OUT = "None of them is checked out in this session.";
 
 /** The same two for an open suite, where the wikis cover an organisation and not one system. */
 export const TOLD_OPEN =
@@ -60,10 +73,12 @@ function openPrompt(suite: Suite, task: Task, arm: Arm): string[] {
       ? "The checkouts of all of them are in `repos/<name>` under the current directory."
       : arm.fetch
         ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository into `repos/<name>` under the current directory."
-        : arm.mcp
-          ? "You have no access to their code in this session."
-          : "You have no access to their code in this session; answer from what you know.",
-    ...(arm.told ? ["", arm.clones || arm.fetch ? TOLD_OPEN : TOLD_OPEN_ONLY] : []),
+        : arm.code
+          ? NOT_CHECKED_OUT
+          : arm.mcp
+            ? "You have no access to their code in this session."
+            : "You have no access to their code in this session; answer from what you know.",
+    ...(arm.told ? ["", arm.code ? TOLD_OPEN_CODE : arm.clones || arm.fetch ? TOLD_OPEN : TOLD_OPEN_ONLY] : []),
     "",
     "Question:",
     "",
@@ -87,10 +102,12 @@ export function taskPrompt(suite: Suite, manifest: StoreManifest, task: Task, ar
           ? "Their checkouts are in `repos/<name>` under the current directory, at exactly these commits."
           : arm.fetch
             ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository, at exactly this commit, into `repos/<name>` under the current directory."
-            : arm.mcp
-              ? "You have no access to their code in this session."
-              : "You have no access to their code in this session; answer from what you know.",
-        ...(arm.told ? ["", arm.clones || arm.fetch ? TOLD : TOLD_ONLY] : []),
+            : arm.code
+              ? NOT_CHECKED_OUT
+              : arm.mcp
+                ? "You have no access to their code in this session."
+                : "You have no access to their code in this session; answer from what you know.",
+        ...(arm.told ? ["", arm.code ? TOLD_CODE : arm.clones || arm.fetch ? TOLD : TOLD_ONLY] : []),
         "",
         "Question:",
         "",

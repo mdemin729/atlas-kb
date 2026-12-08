@@ -2,7 +2,7 @@
 
 Atlas is a proof-of-concept web app that has a local coding agent (Claude Code through the Claude Agent SDK,
 OpenCode, or Gemini through Google ADK) write architecture wikis for git repositories, composes them into system-level wikis, and
-answers questions over them. [README.md](README.md) has the overview, the knowledge-base format and how to run it. This file holds
+answers questions over them, from the wikis and the code they were written from. [README.md](README.md) has the overview, the knowledge-base format and how to run it. This file holds
 only what you would otherwise get wrong.
 
 ## Commands
@@ -33,7 +33,8 @@ checked through (`test/routes.test.ts`, which asks `app` of `server/index.ts` wi
 starts the server only when node is started with it), who may call the API and the MCP endpoint
 (`test/access.test.ts`, `test/mcp.test.ts`), accounts and what each role may ask of every route
 (`test/auth.test.ts`, `test/roles.test.ts`), whose a chat is and what a guest may do
-(`test/guests.test.ts`), and backup and restore (`test/backup.test.ts`, where every
+(`test/guests.test.ts`), which clones count as code and who is given them in Ask and over MCP
+(`test/code.test.ts`), and backup and restore (`test/backup.test.ts`, where every
 case restores a backup into the installation it was made of).
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
@@ -237,9 +238,25 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   `ensureColumn` in `server/db.ts`) or say that `data/` must be reset. The search index tables in
   `server/search.ts` are the exception: they are derived from the Markdown files, so change them freely
   and bump `SCHEMA_VERSION` there, which drops and rebuilds them.
+- **Code is read only through `server/source.ts`, and only by a caller who may.** Ask and the MCP
+  endpoint confirm answers in the clones of `data/repos`. A clone counts as the code of a knowledge
+  base only when it is the clone of that repository (`sourcesOf` checks its origin: a folder can hold
+  something else after a restore), and it can be at a newer commit than the pages, which every user
+  of it must say (`Source.current`). Who may read code is the action `code.read`, decided once
+  before the agent starts (`answer({ code })`), or per request for MCP (`serviceCan`); the setting
+  behind it, `codeAccess`, is never taken from a backup. The agent of Ask is given the clones as
+  `readDirs`, and `claude.ts` does not hand those to Claude Code as directories of its own: inside
+  its own directories Claude Code reads without asking, and it is the guard that keeps `.git` shut
+  and follows links. A chat session that has read code is not resumed for an asker who may not
+  (`ChatStep.code` is the record of it). There is no router that decides which questions get code:
+  the benchmark found no property of a question that predicts it, so the agent decides.
 - **The MCP endpoint is open on loopback and its output lands in other agents' contexts.** Keep its
   tools read-only and free of model calls, and keep tool results bounded (snippets, sections, capped
-  lists) rather than returning whole knowledge bases. Who may call it is decided in `mcpRefusal`: the
+  lists) rather than returning whole knowledge bases. Its code tools go through `createFileTools`, so
+  the guard, the matching deadline and the result size apply; what they return is wrapped
+  (`inCode`): the commit, and marks around the repository's text. A session that declines them
+  (`?code=off`) must get exactly the five wiki tools and the instructions without a word about code:
+  the benchmark's recorded arms depend on it. Who may call it is decided in `mcpRefusal`: the
   Origin and Host check keeps a web page out, `ATLAS_MCP_TOKEN` is asked of every caller once it is
   set, and a server that listens beyond loopback serves nobody without it. Keep all three, compare the
   token in constant time, and never put it in a response or a log.

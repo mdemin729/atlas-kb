@@ -94,7 +94,8 @@ export async function syncRepo(opts: {
       // A damaged clone is cheaper to replace than to repair.
     }
   }
-  await rm(dir, { recursive: true, force: true });
+  // An answer may be reading a file of the old clone at this moment (Ask, the MCP endpoint).
+  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   const args = ["clone", "--filter=blob:none", "--single-branch", "--no-tags"];
   if (opts.branch) args.push("--branch", opts.branch);
   await git([...args, `${url}.git`, dir], { env });

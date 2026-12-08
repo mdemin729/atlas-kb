@@ -10,7 +10,7 @@ const f = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : "-");
 const signed = (x: number) => `${x >= 0 ? "+" : ""}${f(x)}`;
 const kbCalls = (row: Row) =>
   Object.entries(row.record.toolCalls)
-    .filter(([tool]) => tool.startsWith("mcp__atlas__"))
+    .filter(([tool]) => tool.startsWith("mcp__atlas__") && !/__(search_code|read_file|find_files)$/.test(tool))
     .reduce((n, [, count]) => n + count, 0);
 
 const COMPARISONS: [ArmId, ArmId][] = [
@@ -20,6 +20,9 @@ const COMPARISONS: [ArmId, ArmId][] = [
   ["fetch-kb-told", "fetch"],
   ["fetch", "clones"],
   ["kb-only", "clones"],
+  ["kb-code", "kb-only"],
+  ["kb-code", "clones"],
+  ["kb-code", "fetch-kb-told"],
 ];
 
 export function cuts(title: string, tasks: Task[], rows: Row[]): string {

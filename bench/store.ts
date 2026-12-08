@@ -143,6 +143,26 @@ export async function prepareWorkspace(suite: Suite, manifest: StoreManifest, fo
   return dir;
 }
 
+/**
+ * Puts the clones of the suite's repositories into the store, for the arm that reads code through
+ * the MCP server: the server offers a clone only when it is the clone of the knowledge base's
+ * repository, and says which commit it is at, so these keep their `.git` folder. Each must be at
+ * the commit its knowledge base was written from. Does nothing for a clone that is already there.
+ */
+export async function prepareSources(suite: Suite, manifest: StoreManifest): Promise<void> {
+  const head = (dir: string) => run("git", ["rev-parse", "HEAD"], { cwd: dir }).then((r) => r.stdout.trim(), () => null);
+  for (const id of suite.repos) {
+    const commit = manifest.kbs.find((kb) => kb.id === id)?.commit;
+    const target = path.join(storeDir(suite), "repos", id);
+    if (existsSync(path.join(target, ".git")) && (await head(target)) === commit) continue;
+    const clone = path.resolve(ROOT, suite.source, "repos", id);
+    if ((await head(clone)) !== commit) throw new Error(`The clone of "${id}" is not at ${commit}, the commit its knowledge base was written from.`);
+    if ((await run("git", ["status", "--porcelain"], { cwd: clone })).stdout.trim()) throw new Error(`The clone of "${id}" has local changes.`);
+    rmSync(target, { recursive: true, force: true, maxRetries: 3 });
+    cpSync(clone, target, { recursive: true });
+  }
+}
+
 export interface RunningStore {
   mcpUrl: string;
   stop(): void;

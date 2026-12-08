@@ -10,7 +10,7 @@ export interface Row {
   scrubbed: number;
 }
 
-const ARM_ORDER: ArmId[] = ["closed", "clones", "kb", "kb-told", "fetch", "fetch-kb", "fetch-kb-told", "kb-only"];
+const ARM_ORDER: ArmId[] = ["closed", "clones", "kb", "kb-told", "fetch", "fetch-kb", "fetch-kb-told", "kb-only", "kb-code"];
 const ARM_LABEL: Record<ArmId, string> = {
   closed: "Closed-book",
   clones: "Clones",
@@ -20,6 +20,7 @@ const ARM_LABEL: Record<ArmId, string> = {
   "kb-told": "Clones + KB, told",
   "fetch-kb-told": "Fetch + KB, told",
   "kb-only": "KB only",
+  "kb-code": "KB + code over MCP",
 };
 
 /** The comparisons a report makes, treatment against control, where a run has both arms. */
@@ -30,6 +31,9 @@ const COMPARISONS: { treatment: ArmId; control: ArmId; title: string }[] = [
   { treatment: "kb-told", control: "clones", title: "Clones + KB, told to start with the wikis, against clones only" },
   { treatment: "fetch-kb-told", control: "fetch", title: "Nothing checked out: told to start with the wikis, against no knowledge bases" },
   { treatment: "kb-only", control: "clones", title: "The wikis and no code, against the checkouts and no wikis" },
+  { treatment: "kb-code", control: "kb-only", title: "The wikis and the code over MCP, against the wikis alone" },
+  { treatment: "kb-code", control: "clones", title: "The wikis and the code over MCP, against the checkouts and no wikis" },
+  { treatment: "kb-code", control: "fetch-kb-told", title: "The code over MCP against fetched checkouts, both told to start with the wikis" },
 ];
 
 const num = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "–");
@@ -40,7 +44,9 @@ const table = (head: string[], rows: string[][]) =>
 
 const sum = (counts: Record<string, number>, keep: (tool: string) => boolean) =>
   Object.entries(counts).reduce((total, [tool, n]) => total + (keep(tool) ? n : 0), 0);
-const kbCalls = (record: RunRecord) => sum(record.toolCalls, (tool) => tool.startsWith("mcp__atlas__"));
+/** Calls of the wiki tools; the server's tools that read code are counted apart (`cuts`). */
+const CODE_TOOLS = ["mcp__atlas__search_code", "mcp__atlas__read_file", "mcp__atlas__find_files"];
+const kbCalls = (record: RunRecord) => sum(record.toolCalls, (tool) => tool.startsWith("mcp__atlas__") && !CODE_TOOLS.includes(tool));
 const fileCalls = (record: RunRecord) => sum(record.toolCalls, (tool) => !tool.startsWith("mcp__"));
 const fetchedRepos = (record: RunRecord) => record.fetched?.length ?? 0;
 

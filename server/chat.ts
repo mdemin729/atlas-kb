@@ -1,14 +1,22 @@
 import path from "node:path";
 import type { AgentBackendId, ChatStep, ChatStreamEvent, Kb } from "../shared/types.ts";
 import { agentSelection, disposeSession, runAgent } from "./agent.ts";
-import { KB_DIR } from "./config.ts";
+import { KB_DIR, REPO_DIR } from "./config.ts";
 import { chats, kbs } from "./db.ts";
 import { writeCatalog } from "./kb.ts";
+import { isInside } from "./paths.ts";
 import { chatInstructions } from "./prompts.ts";
+import { expandScope } from "./search.ts";
+import { sourcesOf } from "./source.ts";
 
 // Question answering is the same agent with a different job: read-only access to
 // the folder of knowledge bases, no retrieval index. The agent navigates
 // CATALOG.md -> <kb>/index.md -> page, exactly as an external agent would.
+//
+// For an asker who may read code, the agent also gets the clones of the repositories in scope. The
+// pages alone lose the details an answer across repositories needs (bench/results/REPORT.md: a fifth
+// of the score); with the code to confirm them in, the pages are the map and the agent decides
+// itself when a question needs more than the map.
 
 // An answer keeps being written even if the browser tab goes away; only an explicit stop cancels it.
 const activeChats = new Map<string, { controller: AbortController; backend: AgentBackendId }>();
@@ -53,8 +61,10 @@ export async function answer(
   /**
    * `ownChoice: false` answers with the model and effort of Settings whatever the chat has stored:
    * the asker may not choose them (any more), and a chat keeps what was chosen in it.
+   * `code` lets the agent read the clones of the repositories in scope: the caller decides it from
+   * the asker's rights, before the agent starts.
    */
-  { ownChoice = true }: { ownChoice?: boolean } = {},
+  { ownChoice = true, code = false }: { ownChoice?: boolean; code?: boolean } = {},
 ): Promise<void> {
   const chat = chats.get(chatId);
   if (!chat) throw new Error("Chat not found");
@@ -67,7 +77,8 @@ export async function answer(
   const { backend, model: defaultModel, effort: defaultEffort } = agentSelection("ask");
   activeChats.set(chatId, { controller, backend });
 
-  const isFirst = chats.messages(chatId).length === 0;
+  const earlier = chats.messages(chatId);
+  const isFirst = earlier.length === 0;
   const userMessage = chats.addMessage(chatId, { role: "user", content: question });
   if (isFirst) chats.update(chatId, { title: question.replace(/\s+/g, " ").slice(0, 80) });
   send({ type: "start", messageId: userMessage.id });
@@ -80,18 +91,35 @@ export async function answer(
   let usedEffort: string | null = null;
   const started = Date.now();
 
-  const rel = (p: unknown) => {
-    if (typeof p !== "string" || !p) return "";
-    const r = path.relative(KB_DIR, path.resolve(KB_DIR, p));
-    return r.startsWith("..") ? p : r.split(path.sep).join("/");
+  /** Where a tool call went, as the asker may see it: a path in the library, or `<kb-id>/<path>` in the code. */
+  const place = (p: unknown): { text: string; code: boolean } => {
+    if (typeof p !== "string" || !p) return { text: "", code: false };
+    const full = path.resolve(KB_DIR, p);
+    const inCode = isInside(REPO_DIR, full);
+    const r = path.relative(inCode ? REPO_DIR : KB_DIR, full);
+    // A path outside both was refused; where this server keeps its data is not the asker's to see.
+    return { text: r.startsWith("..") || path.isAbsolute(r) ? path.basename(full) : r.split(path.sep).join("/"), code: inCode };
   };
 
   try {
     await writeCatalog();
+    // The clones of the repositories the chat is about: of every one, or of those its scope names
+    // and the systems in it are composed from. Only clones that exist and are what they should be.
+    const inScope = scope.length > 0 ? new Set(expandScope(scope.map((kb) => kb.id))) : null;
+    const sources = code ? await sourcesOf(all.filter((kb) => !inScope || inScope.has(kb.id))) : [];
+    // A session that has read code is not continued for an asker who may not read code (any more):
+    // what it read is still in it. The chat goes on in a new session, which has only the question.
+    const hadCode = earlier.some((message) => message.steps.some((step) => step.code));
+    const resume = sources.length === 0 && hadCode ? null : chats.session(chatId, backend);
     const result = await runAgent({
       prompt: question,
       cwd: KB_DIR,
-      instructions: chatInstructions({ scope, all }),
+      readDirs: sources.map((source) => source.dir),
+      instructions: chatInstructions({
+        scope,
+        all,
+        sources: { root: REPO_DIR, ids: sources.map((source) => source.kb.id), ahead: sources.filter((source) => !source.current).map((source) => source.kb.id) },
+      }),
       plainSystemPrompt: true,
       // A chat can pick its own model; the session is resumed with it, so it may change between questions.
       // Both belong to the backend that made them: after a switch in Settings the chat starts a new
@@ -101,7 +129,7 @@ export async function answer(
       // The same goes for the effort: the chat's own level first, then the one Settings have for Ask. The
       // backend takes the first that the model in use accepts, which is what the picker in Ask shows.
       effort: [ownChoice ? chat.effort : null, defaultEffort].filter((level): level is string => !!level),
-      resume: chats.session(chatId, backend),
+      resume,
       persistSession: true,
       maxTurns: 60,
       streamText: true,
@@ -120,14 +148,16 @@ export async function answer(
           streamed += event.text;
           send({ type: "delta", text: event.text });
         } else if (event.type === "tool") {
+          const at = place(event.path);
           const step: ChatStep = {
             tool: event.tool,
             detail:
               event.tool === "Read"
-                ? rel(event.path)
+                ? at.text
                 : event.tool === "Grep"
-                  ? `${event.pattern ?? ""}${event.path && rel(event.path) ? ` · ${rel(event.path)}` : ""}`
-                  : (event.pattern ?? ""),
+                  ? `${event.pattern ?? ""}${at.text ? ` · ${at.text}` : ""}`
+                  : `${event.pattern ?? ""}${at.code && at.text ? ` · ${at.text}` : ""}`,
+            ...(at.code ? { code: true } : {}),
           };
           steps.push(step);
           send({ type: "step", step });

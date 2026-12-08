@@ -130,3 +130,20 @@ test("the prompt of an open suite names no repository of the suite", () => {
     }
   }
 });
+
+test("only the arm that reads code through the MCP server is told that the code is served", () => {
+  const suite = loadSuite("hmpps");
+  const manifest: StoreManifest = { suite: suite.id, createdAt: "", atlasCommit: null, kbs: [] };
+  const task = loadTasks(suite)[0];
+  for (const arm of Object.values(ARMS)) {
+    const prompt = taskPrompt(suite, manifest, task, arm);
+    assert.equal(prompt.includes("and so is their code"), arm.id === "kb-code", arm.id);
+    // It has no checkout and is not told that it has no access to the code, which it has.
+    if (arm.id === "kb-code") assert.ok(prompt.includes("None of them is checked out in this session.") && !prompt.includes("no access to their code"));
+  }
+  assert.deepEqual(
+    Object.values(ARMS).filter((arm) => arm.code).map((arm) => arm.id),
+    ["kb-code"],
+    "every other arm declines the code tools, and is given what the recorded runs were given",
+  );
+});

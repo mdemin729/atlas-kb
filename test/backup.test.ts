@@ -468,6 +468,21 @@ test("a backup does not choose what a visitor without an account may do", async 
   assert.equal(getSettings().guestAccess, "ask", "nothing was chosen here: the default of a server on this machine, not the word of the backup");
 });
 
+test("a backup does not choose who may read the code of the repositories", async () => {
+  await seed();
+  saveSettings({ codeAccess: "everyone" });
+  const { dir } = await createBackup(path.join(out, "code"));
+
+  await seed();
+  saveSettings({ codeAccess: "off" });
+  await restoreBackup(dir, { replace: true });
+  assert.equal(getSettings().codeAccess, "off", "what was chosen here stays");
+
+  await seed();
+  await restoreBackup(dir, { replace: true });
+  assert.equal(getSettings().codeAccess, "members", "nothing was chosen here: the default, not the word of the backup");
+});
+
 test("an account the app could not read is refused before anything is replaced", async () => {
   await seedWithAccounts();
   const { dir } = await createBackup(path.join(out, "odd-accounts"));

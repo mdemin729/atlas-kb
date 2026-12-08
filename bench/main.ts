@@ -10,7 +10,7 @@ import { ARMS, taskPrompt } from "./prompt.ts";
 import { report, type Row } from "./report.ts";
 import { parseAnswer, score } from "./scoring.ts";
 import { shuffled } from "./stats.ts";
-import { prepareStore, prepareWorkspace, startStore } from "./store.ts";
+import { prepareSources, prepareStore, prepareWorkspace, startStore } from "./store.ts";
 import type { ArmId, Judgment, RunRecord, Suite } from "./types.ts";
 
 const USAGE = `Usage: npm run bench -- <command> [options]
@@ -26,7 +26,7 @@ const USAGE = `Usage: npm run bench -- <command> [options]
 Options:
   --suite <id>            suite in bench/suites (default: pilot)
   --run <name>            name of the run; records go to bench/data/runs/<suite>/<name> (default: default)
-  --arms <list>           closed, clones, kb, fetch, fetch-kb, kb-told, fetch-kb-told, kb-only (default: clones,kb)
+  --arms <list>           closed, clones, kb, fetch, fetch-kb, kb-told, fetch-kb-told, kb-only, kb-code (default: clones,kb)
   --trials <n>            trials per task and arm (default: 1)
   --tasks <list>          task ids (default: all)
   --model <id>            model of the benchmarked sessions (default: the harness's own)
@@ -112,6 +112,7 @@ export async function main(argv: string[]) {
     const manifest = await prepareStore(suite);
     const workspace = await prepareWorkspace(suite, manifest);
     mkdirSync(dir, { recursive: true });
+    if (arms.some((arm) => arm.code)) await prepareSources(suite, manifest);
     const store = arms.some((arm) => arm.mcp) ? await startStore(suite) : null;
     const limit = values["max-total"] ? Number(values["max-total"]) : Infinity;
     let spent = 0;

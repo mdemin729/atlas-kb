@@ -18,12 +18,17 @@ in `npm test` except the scoring and the statistics (`test/bench.test.ts`).
 | `fetch-kb` | on request | yes | The same with the knowledge bases: the wiki as the map of what to fetch. |
 | `kb-told`, `fetch-kb-told` | as `kb`, `fetch-kb` | yes | One sentence more in the prompt: the wikis exist, start with them. |
 | `kb-only` | no | yes | The wikis and no code: how far their content alone carries an answer. |
+| `kb-code` | no | yes, with its code tools | The wikis, and the code as the MCP server serves it (`search_code`, `read_file`, `find_files`): what an agent has that is pointed at Atlas and at nothing else. Told to start with the wikis and confirm in the code. |
 
 Model, effort, prompt, tools (`Read`, `Glob`, `Grep`; no shell, no subagents) and limits are the
 same in every arm. An arm that fetches has one tool more, `fetch_repository`, which stands for
 `git clone` at the pinned commit: it copies a checkout from the prepared workspace into the
 session's own, initially empty, working directory. The record keeps which repositories were fetched. The prompt does not mention the knowledge bases, except in the two arms that are told: those
-measure what the wikis are worth when a session uses them, the others whether it uses them at all. No settings file
+measure what the wikis are worth when a session uses them, the others whether it uses them at all. Every arm with the MCP server except `kb-code` connects to `/mcp?code=off`, which serves the five wiki tools
+and the instructions as they were before the server could serve code, so that its sessions are
+given what the recorded ones were given. For `kb-code` the clones of the suite are copied into the
+store (`repos/`, with their `.git` folders: the server offers a clone only when it is the clone of
+the knowledge base's repository). No settings file
 of the machine is loaded, so no `CLAUDE.md`, memory, hook or other MCP server is in a session; set
 `ATLAS_BENCH_SETTINGS=user` on a machine that keeps its model provider in `~/.claude/settings.json`.
 

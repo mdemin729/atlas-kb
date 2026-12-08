@@ -159,6 +159,8 @@ export interface JobEvent {
 export interface ChatStep {
   tool: string;
   detail: string;
+  /** True when the step was in the code of a repository (`<kb-id>/<path>` in `detail`), not in the pages. */
+  code?: boolean;
 }
 
 export interface ChatMessage {
@@ -247,9 +249,16 @@ export interface AppSettings {
    * this machine only lets guests ask and any other lets them do nothing.
    */
   guestAccess: GuestAccess;
+  /**
+   * Who gets answers that are checked against the code of the repositories, in Ask and over MCP:
+   * nobody, whoever is signed in (and the single user of an installation without accounts), or also
+   * a guest who may read. The pages alone are what everybody else is answered from.
+   */
+  codeAccess: CodeAccess;
 }
 
 export type GuestAccess = "off" | "read" | "ask";
+export type CodeAccess = "off" | "members" | "everyone";
 
 export interface ModelOption {
   /** What is passed to the backend: an alias such as "opus", a full model id, or "provider/model". */
@@ -347,6 +356,8 @@ export type Action =
   | "kb.read"
   /** Ask questions, in chats of one's own. */
   | "ask"
+  /** Have answers checked against the code of the repositories, and read that code over MCP. */
+  | "code.read"
   /** Choose the model and effort an answer is written with. */
   | "ask.model"
   /** See which agent backend and models are in use: what the Jobs page and a model picker show. */

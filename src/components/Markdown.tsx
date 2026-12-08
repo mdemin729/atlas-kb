@@ -45,15 +45,17 @@ function blobUrl(repo: SourceRepo, file: string, lines?: string): string {
 
 /**
  * Adds anchor ids to headings and turns inline code that names a repository file
- * (`src/app.ts:42`) into a link to that file at the commit the wiki was built from.
+ * (`src/app.ts:42`) into a link to that file at the commit the wiki was built from. A chat answer
+ * is about many repositories and names the one it means first (`orders-api/src/app.ts:42`): there
+ * the first part of the path chooses among `sourceRepos`.
  */
-function atlasRehype(options: { sourceRepo?: SourceRepo }) {
+function atlasRehype(options: { sourceRepo?: SourceRepo; sourceRepos?: Record<string, SourceRepo> }) {
   const visit = (node: HastNode, parent: HastNode | null) => {
     if (node.type === "element" && (node.tagName === "h2" || node.tagName === "h3")) {
       node.properties = { ...node.properties, id: slugifyHeading(textOf(node)) };
     }
     if (
-      options.sourceRepo &&
+      (options.sourceRepo || options.sourceRepos) &&
       node.type === "element" &&
       node.tagName === "code" &&
       parent?.tagName !== "pre" &&
@@ -62,11 +64,14 @@ function atlasRehype(options: { sourceRepo?: SourceRepo }) {
       node.children[0].type === "text"
     ) {
       const match = FILE_REF.exec(node.children[0].value ?? "");
-      if (match && (match[1].includes("/") || BARE_FILE_EXT.test(match[1])) && !match[1].startsWith("http")) {
+      const slash = match ? match[1].indexOf("/") : -1;
+      const named = match && slash > 0 && options.sourceRepos ? options.sourceRepos[match[1].slice(0, slash)] : undefined;
+      const repo = named ?? options.sourceRepo;
+      if (repo && match && (match[1].includes("/") || BARE_FILE_EXT.test(match[1])) && !match[1].startsWith("http")) {
         const original = { ...node };
         node.tagName = "a";
         node.properties = {
-          href: blobUrl(options.sourceRepo, match[1].replace(/^\.\//, ""), match[2]),
+          href: blobUrl(repo, named ? match[1].slice(slash + 1) : match[1].replace(/^\.\//, ""), match[2]),
           className: ["source-ref"],
           title: "Open in the repository at the documented commit",
         };
@@ -216,10 +221,12 @@ export interface MarkdownProps {
   /** True while the text is still arriving. */
   streaming?: boolean;
   sourceRepo?: SourceRepo;
+  /** For a chat answer: the repositories by knowledge base id, so that `<kb-id>/<path>:<line>` links to the file. Keep the object stable. */
+  sourceRepos?: Record<string, SourceRepo>;
   className?: string;
 }
 
-export const Markdown = memo(function Markdown({ children, base, streaming, sourceRepo, className }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ children, base, streaming, sourceRepo, sourceRepos, className }: MarkdownProps) {
   const { theme } = useTheme();
   const repoUrl = sourceRepo?.url;
   const repoSha = sourceRepo?.sha;
@@ -238,8 +245,8 @@ export const Markdown = memo(function Markdown({ children, base, streaming, sour
       },
     ];
     const repo = repoUrl && repoSha ? { url: repoUrl, sha: repoSha, provider: repoProvider } : undefined;
-    return [...Object.values({ ...defaultRehypePlugins, harden: hardening }), [atlasRehype, { sourceRepo: repo }]];
-  }, [base, repoUrl, repoSha, repoProvider]) as StreamdownProps["rehypePlugins"];
+    return [...Object.values({ ...defaultRehypePlugins, harden: hardening }), [atlasRehype, { sourceRepo: repo, sourceRepos }]];
+  }, [base, repoUrl, repoSha, repoProvider, sourceRepos]) as StreamdownProps["rehypePlugins"];
 
   const mermaidOptions = useMemo(
     () => ({ config: { ...mermaidThemes[theme], securityLevel: "strict" as const }, errorComponent: MermaidError }),

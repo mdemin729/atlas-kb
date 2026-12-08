@@ -10,8 +10,8 @@ Development Kit.
 | --- | --- |
 | 1. Repository knowledge bases | Pick repositories by URL or from a GitHub/GitLab connection. For each one the agent clones it, explores the code with read-only tools and writes Markdown pages with Mermaid diagrams. "Update" revises only the pages affected by new commits. You can say what a repository is and what the agent should emphasise. |
 | 2. System knowledge bases | Select several knowledge bases and compose the level above them: the system in its context, how the parts connect, integration contracts, end-to-end flows. The description follows an architecture template of your choice (C4 model, arc42 or 4+1 views). Sources and template can be changed later, and systems can be sources for larger systems. |
-| 3. Ask | A chat with an agent that reads the wikis and answers in Markdown with diagrams and links to the pages it used. Answers can be copied as Markdown. |
-| 4. Use from other agents | An MCP endpoint lets any other agent session find the wiki of the repository it is working in, search all wikis and read pages. See [Use the knowledge bases from another agent](#use-the-knowledge-bases-from-another-agent). |
+| 3. Ask | A chat with an agent that reads the wikis, confirms the details in the code of the repositories, and answers in Markdown with diagrams and links to the pages and source lines it used. Answers can be copied as Markdown. |
+| 4. Use from other agents | An MCP endpoint lets any other agent session find the wiki of the repository it is working in, search all wikis and read pages, and search and read the code behind them when it has no checkout. See [Use the knowledge bases from another agent](#use-the-knowledge-bases-from-another-agent). |
 
 The research behind the design is in [reports/knowledge-bases-from-git-repositories.md](reports/knowledge-bases-from-git-repositories.md);
 the source notes it was written from are in [research_notes/](research_notes/knowledge-bases-from-git-repositories/).
@@ -162,6 +162,12 @@ deleted. A chat belongs to whoever made it, and nobody else opens it. A guest's 
 browser and are removed a week after the last question; a guest may ask 20 questions an hour per address
 (`ATLAS_GUEST_QUESTIONS_PER_HOUR`).
 
+The code of the repositories has a switch of its own in Settings, "Source code in answers": for nobody,
+for whoever is signed in (the default; an agent with the MCP token counts as signed in, and so does the
+single user of an installation without accounts), or for every reader. It decides whether an answer in
+Ask is checked against the clones and whether the MCP endpoint offers its code tools. A page says what
+its author chose to say about a repository; the code is all of it, so think before opening it to guests.
+
 On a network address (`ATLAS_HOST`) nothing is served until the first administrator exists. The setup
 page asks for a one-time token that the server prints in its log, or set `ATLAS_ADMIN_USER` and
 `ATLAS_ADMIN_PASSWORD` before the first start. Guests are off there until an administrator allows them.
@@ -199,8 +205,9 @@ It does hold the accounts with the hashes of their passwords, so keep it where t
 Accounts are restored by one rule: an installation that has accounts keeps them. Its passwords and roles
 are not changed by a backup, an account of the backup is the account of the same name, and one that
 exists only in the backup comes back disabled until an administrator enables it. An installation without
-accounts takes the ones of the backup as they are. Either way nobody is signed in afterwards, and what
-guests may do is not taken from a backup.
+accounts takes the ones of the backup as they are. Either way nobody is signed in afterwards, and neither
+what guests may do nor who may read code is taken from a backup. Clones are not in a backup: after a
+restore answers come from the pages alone until an update has cloned a repository again.
 
 Restoring replaces the knowledge bases, jobs, chats and settings of an installation with the ones of the
 backup. An installation that has any is replaced only with `--replace`, and is backed up first (into
@@ -244,9 +251,12 @@ flowchart LR
   folder, validate the interface lists and every Mermaid diagram (the agent repairs what fails to parse),
   then swap the staging folder in. Jobs are stored, so a server that starts again takes over the ones the
   previous process left unfinished.
-- `server/chat.ts` answers questions with a read-only agent over the knowledge-base folder.
-- `server/mcp.ts` serves the knowledge bases to other agents over MCP, and `server/search.ts` keeps the
-  full-text index and the relationship graph behind it. Neither calls the model.
+- `server/chat.ts` answers questions with a read-only agent over the knowledge-base folder and, for an
+  asker who may read code, the clones of the repositories in the chat's scope (`server/source.ts` says
+  which clones those are). The pages are the map and the code is where details are confirmed: the agent
+  decides per question whether it needs more than the map.
+- `server/mcp.ts` serves the knowledge bases, and the code behind them, to other agents over MCP, and
+  `server/search.ts` keeps the full-text index and the relationship graph behind it. Neither calls the model.
 
 ### What a knowledge base is
 
@@ -312,7 +322,7 @@ where a full-text index stands in for grep.
 
 ### Use the knowledge bases from another agent
 
-The server exposes the knowledge bases at `/mcp` (MCP over Streamable HTTP, stateless, read-only), so an
+The server exposes the knowledge bases at `/mcp` (MCP over Streamable HTTP, stateless, read-only, no model calls), so an
 agent working in some repository can consult them as if they lived on another machine. For Claude Code:
 
 ```bash
@@ -342,6 +352,22 @@ have accounts of their own (see "Accounts and roles").
 
 Listings, overviews and pages name the commit and date a knowledge base was generated from, so the calling
 agent can tell when its checkout is newer than the wiki.
+
+A caller who may read code (see "Accounts and roles") gets three tools more, over the clone Atlas keeps of
+each repository. They are for an agent that has no checkout of its own: the wikis alone leave out details
+that an answer across repositories needs (in the benchmark of `bench/results` a session with the wikis
+and no code scored a fifth lower than one with the code), and these let it confirm them.
+
+| Tool | What it returns |
+| --- | --- |
+| `search_code` | Lines of one repository that match a regular expression, optionally inside a folder or for a glob of file names. |
+| `read_file` | A file of one repository with line numbers, 400 lines at a time, or the entries of a folder. A citation on a page (`src/app.ts:42`) is a path and a line to pass here. |
+| `find_files` | The files of one repository whose path matches a glob. |
+
+Every result names the commit the code is at, says so when the pages were written from another one, and
+marks where repository content begins and ends. The `.git` folder is never served. An agent that works
+in checkouts of its own does not need these tools in its context: connect it to `/mcp?code=off` and it
+gets the five wiki tools only.
 
 Search is lexical: SQLite FTS5 with BM25 ranking over page sections (split at headings of level 1-3), with
 headings weighted above body text. It needs no embedding model, so it works with any model provider. The

@@ -25,6 +25,7 @@ const RANK: Record<Role, number> = { guest: 0, member: 1, editor: 2, admin: 3 };
 const NEEDS: Record<Action, Role> = {
   "kb.read": "guest",
   ask: "guest",
+  "code.read": "member",
   account: "member",
   "ask.model": "editor",
   "agent.read": "editor",
@@ -60,7 +61,25 @@ export function can(who: Principal, action: Action): boolean {
     // Anything but the two words that allow something allows nothing.
     return access === "ask" || (action === "kb.read" && access === "read");
   }
+  // The code of the repositories is more than the pages say about it, so it has a switch of its own
+  // (Settings): for nobody, for whoever is signed in, or for every reader. Anything else is nobody.
+  if (action === "code.read") {
+    const access = getSettings().codeAccess;
+    if (access === "everyone") return can(who, "kb.read");
+    return access === "members" && who.kind !== "guest";
+  }
   return RANK[roleOf(who)] >= RANK[NEEDS[action]];
+}
+
+/**
+ * The same question for a caller of the MCP endpoint, who has no account: one that presented the
+ * installation's token is taken for someone signed in, and so is anyone on an installation without
+ * accounts; any other caller is a guest.
+ */
+export function serviceCan(action: "kb.read" | "code.read", withToken: boolean): boolean {
+  if (!withToken && users.count() > 0) return can({ kind: "guest" }, action);
+  if (action === "kb.read") return true;
+  return ["members", "everyone"].includes(getSettings().codeAccess);
 }
 
 /**
