@@ -11,11 +11,11 @@ import { deleteCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
-import type { AgentPurpose, Chat, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
+import type { AgentPurpose, Chat, Kb, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
 import { formRefusal, pageRefusal } from "./access.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
 import {
-  cookieOptions, createUser, endSession, endSessionsOf, GUEST_CHAT_MS, GUEST_COOKIE, guestCookieOptions, hashPassword, newGuest, passwordInput, prepareSetup, SESSION_COOKIE, sessionToken, setupMode, setupRefusal,
+  cookieOptions, endSession, endSessionsOf, GUEST_CHAT_MS, GUEST_COOKIE, guestCookieOptions, guestToken, hashPassword, newGuest, passwordInput, prepareSetup, SESSION_COOKIE, sessionToken, setupMode, setupRefusal,
   signIn, startSession, temporaryPassword, USERNAME, verifyPassword,
 } from "./auth.ts";
 import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
@@ -130,6 +130,30 @@ function callerAddress(c: Context): string {
 export const signInLimit = rateLimiter(20, 60_000);
 /** Questions of guests from one address. Answers cost usage, and a guest is nobody in particular. */
 export const guestQuestionLimit = rateLimiter(GUEST_QUESTIONS_PER_HOUR, 3600_000);
+/** Chats a guest's address may start: no more than it may ask questions, since a chat is for asking one. */
+export const guestChatLimit = rateLimiter(GUEST_QUESTIONS_PER_HOUR, 3600_000);
+
+/** The account behind a caller, to record who made something; null for a guest and without accounts. */
+const accountOf = (c: Context): string | null => {
+  const who = principal(c.req.raw);
+  return who.kind === "user" ? who.user.id : null;
+};
+
+/**
+ * A knowledge base as its readers get it. What it is made with is for those who make it: which
+ * connection reaches the repository, what the user told the agent, and the text of an error,
+ * which may name hosts and paths of the server. A reader learns that the last job failed.
+ */
+function shown<T extends Kb>(c: Context, kb: T): T {
+  if (can(principal(c.req.raw), "kb.manage")) return kb;
+  return { ...kb, connectionId: null, context: null, focus: null, lastError: kb.lastError ? "The last job failed." : null };
+}
+
+/** A guest's cookie lasts as long as their chats do, counted from the last time they used one. */
+function keepGuestCookie(c: Context) {
+  const token = guestToken(c.req.raw);
+  if (token && principal(c.req.raw).kind === "guest") setCookie(c, GUEST_COOKIE, token, guestCookieOptions);
+}
 /** A guest's question is shorter than one of an account: 8000 characters are a document to work through. */
 const MAX_GUEST_QUESTION = 2000;
 
@@ -218,7 +242,10 @@ app.post("/api/users", may("users.manage"), async (c) => {
   const input = z.object({ username: usernameInput, displayName: displayNameInput.optional(), role: roleInput }).parse(await c.req.json());
   if (users.credentials(input.username)) throw new HttpError(409, "This username is taken.");
   const password = temporaryPassword();
-  const user = await createUser({ ...input, password, mustChangePassword: true });
+  const passwordHash = await hashPassword(password);
+  // Asked again: the hash was awaited, and the same name may have been added meanwhile. From here to the new row nothing is awaited.
+  if (users.credentials(input.username)) throw new HttpError(409, "This username is taken.");
+  const user = users.create({ ...input, passwordHash, mustChangePassword: true });
   return c.json({ user, temporaryPassword: password }, 201);
 });
 
@@ -374,7 +401,7 @@ app.get("/api/connections/:id/repos", may("connections.list"), async (c) => {
 
 // --------------------------------------------------------------------- kbs
 
-app.get("/api/kbs", may("kb.read"), (c) => c.json(kbs.list()));
+app.get("/api/kbs", may("kb.read"), (c) => c.json(kbs.list().map((kb) => shown(c, kb))));
 
 // What the user tells the agent about a knowledge base, in their own words. Both end up in a prompt,
 // so they are bounded.
@@ -426,8 +453,9 @@ app.post("/api/kbs/repos", may("kb.manage"), async (c) => {
       branch: item.branch || null,
       context: item.context || null,
       focus: item.focus || null,
+      ownerId: accountOf(c),
     });
-    enqueue(kb, "generate");
+    enqueue(kb, "generate", accountOf(c));
     created.push(kb.id);
   }
   if (created.length === 0 && skipped.length > 0) throw new HttpError(400, skipped.map((s) => s.reason).join("; "));
@@ -482,8 +510,9 @@ app.post("/api/kbs/systems", may("kb.manage"), async (c) => {
     focus: input.focus || null,
     template: input.template,
     sources: resolveSources(input.sourceIds),
+    ownerId: accountOf(c),
   });
-  const job = enqueue(kb, "compose");
+  const job = enqueue(kb, "compose", accountOf(c));
   return c.json({ id: kb.id, jobId: job.id }, 201);
 });
 
@@ -491,7 +520,7 @@ app.get("/api/kbs/:id", may("kb.read"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   const detail: KbDetail = { ...kb, pages: await listPages(kbDir(kb.id)), usedBy: kbs.usedBy(kb.id) };
-  return c.json(detail);
+  return c.json(shown(c, detail));
 });
 
 app.get("/api/kbs/:id/page", may("kb.read"), async (c) => {
@@ -526,11 +555,11 @@ app.post("/api/kbs/:id/refresh", may("kb.manage"), async (c) => {
       // the user says the system is; with nothing said, it is left to the summary of the new index page.
       ...(context !== undefined && context !== kb.context ? { context, description: context } : {}),
     });
-    return c.json(enqueue(kbs.get(kb.id)!, "compose"));
+    return c.json(enqueue(kbs.get(kb.id)!, "compose", accountOf(c)));
   }
   // `enqueue` hands back a job that is already there, which would look like a new one to the caller.
   if (kb.activeJobId) throw new HttpError(409, "A job is already running for this knowledge base.");
-  return c.json(enqueue(kb, mode === "update" ? "update" : "generate"));
+  return c.json(enqueue(kb, mode === "update" ? "update" : "generate", accountOf(c)));
 });
 
 /**
@@ -653,6 +682,11 @@ app.post("/api/chats", may("ask"), async (c) => {
     .parse(await c.req.json().catch(() => ({})));
   allowModelChoice(c, { model, effort });
   let owner = chatOwner(principal(c.req.raw), c.req.raw);
+  if (owner && !owner.ownerId) {
+    const wait = guestChatLimit.take(callerAddress(c));
+    if (wait > 0) tooMany(c, wait, "Too many chats from this address. Sign in, or try again later.");
+    keepGuestCookie(c);
+  }
   if (owner && !owner.ownerId && !owner.guestId) {
     // A guest's first chat: from now on the browser carries what its chats are found by.
     const guest = newGuest();
@@ -706,19 +740,27 @@ app.post("/api/chats/:id/messages", may("ask"), async (c) => {
     throw new HttpError(400, `A question asked without signing in has at most ${MAX_GUEST_QUESTION} characters.`);
   }
   if (isChatBusy(chatId)) throw new HttpError(409, "An answer is already being prepared in this chat");
-  requireAgent("ask", chat.model);
+  // A chat keeps the model and effort chosen in it; they count only while its owner may choose.
+  const ownChoice = can(who, "ask.model");
+  requireAgent("ask", ownChoice ? chat.model : null);
   // Counted last: a question that is refused for another reason costs nothing and uses up nothing.
   const wait = who.kind === "guest" ? guestQuestionLimit.take(callerAddress(c)) : 0;
   if (wait > 0) tooMany(c, wait, "Too many questions from this address. Sign in, or try again later.");
+  keepGuestCookie(c);
   return streamSSE(c, async (stream) => {
     let open = true;
     // Leaving the page only stops the streaming; the answer is still finished and stored.
     stream.onAbort(() => {
       open = false;
     });
-    await answer(chatId, text, (event) => {
-      if (open) void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
-    }).catch((e) => {
+    await answer(
+      chatId,
+      text,
+      (event) => {
+        if (open) void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
+      },
+      { ownChoice },
+    ).catch((e) => {
       if (open) void stream.writeSSE({ data: JSON.stringify({ type: "error", message: (e as Error).message }) });
     });
     // Let queued writes flush before the stream closes.

@@ -349,6 +349,8 @@ const hashOf = (name: string) => `scrypt$ln=17,r=8,p=1$${Buffer.from(`salt-of-${
 const account = (username: string, role: "member" | "editor" | "admin") => users.create({ username, role, passwordHash: hashOf(username), mustChangePassword: false });
 const ownerOf = (chatId: string) => chats.owner(chatId)?.ownerId ?? null;
 const guest = "a".repeat(64);
+const addedBy = (kbId: string) => db.prepare("SELECT owner_id FROM kbs WHERE id = ?").get(kbId)!.owner_id;
+const startedBy = (jobId: string) => db.prepare("SELECT started_by FROM jobs WHERE id = ?").get(jobId)!.started_by;
 
 /** The seeded installation with accounts: an administrator, a member with a chat, and a guest's chat. */
 async function seedWithAccounts() {
@@ -358,11 +360,14 @@ async function seedWithAccounts() {
   const ofEd = chats.create([], null, "claude", null, { ownerId: ed.id, guestId: null });
   const ofGuest = chats.create([], null, "claude", null, { ownerId: null, guestId: guest });
   sessions.create("the-hash-of-a-session-token", root.id, new Date(Date.now() + 3600_000).toISOString());
+  // Who added a knowledge base and who asked for a job.
+  db.prepare("UPDATE kbs SET owner_id = ? WHERE id = 'orders'").run(root.id);
+  db.prepare("UPDATE jobs SET started_by = ? WHERE id = ?").run(ed.id, seeded.done.id);
   return { ...seeded, root, ed, ofEd, ofGuest };
 }
 
 test("accounts come back with what they made, and a restore signs nobody in", async () => {
-  const { root, ed, ofEd, ofGuest, ofClaude } = await seedWithAccounts();
+  const { root, ed, ofEd, ofGuest, ofClaude, done } = await seedWithAccounts();
   assert.equal(ownerOf(ofClaude.id), root.id, "what was asked before there were accounts is the first account's");
   const { dir, manifest } = await createBackup(path.join(out, "accounts"));
   assert.equal(manifest.records.users, 2);
@@ -379,6 +384,7 @@ test("accounts come back with what they made, and a restore signs nobody in", as
   assert.equal(users.passwordHash(root.id), hashOf("root"));
   assert.deepEqual([ownerOf(ofEd.id), ownerOf(ofClaude.id)], [ed.id, root.id]);
   assert.deepEqual(chats.owner(ofGuest.id), { ownerId: null, guestId: guest });
+  assert.deepEqual([addedBy("orders"), addedBy("shop"), startedBy(done.id)], [root.id, null, ed.id]);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()!.n, 0);
 });
 
@@ -424,6 +430,7 @@ test("an installation that has accounts keeps them: a backup makes no administra
   assert.equal(ownerOf("chatofmallory"), "mallory-id");
   assert.equal(ownerOf("chatofintruder"), root.id);
   assert.equal(ownerOf("chatofnobody"), root.id);
+  assert.deepEqual([addedBy("orders"), startedBy(before.done.id)], [root.id, before.ed.id], "and so does who added and who started what");
   assert.deepEqual(chats.owner(before.ofGuest.id), { ownerId: null, guestId: guest });
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()!.n, 0, "nobody stays signed in over a restore either");
 });

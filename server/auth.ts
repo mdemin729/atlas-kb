@@ -15,8 +15,6 @@ export const MAX_PASSWORD_LENGTH = 256;
 /** scrypt as OWASP recommends it: N = 2^17, r = 8, p = 1, which takes 128 MiB for each hash. */
 const COST = { ln: 17, r: 8, p: 1 };
 const KEY_LENGTH = 32;
-/** The largest cost a stored hash may name. A hash is data, and data must not be able to ask for all the memory. */
-const MAX_LN = 18;
 
 // A hash takes memory and a moment of a thread; a burst of sign-ins waits its turn.
 const MAX_HASHING = 4;
@@ -58,7 +56,10 @@ function parseHash(stored: string): { cost: typeof COST; salt: Buffer; key: Buff
   const match = /^ln=(\d{1,2}),r=(\d{1,2}),p=(\d)$/.exec(params ?? "");
   if (algorithm !== "scrypt" || !match || !salt || !key) return null;
   const cost = { ln: Number(match[1]), r: Number(match[2]), p: Number(match[3]) };
-  if (cost.ln < 10 || cost.ln > MAX_LN || cost.r < 1 || cost.r > 16 || cost.p < 1) return null;
+  // A hash is data (a restored backup brings its own), and data must not be able to ask for more
+  // memory or time than a hash of this app takes: no cost above the one in use, and p of 2 at most,
+  // which is the other set of parameters OWASP names.
+  if (cost.ln < 10 || cost.ln > COST.ln || cost.r < 1 || cost.r > COST.r || cost.p < 1 || cost.p > 2) return null;
   return { cost, salt: Buffer.from(salt, "base64url"), key: Buffer.from(key, "base64url") };
 }
 
@@ -199,9 +200,12 @@ const cookieValue = (request: Request, name: string): string | null => {
   return null;
 };
 
+/** The token of a guest's cookie, to set the cookie again: it lasts as long as the chats, counted from the last use. */
+export const guestToken = (request: Request): string | null => cookieValue(request, GUEST_COOKIE);
+
 /** What the chats of the guest behind a request are stored under; null for a browser that has none yet. */
 export function guestId(request: Request): string | null {
-  const token = cookieValue(request, GUEST_COOKIE);
+  const token = guestToken(request);
   return token ? hashToken(token) : null;
 }
 

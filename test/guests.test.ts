@@ -4,7 +4,7 @@ import type { AgentResult, AgentRun } from "../server/agent.ts";
 import { claudeBackend } from "../server/agents/claude.ts";
 import { GUEST_COOKIE, SESSION_COOKIE, startSession } from "../server/auth.ts";
 import { chats, db, getSettings, saveSettings, users } from "../server/db.ts";
-import { app, guestQuestionLimit, signInLimit } from "../server/index.ts";
+import { app, guestChatLimit, guestQuestionLimit, signInLimit } from "../server/index.ts";
 import { mcpRefusal } from "../server/mcp.ts";
 import type { Chat, UserRole } from "../shared/types.ts";
 
@@ -12,8 +12,10 @@ import type { Chat, UserRole } from "../shared/types.ts";
 // script in place of the backend's `run`, so a question that is let through costs nothing.
 
 let answered = 0;
+const runs: AgentRun[] = [];
 mock.method(claudeBackend, "run", async (run: AgentRun): Promise<AgentResult> => {
   answered++;
+  runs.push(run);
   run.onEvent({ type: "init", sessionId: "a-session", model: "the-default", effort: null });
   return { sessionId: "a-session", text: "An answer.", effort: null, costUsd: 0, tokens: null, numTurns: 1, durationMs: 1 };
 });
@@ -83,7 +85,10 @@ test("a guest's chats belong to their browser, which carries a cookie the databa
 
   assert.deepEqual(await listed(cookie), [id]);
   const second = await newChat(cookie);
-  assert.equal(second.response.headers.get("set-cookie"), null, "the browser has its cookie");
+  // The same cookie again, for another week: it lasts as long as the chats, counted from the last use.
+  assert.equal(second.response.headers.get("set-cookie")!.split(";")[0], cookie);
+  assert.match(second.response.headers.get("set-cookie")!, /Max-Age=604800/);
+  assert.equal((await ask(id, cookie)).headers.get("set-cookie")!.split(";")[0], cookie, "and a question renews it too");
   assert.deepEqual((await listed(cookie)).sort(), [id, second.id].sort());
 
   const another = (await newChat()).response.headers.get("set-cookie")!.split(";")[0];
@@ -163,6 +168,34 @@ test("a guest asks short questions and a limited number of them from one address
   assert.equal((await ask(mine, member, "x".repeat(2001))).status, 200);
   assert.equal(answered, before + 21);
   guestQuestionLimit.clear();
+});
+
+test("a guest's address starts no more chats in an hour than it may ask questions", async () => {
+  guestChatLimit.clear();
+  for (let n = 1; n <= 20; n++) await newChat();
+  const refused = await send("POST", "/api/chats", undefined, {});
+  assert.equal(refused.status, 429);
+  assert.ok(Number(refused.headers.get("retry-after")) > 0);
+  assert.equal((await send("POST", "/api/chats", member, {})).status, 201, "an account is not counted");
+  guestChatLimit.clear();
+});
+
+test("a model chosen in a chat counts only while the chat's owner may choose one", async () => {
+  guestQuestionLimit.clear();
+  saveSettings({ askModel: "model-of-ask", askEffort: "low" });
+  const editor = users.create({ username: "editor", role: "editor", passwordHash: "never compared", mustChangePassword: false });
+  const session = () => `${SESSION_COOKIE}=${startSession(editor.id)}`;
+  const made = await send("POST", "/api/chats", session(), { model: "a-costly-model", effort: "max" });
+  const { id } = (await made.json()) as Chat;
+  await ask(id, session());
+  assert.deepEqual([runs.at(-1)!.model, runs.at(-1)!.effort], ["a-costly-model", ["max", "low"]]);
+
+  // The editor becomes a member: the chat is still theirs and still says what was chosen in it.
+  users.update(editor.id, { role: "member" });
+  await ask(id, session());
+  assert.deepEqual([runs.at(-1)!.model, runs.at(-1)!.effort], ["model-of-ask", ["low"]], "answered with what Settings have for Ask");
+  assert.equal(chats.get(id)!.model, "a-costly-model", "the choice is kept for when they may make it again");
+  saveSettings({ askModel: "", askEffort: "" });
 });
 
 test("one address may try to sign in twenty times a minute, whatever names it tries", async () => {

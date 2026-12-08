@@ -46,6 +46,10 @@ test("a password is stored as a salted hash that names its cost, and a stored ha
   const [, , salt, key] = stored.split("$");
   assert.equal(await verifyPassword("a long password", `scrypt$ln=30,r=8,p=1$${salt}$${key}`), false, "a cost no hash of this app has");
   assert.equal(await verifyPassword("a long password", "not a hash"), false);
+  // Nor for more memory or more rounds than a hash of this app takes.
+  for (const cost of ["ln=18,r=8,p=1", "ln=17,r=16,p=1", "ln=17,r=8,p=9"]) {
+    assert.equal(await verifyPassword("a long password", `scrypt${cost}${salt}${key}`), false, cost);
+  }
 });
 
 test("without accounts, a server on this machine works as before and whoever reaches it is its administrator", async () => {
@@ -125,6 +129,10 @@ test("a new account has a temporary password and may do nothing but replace it",
   const { user, temporaryPassword } = (await created.json()) as { user: User; temporaryPassword: string };
   assert.deepEqual([user.username, user.displayName, user.role, user.mustChangePassword], ["ed", "Ed", "editor", true]);
   assert.equal((await send("POST", "/api/users", { username: "ED", role: "member" }, admin)).status, 409);
+  // The same name asked for twice at once: one account, and the other request is told the name is taken.
+  const twice = await Promise.all([1, 2].map(() => send("POST", "/api/users", { username: "twin", role: "member" }, admin)));
+  assert.deepEqual(twice.map((response) => response.status).sort(), [201, 409]);
+  assert.equal(users.list().filter((other) => other.username === "twin").length, 1);
 
   const ed = await signIn("ed", temporaryPassword);
   const editor: Principal = { kind: "user", user };

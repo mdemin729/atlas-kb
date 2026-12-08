@@ -307,8 +307,9 @@ const SHAPES = {
     updated_at: text,
     generated_at: maybe,
     last_error: maybe,
+    owner_id: maybe,
   }),
-  jobs: z.looseObject({ kb_id: text, kb_title: text, type: text, status: text, created_at: text, backend: maybe, model: maybe, effort: maybe }),
+  jobs: z.looseObject({ kb_id: text, kb_title: text, type: text, status: text, created_at: text, backend: maybe, model: maybe, effort: maybe, started_by: maybe }),
   job_events: z.looseObject({ job_id: text, seq: z.number().int(), ts: text, kind: text, message: text, tool: maybe, detail: maybe }),
   users: z.looseObject({
     username: z.string().regex(USERNAME),
@@ -367,7 +368,8 @@ function checkShapes(data: ArchiveData) {
  */
 function settle(data: ArchiveData, manifest: BackupManifest) {
   checkShapes(data);
-  const here = archive.dump();
+  // Only what this installation decides for itself whatever a backup says: its accounts and one setting.
+  const here = archive.dump(["users", "settings"]);
   const pagesOf = new Map(manifest.kbs.map((kb) => [kb.id, Object.keys(kb.files).filter((file) => file !== "kb.json").length]));
   const seen = new Set<string>();
   const withoutConnection: string[] = [];
@@ -484,6 +486,11 @@ function settleAccounts(data: ArchiveData, here: ArchiveData, manifest: BackupMa
     }
     data.users = kept;
   }
+
+  // Who added a knowledge base and who asked for a job follow their accounts; where the account is not restored, nobody did.
+  const account = (id: unknown) => (typeof id === "string" ? (becomes.get(id) ?? null) : null);
+  for (const kb of data.kbs) kb.owner_id = account(kb.owner_id);
+  for (const job of data.jobs) job.started_by = account(job.started_by);
 
   // A chat nobody would find again goes to the oldest administrator who can sign in, as the chats
   // made before there were accounts went to the first account.

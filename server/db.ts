@@ -64,7 +64,9 @@ db.exec(`
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     generated_at TEXT,
-    last_error TEXT
+    last_error TEXT,
+    -- The account that added it; empty when it was added before accounts existed.
+    owner_id TEXT
   );
 
   CREATE TABLE IF NOT EXISTS jobs (
@@ -85,7 +87,9 @@ db.exec(`
     starts INTEGER NOT NULL DEFAULT 0,
     backend TEXT,
     model TEXT,
-    effort TEXT
+    effort TEXT,
+    -- The account that asked for the job.
+    started_by TEXT
   );
   CREATE INDEX IF NOT EXISTS jobs_kb ON jobs(kb_id, created_at);
 
@@ -185,6 +189,8 @@ ensureColumn("chats", "effort", "TEXT");
 ensureColumn("chat_messages", "effort", "TEXT");
 ensureColumn("jobs", "starts", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("chats", "owner_id", "TEXT");
+ensureColumn("kbs", "owner_id", "TEXT");
+ensureColumn("jobs", "started_by", "TEXT");
 ensureColumn("chats", "guest_id", "TEXT");
 for (const column of ["backend", "model", "effort"]) ensureColumn("jobs", column, "TEXT");
 for (const table of ["jobs", "chat_messages"]) {
@@ -284,14 +290,14 @@ const ARCHIVE = {
   kbs: {
     fields: [
       "id", "kind", "title", "description", "status", "repo_url", "provider", "connection_id", "branch", "commit_sha",
-      "sources", "focus", "template", "page_count", "created_at", "updated_at", "generated_at", "last_error", "context",
+      "sources", "focus", "template", "page_count", "created_at", "updated_at", "generated_at", "last_error", "context", "owner_id",
     ],
     order: "id",
   },
   jobs: {
     fields: [
       "id", "kb_id", "kb_title", "type", "status", "created_at", "started_at", "finished_at", "error", "cost_usd",
-      "input_tokens", "output_tokens", "num_turns", "summary", "starts", "backend", "model", "effort",
+      "input_tokens", "output_tokens", "num_turns", "summary", "starts", "backend", "model", "effort", "started_by",
     ],
     order: "created_at, rowid",
   },
@@ -320,12 +326,17 @@ export type ArchiveData = Record<ArchiveEntity, ArchiveRecord[]>;
 export const ARCHIVE_ENTITIES = Object.keys(ARCHIVE) as ArchiveEntity[];
 
 export const archive = {
-  /** Every record of every entity, as they were at one moment, whatever is written meanwhile. */
-  dump(): ArchiveData {
+  /**
+   * Every record of every entity, as they were at one moment, whatever is written meanwhile. With
+   * `only`, the records of those entities and none of the others: a reader that wants the accounts
+   * does not have to hold every line of every job log for them.
+   */
+  dump(only?: ArchiveEntity[]): ArchiveData {
     db.exec("BEGIN");
     try {
       return Object.fromEntries(
         ARCHIVE_ENTITIES.map((entity) => {
+          if (only && !only.includes(entity)) return [entity, []];
           const { fields, order } = ARCHIVE[entity];
           return [entity, db.prepare(`SELECT ${fields.join(", ")} FROM ${entity} ORDER BY ${order}`).all() as ArchiveRecord[]];
         }),
@@ -480,6 +491,8 @@ export interface NewKb {
   context?: string | null;
   focus?: string | null;
   template?: ArchTemplate | null;
+  /** The account that adds it. */
+  ownerId?: string | null;
 }
 
 const KB_COLUMNS: Record<string, string> = {
@@ -524,8 +537,8 @@ export const kbs = {
   create(input: NewKb): Kb {
     const ts = now();
     db.prepare(
-      `INSERT INTO kbs (id, kind, title, description, repo_url, provider, connection_id, branch, sources, context, focus, template, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO kbs (id, kind, title, description, repo_url, provider, connection_id, branch, sources, context, focus, template, created_at, updated_at, owner_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.id,
       input.kind,
@@ -541,6 +554,7 @@ export const kbs = {
       input.template ?? null,
       ts,
       ts,
+      input.ownerId ?? null,
     );
     return kbs.get(input.id)!;
   },
@@ -616,14 +630,15 @@ export const jobs = {
       .get(kbId) as Row | undefined;
     return r ? toJob(r) : null;
   },
-  create(kbId: string, kbTitle: string, type: JobType): Job {
+  create(kbId: string, kbTitle: string, type: JobType, startedBy: string | null = null): Job {
     const id = newId();
-    db.prepare("INSERT INTO jobs (id, kb_id, kb_title, type, status, created_at) VALUES (?, ?, ?, ?, 'queued', ?)").run(
+    db.prepare("INSERT INTO jobs (id, kb_id, kb_title, type, status, created_at, started_by) VALUES (?, ?, ?, ?, 'queued', ?, ?)").run(
       id,
       kbId,
       kbTitle,
       type,
       now(),
+      startedBy,
     );
     return jobs.get(id)!;
   },

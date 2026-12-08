@@ -116,8 +116,10 @@ Makes it safe to put the demo on a network address and to show it to people who 
 - **L1-8 Private chats.** A chat belongs to its creator. A guest's chats belong to an anonymous
   browser cookie and expire after 7 days. Nobody lists or opens another's chat. Chats that exist
   when accounts are turned on go to the first administrator.
-- **L1-9 Guest access.** One setting: off, read, read and ask. With "ask", a limit of questions per
-  address per hour (20, `ATLAS_GUEST_QUESTIONS_PER_HOUR`) and a prompt length cap (2000 characters).
+- **L1-9 Guest access.** One setting: off, read, read and ask. With "ask", a limit of questions and
+  of new chats per address per hour (20, `ATLAS_GUEST_QUESTIONS_PER_HOUR`) and a prompt length cap
+  (2000 characters). A reader gets a knowledge base without what it is made with: its connection,
+  the notes for the agent and the text of an error are for those who may change it.
   The address is the one of the connection, so behind a reverse proxy all guests share one allowance. Default: as today on loopback, off beyond loopback.
 - **L1-10 MCP.** Unchanged in form: `ATLAS_MCP_TOKEN` or open on loopback. It serves what a guest
   may read, and with guest access off it serves only a caller with the token.
