@@ -1,6 +1,7 @@
 # Access control: requirements and roadmap
 
-Status: proposal, nothing here is implemented. Written in December 2026 from a survey of the code,
+Status: level 1 is under way. Done: accounts, sessions, the policy module and a role on every route
+(steps 1 and 2 of section 5). Everything else is a proposal. Written in December 2026 from a survey of the code,
 of comparable products and of current practice for password sign-in.
 
 ## 1. Where Atlas is today
@@ -69,7 +70,8 @@ the name and the meaning stay.
 | Add repositories, compose, update, edit notes, delete, cancel a job | no | no | yes | yes |
 | List connections and the repositories behind one | no | no | yes (no tokens, as now) | yes |
 | Add, import or remove a connection | no | no | no | yes |
-| Settings: backend, models, effort, concurrency, model check | no | no | no | yes |
+| See the backend, models and settings in use (the Jobs page, a model picker) | no | no | yes | yes |
+| Change settings: backend, models, effort, concurrency; run the model check | no | no | no | yes |
 | Storage path and other facts about the server | no | no | no | yes |
 | Users: create, role, disable, reset password | no | no | no | yes |
 | Change own password, sign out everywhere | – | yes | yes | yes |
