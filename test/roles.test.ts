@@ -132,6 +132,25 @@ test("choosing the model or the effort of a chat is not for a guest or a member"
   assert.equal((await send("POST", "/api/chats", cookies.editor, { model: "a-costly-model" })).status, 201);
 });
 
+test("a reader gets a knowledge base without what it is made with", async () => {
+  kbs.create({ id: "billing", kind: "repo", title: "billing", repoUrl: "https://git.test/acme/billing", context: "The billing backend.", focus: "Refunds.", connectionId: "a-connection" });
+  kbs.update("billing", { lastError: "fatal: unable to access 'https://git.internal/acme/billing': Could not resolve host" });
+  type Seen = { connectionId: string | null; context: string | null; focus: string | null; lastError: string | null; repoUrl: string };
+  const seen = async (role: Role, url: string) => {
+    const body = (await (await send("GET", url, cookies[role])).json()) as Seen | Seen[];
+    const kb = Array.isArray(body) ? body[0] : body;
+    return [kb.connectionId, kb.context, kb.focus, kb.lastError, kb.repoUrl];
+  };
+  for (const url of ["/api/kbs", "/api/kbs/billing"]) {
+    for (const role of ["guest", "member"] as const) {
+      assert.deepEqual(await seen(role, url), [null, null, null, "The last job failed.", "https://git.test/acme/billing"], `${url} as ${role}`);
+    }
+    assert.deepEqual((await seen("editor", url)).slice(0, 3), ["a-connection", "The billing backend.", "Refunds."], url);
+    assert.match((await seen("editor", url))[3]!, /git\.internal/);
+  }
+  kbs.remove("billing");
+});
+
 test("a page is read through its knowledge base, and one that does not exist has no pages", async () => {
   assert.equal((await send("GET", "/api/kbs/..%2F..%2Fstaging/page?path=index.md")).status, 404);
   assert.equal((await send("GET", "/api/kbs/nothing/page")).status, 404);

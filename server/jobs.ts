@@ -81,10 +81,11 @@ function emit(jobId: string, ev: Omit<JobEvent, "seq" | "ts">) {
   bus.emit(jobId, jobs.addEvent(jobId, ev));
 }
 
-export function enqueue(kb: Kb, type: JobType): Job {
+/** `startedBy` is the account that asked for the job; null on an installation without accounts. */
+export function enqueue(kb: Kb, type: JobType, startedBy: string | null = null): Job {
   const existing = jobs.activeForKb(kb.id);
   if (existing) return existing;
-  const job = jobs.create(kb.id, kb.title, type);
+  const job = jobs.create(kb.id, kb.title, type, startedBy);
   kbs.update(kb.id, { status: "queued", lastError: null });
   emit(job.id, { kind: "info", message: "Job queued" });
   queue.push(job.id);

@@ -34,6 +34,10 @@ export const MCP_TOKEN = process.env.ATLAS_MCP_TOKEN?.trim() || undefined;
  */
 export const ADMIN_USER = process.env.ATLAS_ADMIN_USER?.trim() || undefined;
 export const ADMIN_PASSWORD = process.env.ATLAS_ADMIN_PASSWORD || undefined;
+// An agent backend inherits the environment of the server, and what it reads is untrusted. The
+// password of an account has no place there, so it is taken out as soon as it has been read.
+delete process.env.ATLAS_ADMIN_USER;
+delete process.env.ATLAS_ADMIN_PASSWORD;
 /** Marks the session cookie `Secure`. Set it when the app is reached over HTTPS (behind a proxy that ends TLS). */
 export const SECURE_COOKIES = process.env.ATLAS_SECURE_COOKIES === "1";
 
