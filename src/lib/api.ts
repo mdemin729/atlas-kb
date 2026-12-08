@@ -12,9 +12,12 @@ import type {
   Kb,
   KbDetail,
   KbPage,
+  Me,
   ModelList,
   RemoteRepo,
   SystemInfo,
+  User,
+  UserRole,
 } from "@shared/types";
 
 export class ApiError extends Error {
@@ -24,6 +27,13 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
+
+/**
+ * Called when the server asks to sign in for something the page thought it could do: the session
+ * ended, or the account was signed out elsewhere. The app asks again who it is (see lib/access.ts).
+ */
+let onSignedOut: () => void = () => {};
+export const whenSignedOut = (listener: () => void) => void (onSignedOut = listener);
 
 async function http<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -38,12 +48,26 @@ async function http<T>(method: string, url: string, body?: unknown): Promise<T> 
     } catch {
       // not JSON: keep the status line
     }
+    if (res.status === 401 && !url.startsWith("/api/auth/")) onSignedOut();
     throw new ApiError(res.status, message);
   }
   return (await res.json()) as T;
 }
 
 export const api = {
+  me: () => http<Me>("GET", "/api/auth/me"),
+  /** Makes the first administrator; `token` is the one of the server log, asked for on a network address. */
+  setup: (input: { username: string; password: string; token?: string }) => http<Me>("POST", "/api/auth/setup", input),
+  signIn: (username: string, password: string) => http<Me>("POST", "/api/auth/login", { username, password }),
+  signOut: (everywhere = false) => http<{ ok: boolean }>("POST", "/api/auth/logout", { everywhere }),
+  changePassword: (current: string, password: string) => http<Me>("POST", "/api/auth/password", { current, password }),
+  users: () => http<User[]>("GET", "/api/users"),
+  /** The temporary password is in this answer and nowhere afterwards. */
+  addUser: (input: { username: string; displayName?: string; role: UserRole }) =>
+    http<{ user: User; temporaryPassword: string }>("POST", "/api/users", input),
+  updateUser: (id: string, patch: { role?: UserRole; displayName?: string; disabled?: boolean }) => http<User>("PATCH", `/api/users/${id}`, patch),
+  resetPassword: (id: string) => http<{ user: User; temporaryPassword: string }>("POST", `/api/users/${id}/reset-password`),
+
   system: () => http<SystemInfo>("GET", "/api/system"),
   agentCheck: (purpose: AgentPurpose) => http<AgentCheck>("POST", "/api/system/agent-check", { purpose }),
   /** `refresh` makes the backend ask its provider again instead of answering from what it remembers. */
@@ -114,6 +138,7 @@ export async function streamChat(
     } catch {
       // keep the status line
     }
+    if (res.status === 401) onSignedOut();
     throw new ApiError(res.status, message);
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

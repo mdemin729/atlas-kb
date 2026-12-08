@@ -1,24 +1,29 @@
-import { Activity, Library, MessagesSquare, Moon, Search, Settings2, Sun } from "lucide-react";
+import { Activity, Library, Lock, MessagesSquare, Moon, Search, Settings2, Sun } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useState } from "react";
-import { NavLink, Route, Routes, useLocation } from "react-router";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import type { Action } from "@shared/types";
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
+import { AccountMenu } from "./components/AccountMenu";
 import { SidebarKbs } from "./components/SidebarKbs";
-import { PanelToggle, Tooltip } from "./components/ui";
+import { Button, EmptyState, PanelToggle, Spinner, Tooltip } from "./components/ui";
+import { useCan, useMe } from "./lib/access";
 import { usePersistentFlag } from "./lib/hooks";
 import { useJobs } from "./lib/queries";
 import { useTheme } from "./lib/theme";
 import { cn } from "./lib/utils";
+import { SetupPage, SignInPage, TemporaryPasswordPage } from "./pages/AccessPages";
 import { ChatPage } from "./pages/ChatPage";
 import { HomePage } from "./pages/HomePage";
 import { JobsPage } from "./pages/JobsPage";
 import { KbPage } from "./pages/KbPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
-const NAV = [
-  { to: "/", label: "Knowledge bases", icon: Library, end: true },
-  { to: "/chat", label: "Ask", icon: MessagesSquare, end: false },
-  { to: "/jobs", label: "Jobs", icon: Activity, end: false },
-  { to: "/settings", label: "Settings", icon: Settings2, end: false },
+/** The sections of the app, each with what its page needs of the caller; one they may not open is not in the menu. */
+const NAV: { to: string; label: string; icon: typeof Library; end: boolean; needs: Action }[] = [
+  { to: "/", label: "Knowledge bases", icon: Library, end: true, needs: "kb.read" },
+  { to: "/chat", label: "Ask", icon: MessagesSquare, end: false, needs: "ask" },
+  { to: "/jobs", label: "Jobs", icon: Activity, end: false, needs: "jobs.read" },
+  { to: "/settings", label: "Settings", icon: Settings2, end: false, needs: "settings.manage" },
 ];
 
 function Logo({ compact }: { compact?: boolean }) {
@@ -48,6 +53,7 @@ function Logo({ compact }: { compact?: boolean }) {
  */
 function Sidebar() {
   const { data: jobs = [] } = useJobs();
+  const { data: me } = useMe();
   const { theme, toggle } = useTheme();
   const [collapsed, setCollapsed] = usePersistentFlag("atlas.sidebar.rail");
   const [focusRequest, setFocusRequest] = useState(0);
@@ -100,7 +106,7 @@ function Sidebar() {
           <PanelToggle collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} what="the sidebar" side="right" />
         </div>
         <nav className={cn("grid gap-0.5", !collapsed && "px-3")}>
-          {NAV.map((item) => {
+          {NAV.filter((item) => me?.can.includes(item.needs)).map((item) => {
             const link = (
               <NavLink
                 key={item.to}
@@ -161,10 +167,13 @@ function Sidebar() {
           <SidebarKbs focusRequest={focusRequest} />
         </div>
         {collapsed ? (
-          <div className="mt-auto pb-2">{themeButton}</div>
+          <div className="mt-auto grid justify-items-center gap-1 pb-2">
+            <AccountMenu compact />
+            {themeButton}
+          </div>
         ) : (
-          <div className="flex items-center justify-between border-t px-4 py-2.5">
-            <span className="text-[11px] text-muted-foreground">Local proof of concept</span>
+          <div className="flex items-center justify-between gap-2 border-t py-2 pl-2 pr-4">
+            <AccountMenu compact={false} />
             {themeButton}
           </div>
         )}
@@ -173,7 +182,50 @@ function Sidebar() {
   );
 }
 
+/** A page for those who may open it; for anyone else, what to do about it. */
+function Only({ needs, children }: { needs: Action; children: ReactNode }) {
+  const allowed = useCan(needs);
+  const { data: me } = useMe();
+  if (allowed) return children;
+  return (
+    <div className="grid h-full place-items-center px-6">
+      <EmptyState
+        icon={<Lock />}
+        title={me?.user ? "This page is not for your role" : "Sign in to open this page"}
+        action={
+          me?.user ? undefined : (
+            <Link to="/signin">
+              <Button variant="primary">Sign in</Button>
+            </Link>
+          )
+        }
+      >
+        {me?.user ? "An administrator of this installation can change what your account may do." : "It needs an account of this installation."}
+      </EmptyState>
+    </div>
+  );
+}
+
 export function App() {
+  const { data: me, error } = useMe();
+  const location = useLocation();
+  if (!me) {
+    return (
+      <div className="grid h-full place-items-center text-sm text-muted-foreground">
+        {error ? `The Atlas server does not answer: ${error.message}` : <Spinner className="size-6" />}
+      </div>
+    );
+  }
+  // Before the caller is anyone to the server, there is one thing to do and no app around it.
+  if (me.setup === "token") return <SetupPage />;
+  if (me.user?.mustChangePassword) return <TemporaryPasswordPage />;
+  const asksToSignIn = location.pathname === "/signin";
+  if (me.accounts && !me.user && (asksToSignIn || !me.can.includes("kb.read"))) return <SignInPage canBrowse={me.can.includes("kb.read")} />;
+  if (asksToSignIn) return <Navigate to="/" replace />;
+  return <Shell />;
+}
+
+function Shell() {
   const location = useLocation();
   // Animate between sections, but not between pages of the same knowledge base or chat.
   const parts = location.pathname.split("/");
@@ -194,10 +246,10 @@ export function App() {
             <Routes location={location}>
               <Route path="/" element={<HomePage />} />
               <Route path="/kb/:kbId/*" element={<KbPage />} />
-              <Route path="/chat" element={<ChatPage />} />
-              <Route path="/chat/:chatId" element={<ChatPage />} />
-              <Route path="/jobs" element={<JobsPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/chat" element={<Only needs="ask"><ChatPage /></Only>} />
+              <Route path="/chat/:chatId" element={<Only needs="ask"><ChatPage /></Only>} />
+              <Route path="/jobs" element={<Only needs="jobs.read"><JobsPage /></Only>} />
+              <Route path="/settings" element={<Only needs="settings.manage"><SettingsPage /></Only>} />
             </Routes>
           </motion.div>
         </AnimatePresence>

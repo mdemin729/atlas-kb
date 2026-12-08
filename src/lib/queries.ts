@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { JobEvent, JobStatus } from "@shared/types";
+import { useCan } from "./access";
 import { api } from "./api";
 
 // Server state lives in TanStack Query. Lists poll faster while something is running,
@@ -23,19 +24,24 @@ export function useKb(id: string | undefined) {
   });
 }
 
+// A list the caller may not read is not asked for: it stays empty, and what is built on it is not shown.
+
 export function useJobs() {
+  const allowed = useCan("jobs.read");
   return useQuery({
     queryKey: ["jobs"],
     queryFn: api.jobs,
+    enabled: allowed,
     refetchInterval: (query) =>
       query.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 2500 : 20_000,
   });
 }
 
-export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: api.connections });
-export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: api.settings });
-export const useSystem = () => useQuery({ queryKey: ["system"], queryFn: api.system, staleTime: 60_000 });
-export const useChats = () => useQuery({ queryKey: ["chats"], queryFn: api.chats });
+export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: api.connections, enabled: useCan("connections.list") });
+export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: api.settings, enabled: useCan("agent.read") });
+export const useSystem = () => useQuery({ queryKey: ["system"], queryFn: api.system, staleTime: 60_000, enabled: useCan("agent.read") });
+export const useChats = () => useQuery({ queryKey: ["chats"], queryFn: api.chats, enabled: useCan("ask") });
+export const useUsers = () => useQuery({ queryKey: ["users"], queryFn: api.users, enabled: useCan("users.manage") });
 
 /** The models the active agent backend offers on this machine. The list changes only with the backend. */
 export function useModels() {

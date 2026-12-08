@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, CheckCircle2, CircleAlert, FolderOpen, KeyRound, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Bot, CheckCircle2, CircleAlert, FolderOpen, KeyRound, Plug, Plus, RefreshCw, ShieldCheck, Trash2, UsersRound } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { AgentCheck, AgentPurpose, AppSettings, Connection } from "@shared/types";
+import { AccessSettings } from "@/components/AccessSettings";
 import { Github, Gitlab } from "@/components/icons";
 import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -594,6 +595,10 @@ export function SettingsPage() {
               </div>
             ))}
           </div>
+        </Section>
+
+        <Section icon={<UsersRound />} title="Access" description="Who may use this installation, and what each of them may do.">
+          <AccessSettings />
         </Section>
 
         <Section icon={<FolderOpen />} title="Storage" description="Everything Atlas produces lives in one folder: knowledge bases as Markdown files, local clones, and a small SQLite database for jobs and chats.">

@@ -341,6 +341,33 @@ export interface User {
   createdAt: string;
 }
 
+/** What a caller can be allowed to do. The server decides (server/policy.ts); the page only shows and hides by it. */
+export type Action =
+  /** Read knowledge bases, search them and follow their relationships. */
+  | "kb.read"
+  /** Ask questions, in chats of one's own. */
+  | "ask"
+  /** Choose the model and effort an answer is written with. */
+  | "ask.model"
+  /** See which agent backend and models are in use: what the Jobs page and a model picker show. */
+  | "agent.read"
+  /** See jobs and their logs, which narrate a repository. */
+  | "jobs.read"
+  /** Add repositories, compose systems, update, edit notes, delete, cancel a job. */
+  | "kb.manage"
+  /** See which connections exist and the repositories behind one. */
+  | "connections.list"
+  /** Add and remove connections, which hold access tokens. */
+  | "connections.manage"
+  /** Agent backend, models, effort, concurrency, the model check. */
+  | "settings.manage"
+  /** Facts about the server and its storage. */
+  | "system.read"
+  /** Create accounts, change roles, disable, reset passwords. */
+  | "users.manage"
+  /** Change one's own password and end one's own sessions. */
+  | "account";
+
 /** Who the server takes the caller for. */
 export interface Me {
   user: User | null;
@@ -355,4 +382,6 @@ export interface Me {
    * listens on this machine only, "token" when the one-time token of the server log is asked for.
    */
   setup: "open" | "token" | null;
+  /** What this caller may do. The page offers nothing else; the server refuses it anyway. */
+  can: Action[];
 }

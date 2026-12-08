@@ -49,7 +49,10 @@ test("a password is stored as a salted hash that names its cost, and a stored ha
 });
 
 test("without accounts, a server on this machine works as before and whoever reaches it is its administrator", async () => {
-  assert.deepEqual(await me(), { user: null, role: "admin", accounts: false, setup: "open" });
+  const first = await me();
+  assert.deepEqual([first.user, first.role, first.accounts, first.setup], [null, "admin", false, "open"]);
+  assert.equal(first.can.includes("settings.manage"), true);
+  assert.equal(first.can.includes("users.manage"), false, "there are no accounts to manage yet");
   assert.equal((await send("GET", "/api/settings")).status, 200);
 
   const local: Principal = { kind: "local" };
@@ -84,6 +87,7 @@ test("the setup makes the first administrator once and signs them in", async () 
   const who = await me(cookie);
   assert.deepEqual([who.user?.username, who.role, who.accounts, who.setup], ["root", "admin", true, null]);
   assert.deepEqual([(await me()).role, (await me()).user], ["guest", null], "without the cookie nobody is signed in any more");
+  assert.deepEqual((await me()).can.sort(), ["ask", "kb.read"], "what the page offers a guest is what the server allows one");
 
   assert.equal((await send("POST", "/api/auth/setup", { username: "second", password: ADMIN_PASSWORD })).status, 403);
   assert.equal(users.count(), 1);
