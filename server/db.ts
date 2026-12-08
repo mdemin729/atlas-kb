@@ -18,6 +18,8 @@ import type {
   KbStatus,
   Provider,
   TokenUsage,
+  User,
+  UserRole,
 } from "../shared/types.ts";
 import { DB_PATH } from "./config.ts";
 
@@ -134,6 +136,29 @@ db.exec(`
     event TEXT NOT NULL,
     PRIMARY KEY (session_id, event_id)
   );
+
+  -- Who may sign in (server/auth.ts). An account is disabled, never deleted: what it made keeps its owner.
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    password_hash TEXT,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    disabled_at TEXT,
+    created_at TEXT NOT NULL,
+    password_changed_at TEXT
+  );
+
+  -- A browser that is signed in. The cookie holds a random token; only its hash is here.
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 `);
 
 type Row = Record<string, any>;
@@ -792,4 +817,102 @@ export const chats = {
     );
     return toMessage(db.prepare("SELECT * FROM chat_messages WHERE id = ?").get(id) as Row);
   },
+};
+
+// ------------------------------------------------------------------- users
+
+const toUser = (r: Row): User => ({
+  id: r.id,
+  username: r.username,
+  displayName: r.display_name,
+  role: r.role,
+  mustChangePassword: !!r.must_change_password,
+  disabledAt: r.disabled_at ?? null,
+  createdAt: r.created_at,
+});
+
+/** Thrown when a change would leave the installation without an administrator who can sign in. */
+export class LastAdminError extends Error {
+  constructor() {
+    super("This is the only administrator who can sign in. Make another one first.");
+  }
+}
+
+const enabledAdmins = () => (db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled_at IS NULL").get() as Row).n as number;
+
+export const users = {
+  count: () => (db.prepare("SELECT COUNT(*) AS n FROM users").get() as Row).n as number,
+  list: (): User[] => (db.prepare("SELECT * FROM users ORDER BY username").all() as Row[]).map(toUser),
+  get(id: string): User | null {
+    const r = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as Row | undefined;
+    return r ? toUser(r) : null;
+  },
+  /** The account of a username and its password hash, for signing in. The hash goes nowhere else. */
+  credentials(username: string): { user: User; passwordHash: string | null } | null {
+    const r = db.prepare("SELECT * FROM users WHERE username = ?").get(username.toLowerCase()) as Row | undefined;
+    return r ? { user: toUser(r), passwordHash: r.password_hash ?? null } : null;
+  },
+  passwordHash: (id: string): string | null =>
+    (db.prepare("SELECT password_hash FROM users WHERE id = ?").get(id) as Row | undefined)?.password_hash ?? null,
+  create(input: { username: string; displayName?: string; role: UserRole; passwordHash: string; mustChangePassword: boolean }): User {
+    const id = newId();
+    const ts = now();
+    db.prepare(
+      "INSERT INTO users (id, username, display_name, role, password_hash, must_change_password, created_at, password_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(id, input.username.toLowerCase(), input.displayName || input.username, input.role, input.passwordHash, input.mustChangePassword ? 1 : 0, ts, ts);
+    return users.get(id)!;
+  },
+  /**
+   * Changes a role, a name or whether the account may sign in. The last administrator who can sign
+   * in stays one: the check and the change are one step, with nothing awaited in between.
+   */
+  update(id: string, patch: { role?: UserRole; displayName?: string; disabled?: boolean }): User | null {
+    const before = users.get(id);
+    if (!before) return null;
+    const wasAdmin = before.role === "admin" && !before.disabledAt;
+    const staysAdmin = (patch.role ?? before.role) === "admin" && !(patch.disabled ?? !!before.disabledAt);
+    if (wasAdmin && !staysAdmin && enabledAdmins() <= 1) throw new LastAdminError();
+    if (patch.role !== undefined) db.prepare("UPDATE users SET role = ? WHERE id = ?").run(patch.role, id);
+    if (patch.displayName !== undefined) db.prepare("UPDATE users SET display_name = ? WHERE id = ?").run(patch.displayName, id);
+    if (patch.disabled !== undefined && patch.disabled !== !!before.disabledAt) {
+      db.prepare("UPDATE users SET disabled_at = ? WHERE id = ?").run(patch.disabled ? now() : null, id);
+    }
+    return users.get(id);
+  },
+  setPassword(id: string, passwordHash: string, mustChange: boolean) {
+    db.prepare("UPDATE users SET password_hash = ?, must_change_password = ?, password_changed_at = ? WHERE id = ?").run(
+      passwordHash,
+      mustChange ? 1 : 0,
+      now(),
+      id,
+    );
+  },
+};
+
+// ---------------------------------------------------------------- sessions
+
+export interface SessionRow {
+  user: User;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+}
+
+export const sessions = {
+  create(tokenHash: string, userId: string, expiresAt: string) {
+    const ts = now();
+    db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)").run(tokenHash, userId, ts, ts, expiresAt);
+  },
+  /** A session with its user as the user is now: a role or a disabled account takes effect at once. */
+  find(tokenHash: string): SessionRow | null {
+    const r = db.prepare("SELECT * FROM sessions WHERE token_hash = ?").get(tokenHash) as Row | undefined;
+    const user = r && users.get(r.user_id);
+    return r && user ? { user, createdAt: r.created_at, lastSeenAt: r.last_seen_at, expiresAt: r.expires_at } : null;
+  },
+  touch: (tokenHash: string) => void db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(now(), tokenHash),
+  remove: (tokenHash: string) => void db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash),
+  /** Signs a user out everywhere, or everywhere but the session that is named. */
+  removeOfUser: (userId: string, exceptTokenHash = "") =>
+    void db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").run(userId, exceptTokenHash),
+  removeExpired: () => void db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(now()),
 };
