@@ -20,7 +20,7 @@ import {
 } from "./auth.ts";
 import { answer, answeringBackend, isChatBusy, removeChat, stopAnswer, updateChat } from "./chat.ts";
 import { DATA_DIR, GUEST_QUESTIONS_PER_HOUR, HOST, INSTANCE_ID, PORT, REPO_DIR, ROOT } from "./config.ts";
-import { decrypt, encrypt } from "./crypto.ts";
+import { decrypt, encrypt, keyNotes } from "./crypto.ts";
 import { chats, connections, getSettings, jobs, kbs, LastAdminError, saveSettings, users } from "./db.ts";
 import { gitVersion } from "./git.ts";
 import { cancel, enqueue, recordAgentOfOldJobs, resumeInterrupted, subscribe } from "./jobs.ts";
@@ -841,6 +841,7 @@ function startedAsServer(): boolean {
 
 // Not when a test loads this file for its routes.
 if (startedAsServer()) {
+  for (const note of keyNotes()) console.warn(note);
   // Jobs the previous server process left unfinished go on: queued ones wait their turn, interrupted ones start again.
   resumeInterrupted();
   recordAgentOfOldJobs();

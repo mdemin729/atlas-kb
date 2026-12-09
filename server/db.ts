@@ -410,6 +410,15 @@ export const connections = {
   /** The encrypted token; decrypt only at the point of use. */
   tokenEnc: (id: string): string | null =>
     (db.prepare("SELECT token_enc FROM connections WHERE id = ?").get(id) as Row | undefined)?.token_enc ?? null,
+  /** Every encrypted token with what names its connection to a person, for a change of key. */
+  tokens: (): { id: string; label: string; host: string; tokenEnc: string }[] =>
+    (db.prepare("SELECT id, label, host, token_enc FROM connections ORDER BY created_at").all() as Row[]).map((r) => ({
+      id: r.id,
+      label: r.label,
+      host: r.host,
+      tokenEnc: r.token_enc,
+    })),
+  setTokenEnc: (id: string, tokenEnc: string) => void db.prepare("UPDATE connections SET token_enc = ? WHERE id = ?").run(tokenEnc, id),
   findByHost: (host: string): Connection | null => {
     const r = db
       .prepare("SELECT * FROM connections WHERE host = ? ORDER BY created_at DESC LIMIT 1")
