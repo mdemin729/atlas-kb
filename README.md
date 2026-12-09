@@ -143,6 +143,34 @@ never returned to the browser, and handed to git through `GIT_CONFIG_*` environm
 host, so they never land in a clone's config, a URL or a process list. A token goes only to the host its
 connection was added for, whichever connection a knowledge base names.
 
+#### Keys and rotation
+
+The key that encrypts the tokens is 32 random bytes and comes from one of three places:
+
+| Source | Where the key is |
+| --- | --- |
+| `ATLAS_SECRET_KEY` | in the environment, base64 |
+| `ATLAS_SECRET_KEY_FILE` | in a file outside the data directory (a mounted secret, another volume) |
+| neither | in `data/secret.key`, generated on the first run |
+
+The generated key needs no set-up and protects a database that is copied alone, but a copy of the whole
+data directory holds the tokens and their key together; the server says so at start once a token is
+stored. To keep the key elsewhere, or to replace a key:
+
+1. Generate a key: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+2. Make it the key in use (`ATLAS_SECRET_KEY` or `ATLAS_SECRET_KEY_FILE`) and name the key it replaces
+   in `ATLAS_SECRET_KEY_PREVIOUS` (or `ATLAS_SECRET_KEY_PREVIOUS_FILE`). A key in `data/secret.key`
+   needs no naming: while that file is there it still reads what it encrypted.
+3. Restart the server. It reads every token as before and encrypts new ones with the new key.
+4. Run `npm run admin -- rotate-key`. It puts every stored token under the key in use and says how
+   many it rewrote and which connections it could not read.
+5. Remove `ATLAS_SECRET_KEY_PREVIOUS`, and delete `data/secret.key` if the key was moved out of it.
+
+Every stored token names the key it was encrypted with, so a missing key is reported by name instead of
+as a failed clone: at start the server lists the connections whose token it cannot read. Those need the
+earlier key in `ATLAS_SECRET_KEY_PREVIOUS`, or the token entered again in Settings. A backup holds
+neither tokens nor a key, so connections are always entered again after a restore elsewhere.
+
 ### Accounts and roles
 
 A fresh installation has no accounts. While it listens on `127.0.0.1`, whoever reaches it is its single
@@ -177,6 +205,7 @@ Set `ATLAS_SECURE_COOKIES=1` when the app is reached over HTTPS.
 npm run admin -- list             # the accounts
 npm run admin -- reset <name>     # a new temporary password, when one is lost
 npm run admin -- create <name>    # a new administrator, when nobody can sign in
+npm run admin -- rotate-key       # re-encrypt the stored access tokens with the key in use
 ```
 
 Every knowledge base is visible to everyone who may read at all. Visibility per knowledge base, teams and

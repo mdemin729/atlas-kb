@@ -18,6 +18,7 @@ only what you would otherwise get wrong.
 | Back up the installation into a new folder (the server may run) | `npm run backup -- [folder]` |
 | Restore a backup (stop the server first) | `npm run restore -- <folder> [--replace]` |
 | List accounts, reset a password, make an administrator (no server needed) | `npm run admin -- list \| reset <name> \| create <name>` |
+| Re-encrypt the stored access tokens with the key in use | `npm run admin -- rotate-key` |
 | Build the web app into `dist/` | `npm run build` |
 | Serve API plus the built web app on :4317 | `npm start` |
 
@@ -34,7 +35,7 @@ starts the server only when node is started with it), who may call the API and t
 (`test/access.test.ts`, `test/mcp.test.ts`), accounts and what each role may ask of every route
 (`test/auth.test.ts`, `test/roles.test.ts`), whose a chat is and what a guest may do
 (`test/guests.test.ts`), which clones count as code and who is given them in Ask and over MCP
-(`test/code.test.ts`), and backup and restore (`test/backup.test.ts`, where every
+(`test/code.test.ts`), how access tokens are encrypted and their key replaced (`test/crypto.test.ts`), and backup and restore (`test/backup.test.ts`, where every
 case restores a backup into the installation it was made of).
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
@@ -182,6 +183,12 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   reach git only through `GIT_CONFIG_*` environment variables — never in a URL, a command line or a clone's
   config. A token goes only to the host its connection was made for: take the connection of a repository
   from `connections.forHost`, never from `connections.get` with the id a knowledge base or a request names.
+  Where the key comes from is decided only in `server/crypto.ts`. A stored token names the key it was
+  encrypted with (`v1:<key id>:…`; a value without the prefix is from before key ids and must stay
+  readable), so a key is replaced by supplying the earlier one to read and running
+  `npm run admin -- rotate-key`. A key file the environment names is refused inside `data/`, the keys
+  are taken out of `process.env` once read (a backend inherits it), and neither a key nor a stored
+  value goes into a log or an error.
 - **The API is not for other web pages.** A session cookie acts for whoever is signed in, so
   `pageRefusal` in `server/access.ts` (the Origin and Host check, shared with the MCP endpoint) and
   `formRefusal` (a request that changes something is JSON) stand before every `/api` route. Keep a new
