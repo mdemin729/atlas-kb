@@ -59,12 +59,13 @@ export async function answer(
   question: string,
   send: (event: ChatStreamEvent) => void,
   /**
-   * `ownChoice: false` answers with the model and effort of Settings whatever the chat has stored:
-   * the asker may not choose them (any more), and a chat keeps what was chosen in it.
+   * `ownModel: false` and `ownEffort: false` answer with the model and the effort of Settings
+   * whatever the chat has stored: the asker may not choose that one (any more), and a chat keeps
+   * what was chosen in it.
    * `code` lets the agent read the clones of the repositories in scope: the caller decides it from
    * the asker's rights, before the agent starts.
    */
-  { ownChoice = true, code = false }: { ownChoice?: boolean; code?: boolean } = {},
+  { ownModel = true, ownEffort = true, code = false }: { ownModel?: boolean; ownEffort?: boolean; code?: boolean } = {},
 ): Promise<void> {
   const chat = chats.get(chatId);
   if (!chat) throw new Error("Chat not found");
@@ -138,10 +139,10 @@ export async function answer(
       // Both belong to the backend that made them: after a switch in Settings the chat starts a new
       // session with the default model, and the new agent does not see the earlier questions.
       backend,
-      model: (ownChoice && chat.model) || defaultModel,
+      model: (ownModel && chat.model) || defaultModel,
       // The same goes for the effort: the chat's own level first, then the one Settings have for Ask. The
       // backend takes the first that the model in use accepts, which is what the picker in Ask shows.
-      effort: [ownChoice ? chat.effort : null, defaultEffort].filter((level): level is string => !!level),
+      effort: [ownEffort ? chat.effort : null, defaultEffort].filter((level): level is string => !!level),
       resume,
       persistSession: true,
       maxTurns: 60,

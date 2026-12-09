@@ -65,7 +65,8 @@ the name and the meaning stay.
 | Read knowledge bases, search, graph | if guests are allowed | yes | yes | yes |
 | Ask (own chats only) | if guests may ask, within a limit | yes | yes | yes |
 | Answers checked against the code; the code tools of MCP | only if the administrator opens code to every reader | yes, unless switched off | yes, unless switched off | yes, unless switched off |
-| Choose model and effort of a chat | no, Ask defaults | no, Ask defaults | yes | yes |
+| Choose the model of a chat | from the list in Settings, if the administrator opens it to everyone | from the list in Settings, if the administrator opens it to whoever is signed in | from the list in Settings | any model |
+| Choose the effort of a chat | no, the effort for Ask | no, the effort for Ask | no, the effort for Ask | yes |
 | See jobs and their logs | no | no | yes | yes |
 | Add repositories, compose, update, edit notes, delete, cancel a job | no | no | yes | yes |
 | List connections and the repositories behind one | no | no | yes (no tokens, as now) | yes |
@@ -85,8 +86,14 @@ Notes on the table:
   measurably worse (`bench/results`). This is a judgement as well; an installation whose Members
   must not see source switches it off. Over MCP the installation's token stands for an account.
   A restore never takes the setting from a backup.
-- The model picker in Ask is a way to spend more per answer; Members answer with the Ask defaults.
-  This is the one line of the table that is a judgement and may be relaxed.
+- The model picker in Ask is a way to spend more per answer, so what it offers is the
+  administrator's choice: a list of models per backend (`askModels`) and who picks from it
+  (`askModelChoice`: editors, whoever is signed in, everyone who may ask; action `ask.model`). An
+  empty list is no choice, and that is the default: every answer is written by the model for Ask.
+  Only who may change Settings picks any model and an effort (`ask.effort`), because they could
+  make any model the default anyway. A chat keeps what was chosen in it, and the choice is checked
+  again with every question. A restore takes neither setting from a backup. Every answer shows
+  what it was written with and what it cost, and a chat the sum, to a guest as well.
 - An Editor has to list the repositories of a connection to add them, which shows private
   repository names. That is accepted at level 1 and revisited with teams (section 8).
 
@@ -256,8 +263,8 @@ Nothing is ever keyed on a username or an email, only on `users.id`.
 
 ## 8. Open decisions
 
-1. **Members and the model picker.** Proposed: Members answer with the Ask defaults. The other
-   choice is to let them pick and rely on budgets.
+1. **Members and the model picker.** Decided: the administrator lists the models a chat may pick
+   and says who picks from the list (section 2). Budgets are still to come (L2-7).
 2. **Guests by default.** Proposed: off beyond loopback until the administrator chooses.
 3. **Users in a restore.** A backup is read as untrusted input, and a backup that carries an
    administrator is a way in. Built as proposed: a restore into an installation that has users keeps those

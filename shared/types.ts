@@ -245,6 +245,14 @@ export interface AppSettings {
   askModel: string;
   /** Effort of the answers in Ask unless a chat picks its own; a level of `askModel`, independent of `effort`. */
   askEffort: string;
+  /**
+   * The models a chat may pick in place of `askModel`, in the active backend's notation. Whoever may
+   * change Settings picks any model; everyone else picks from this list, and an empty list leaves
+   * them nothing to pick.
+   */
+  askModels: string[];
+  /** Who may pick a model of `askModels` in a chat: editors and up, whoever is signed in, or also a guest who may ask. */
+  askModelChoice: AskModelChoice;
   maxConcurrentJobs: number;
   /**
    * What someone who is not signed in may do once the installation has accounts: nothing, read the
@@ -262,6 +270,15 @@ export interface AppSettings {
 
 export type GuestAccess = "off" | "read" | "ask";
 export type CodeAccess = "off" | "members" | "everyone";
+export type AskModelChoice = "editors" | "members" | "everyone";
+
+/** What the model picker of Ask offers a caller: the models they may pick, and what answers when they pick none. */
+export interface AskModels {
+  /** `resolved` is the model id a value stands for, which is how a finished answer names its model. */
+  models: { value: string; label: string; description: string; resolved: string | null }[];
+  /** The name of the model Settings have for Ask, or of the backend's default; null when unknown. */
+  defaultModel: string | null;
+}
 
 export interface ModelOption {
   /** What is passed to the backend: an alias such as "opus", a full model id, or "provider/model". */
@@ -361,8 +378,13 @@ export type Action =
   | "ask"
   /** Have answers checked against the code of the repositories, and read that code over MCP. */
   | "code.read"
-  /** Choose the model and effort an answer is written with. */
+  /**
+   * Choose the model an answer is written with: any model for whoever may change Settings, one of
+   * the models Settings list for the others the administrator lets choose.
+   */
   | "ask.model"
+  /** Choose the effort an answer is written with. */
+  | "ask.effort"
   /** See which agent backend and models are in use: what the Jobs page and a model picker show. */
   | "agent.read"
   /** See jobs and their logs, which narrate a repository. */

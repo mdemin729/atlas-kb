@@ -28,6 +28,7 @@ const NEEDS: Record<Action, Role> = {
   "code.read": "member",
   account: "member",
   "ask.model": "editor",
+  "ask.effort": "admin",
   "agent.read": "editor",
   "jobs.read": "editor",
   "kb.manage": "editor",
@@ -68,7 +69,24 @@ export function can(who: Principal, action: Action): boolean {
     if (access === "everyone") return can(who, "kb.read");
     return access === "members" && who.kind !== "guest";
   }
+  // A chat's own model is a way to spend more on an answer. Whoever may change Settings could make
+  // any model the default, so they pick any. The others pick from the list Settings have for the
+  // active backend, if the administrator lets their role choose and may ask at all; without a list
+  // there is nothing to pick. Anything but the two words that open the choice leaves it to editors.
+  if (action === "ask.model") {
+    if (can(who, "settings.manage")) return true;
+    const { askModels, askModelChoice } = getSettings();
+    if (!Array.isArray(askModels) || askModels.length === 0) return false;
+    const needs: Role = askModelChoice === "everyone" ? "guest" : askModelChoice === "members" ? "member" : "editor";
+    return RANK[roleOf(who)] >= RANK[needs] && can(who, "ask");
+  }
   return RANK[roleOf(who)] >= RANK[NEEDS[action]];
+}
+
+/** Whether a chat of this caller may be answered by this model: `ask.model`, for the model that is asked for. */
+export function mayAskWith(who: Principal, model: string): boolean {
+  if (can(who, "settings.manage")) return true;
+  return can(who, "ask.model") && getSettings().askModels.includes(model);
 }
 
 /**

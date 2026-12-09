@@ -380,8 +380,12 @@ function checkShapes(data: ArchiveData) {
   }
 }
 
-/** The settings that say who is let in. A restore never takes them from a backup. */
-const OPENING_SETTINGS = ["guestAccess", "codeAccess"];
+/**
+ * The settings that say who is let in, and who may spend more on an answer with which models. A
+ * restore never takes them from a backup, nor the copy a backend keeps of one (`askModels.<backend>`).
+ */
+const OPENING_SETTINGS = ["guestAccess", "codeAccess", "askModelChoice", "askModels"];
+const opens = (key: unknown) => OPENING_SETTINGS.includes(String(key).split(".")[0]);
 
 /**
  * Makes the records of a backup fit to be the state of this installation, and refuses the ones
@@ -451,7 +455,7 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
   data.settings = data.settings.filter((setting) => {
     if (typeof setting.key !== "string" || !/^[A-Za-z]+(\.[a-z0-9_-]+)?$/.test(setting.key)) return false;
     // What a visitor without an account may do is chosen on the installation, not by a backup: see below.
-    if (OPENING_SETTINGS.includes(setting.key)) return false;
+    if (opens(setting.key)) return false;
     let value: unknown;
     try {
       value = JSON.parse(String(setting.value));
@@ -461,10 +465,10 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
     if (setting.key === "maxConcurrentJobs") return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 8;
     return typeof value === "string" && value.length <= 200;
   });
-  // A backup must not be able to open the installation to guests, or the code of its repositories
-  // to more readers. The choices made here stay; where none was made, the default applies again and
-  // an administrator chooses.
-  data.settings.push(...here.settings.filter((setting) => OPENING_SETTINGS.includes(String(setting.key))));
+  // A backup must not be able to open the installation to guests, the code of its repositories to
+  // more readers, or costlier models to those who ask. The choices made here stay; where none was
+  // made, the default applies again and an administrator chooses.
+  data.settings.push(...here.settings.filter((setting) => opens(setting.key)));
   return { jobsStopped, sessionsDropped, withoutConnection, ...accounts };
 }
 

@@ -128,6 +128,15 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   to every `runAgent` call they make. While a chat is being answered, the backend it belongs to is the
   one that answers (`answeringBackend` in `chat.ts`), not the one in its row: the row is settled when
   the answer ends.
+- **Which model a chat may pick is the administrator's list, checked with every question.** Settings
+  keep, per backend, the models a chat may pick in place of the one for Ask (`askModels`, in
+  `PER_BACKEND`) and who picks from them (`askModelChoice`). Whoever may change Settings picks any
+  model and an effort (`ask.effort`); everyone else gets a model only through `mayAskWith` in
+  `server/policy.ts`, and an empty list is no choice, never every model. A chat keeps what was chosen
+  in it, so the route that takes a question asks again (the list and the role change in between) and
+  tells `answer` what still counts (`ownModel`, `ownEffort`). A caller without Settings learns the
+  list from `GET /api/ask/models`, which asks the backend for nothing when the caller has no choice.
+  Neither setting is ever taken from a backup.
 - **An effort level is a word of the backend, valid for one model.** Each backend lists the levels of
   each model (`ModelOption.efforts`) and applies `run.effort` only when the model in use takes it
   (`applicableEffort` in `server/agents/effort.ts`); otherwise the model runs at its own default, and

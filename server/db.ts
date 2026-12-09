@@ -206,13 +206,13 @@ export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------------------------------------------------------------- settings
 
-const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", maxConcurrentJobs: 2, guestAccess: isLoopbackOnly(HOST) ? "ask" : "off", codeAccess: "members" };
+const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", askModels: [], askModelChoice: "editors", maxConcurrentJobs: 2, guestAccess: isLoopbackOnly(HOST) ? "ask" : "off", codeAccess: "members" };
 
 /**
  * The settings that are in a backend's own words. The value of the active backend is under the plain
  * key, and the one last used with another backend is kept under `<key>.<backend>`.
  */
-const PER_BACKEND = ["model", "effort", "askModel", "askEffort"] as const;
+const PER_BACKEND = ["model", "effort", "askModel", "askEffort", "askModels"] as const;
 
 /**
  * Ask had no model and effort of its own at first: it used the ones that write the knowledge bases.
@@ -253,7 +253,7 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   );
   const before = getSettings();
-  const next = { ...patch };
+  const next: Record<string, unknown> & Partial<AppSettings> = { ...patch };
   if (next.backend && next.backend !== before.backend) {
     // A model and an effort level are written in their backend's own notation, so each backend
     // keeps its own choices, for the knowledge bases and for Ask: the current one is put aside and
@@ -262,7 +262,8 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
       stmt.run(`${key}.${before.backend}`, JSON.stringify(before[key]));
       if (next[key] !== undefined) continue;
       const kept = db.prepare("SELECT value FROM settings WHERE key = ?").get(`${key}.${next.backend}`) as Row | undefined;
-      next[key] = kept ? JSON.parse(kept.value) : "";
+      // A backend that was never used has nothing chosen, and no model a chat may pick.
+      (next as Record<string, unknown>)[key] = kept ? JSON.parse(kept.value) : DEFAULT_SETTINGS[key];
     }
   }
   for (const [key, value] of Object.entries(next)) stmt.run(key, JSON.stringify(value));

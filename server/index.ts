@@ -11,7 +11,7 @@ import { deleteCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { DEFAULT_TEMPLATE, TEMPLATE_IDS } from "../shared/templates.ts";
-import type { AgentPurpose, Chat, Kb, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
+import type { AgentPurpose, AskModels, Chat, Kb, KbDetail, KbSourceRef, RemoteRepo, SystemInfo, User } from "../shared/types.ts";
 import { formRefusal, pageRefusal } from "./access.ts";
 import { activeBackendId, BACKEND_IDS, checkAgent, describeProvider, listBackends, listModels, notReady } from "./agent.ts";
 import {
@@ -27,7 +27,7 @@ import { cancel, enqueue, recordAgentOfOldJobs, resumeInterrupted, subscribe } f
 import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
 import { handleMcp } from "./mcp.ts";
 import { rateLimiter } from "./limits.ts";
-import { can, chatOwner, describe, ownsChat, principal, refusal, type Action, type Principal } from "./policy.ts";
+import { can, chatOwner, describe, mayAskWith, ownsChat, principal, refusal, type Action, type Principal } from "./policy.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
 import { removeKbIndex, syncIndex } from "./search.ts";
 
@@ -162,11 +162,15 @@ function tooMany(c: Context, wait: number, message: string): never {
   throw new HttpError(429, message);
 }
 
-/** A chat's own model and effort are a way to spend more on an answer, so choosing them is a right of its own. */
+/**
+ * A chat's own model and effort are a way to spend more on an answer, so choosing each is a right of
+ * its own, and the model is one the caller may choose.
+ */
 function allowModelChoice(c: Context, choice: { model?: string | null; effort?: string | null }) {
-  if ((choice.model || choice.effort) && !can(principal(c.req.raw), "ask.model")) {
-    throw new HttpError(403, "Your role answers with the model and effort of Settings.");
-  }
+  const who = principal(c.req.raw);
+  if (choice.effort && !can(who, "ask.effort")) throw new HttpError(403, "Your role answers with the effort of Settings.");
+  if (!choice.model || mayAskWith(who, choice.model)) return;
+  throw new HttpError(403, can(who, "ask.model") ? "This model is not among the ones a chat may choose here." : "Your role answers with the model of Settings.");
 }
 
 /** Says that a server is here and which installation it serves, without naming a path: a backup asks before it restores. */
@@ -305,6 +309,27 @@ app.get("/api/models", may("agent.read"), async (c) => {
   return c.json(await listModels(refresh));
 });
 
+/**
+ * What the model picker of Ask offers the caller: the models Settings list for a chat, by the names
+ * the backend has for them. It is for those who see neither Settings nor the backend's whole list,
+ * and it asks the backend for nothing on behalf of a caller who has no choice.
+ */
+app.get("/api/ask/models", may("ask"), async (c) => {
+  const none: AskModels = { models: [], defaultModel: null };
+  if (!can(principal(c.req.raw), "ask.model")) return c.json(none);
+  const { askModel, askModels } = getSettings();
+  const list = await listModels();
+  const known = (value: string) => list.models.find((model) => model.value.toLowerCase() === value.toLowerCase());
+  const offered: AskModels = {
+    models: askModels.map((value) => {
+      const model = known(value);
+      return { value, label: model?.label ?? value, description: model?.description ?? "", resolved: model?.resolved ?? null };
+    }),
+    defaultModel: askModel ? (known(askModel)?.label ?? askModel) : list.defaultModel,
+  };
+  return c.json(offered);
+});
+
 app.get("/api/settings", may("agent.read"), (c) => c.json(getSettings()));
 
 /** An effort level in a backend's own words ("high", "xhigh", …); an empty string is the model's own default. */
@@ -322,6 +347,11 @@ app.put("/api/settings", may("settings.manage"), async (c) => {
       effort: effortLevel,
       askModel: z.string().trim().max(100),
       askEffort: effortLevel,
+      askModels: z
+        .array(z.string().trim().min(1).max(100))
+        .max(50)
+        .transform((models) => [...new Set(models)]),
+      askModelChoice: z.enum(["editors", "members", "everyone"]),
       maxConcurrentJobs: z.number().int().min(1).max(8),
       guestAccess: z.enum(["off", "read", "ask"]),
       codeAccess: z.enum(["off", "members", "everyone"]),
@@ -741,9 +771,11 @@ app.post("/api/chats/:id/messages", may("ask"), async (c) => {
     throw new HttpError(400, `A question asked without signing in has at most ${MAX_GUEST_QUESTION} characters.`);
   }
   if (isChatBusy(chatId)) throw new HttpError(409, "An answer is already being prepared in this chat");
-  // A chat keeps the model and effort chosen in it; they count only while its owner may choose.
-  const ownChoice = can(who, "ask.model");
-  requireAgent("ask", ownChoice ? chat.model : null);
+  // A chat keeps the model and effort chosen in it; they count only while its owner may choose them.
+  // Asked again with every question: the list of models and the owner's role can change in between.
+  const ownModel = !!chat.model && mayAskWith(who, chat.model);
+  const ownEffort = can(who, "ask.effort");
+  requireAgent("ask", ownModel ? chat.model : null);
   // Decided here, once: what the agent can read is fixed before it starts.
   const code = can(who, "code.read");
   // Counted last: a question that is refused for another reason costs nothing and uses up nothing.
@@ -762,7 +794,7 @@ app.post("/api/chats/:id/messages", may("ask"), async (c) => {
       (event) => {
         if (open) void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
       },
-      { ownChoice, code },
+      { ownModel, ownEffort, code },
     ).catch((e) => {
       if (open) void stream.writeSSE({ data: JSON.stringify({ type: "error", message: (e as Error).message }) });
     });

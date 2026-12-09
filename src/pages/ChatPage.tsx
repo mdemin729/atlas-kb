@@ -11,7 +11,7 @@ import { Button, EmptyState, PanelToggle, Popover, PopoverContent, PopoverTrigge
 import { usePersistentFlag } from "@/lib/hooks";
 import { api, streamChat } from "@/lib/api";
 import { useCan } from "@/lib/access";
-import { useChats, useKbs, useModels, useSettings } from "@/lib/queries";
+import { useAskModels, useChats, useKbs, useModels, useSettings } from "@/lib/queries";
 import { cn, effortLabel, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
 
 function stepLabel(step: ChatStep): string {
@@ -138,6 +138,7 @@ function StreamingAnswer({ text, steps }: { text: string; steps: ChatStep[] }) {
 
 function Message({ message }: { message: ChatMessage }) {
   const models = useModels();
+  const offered = useAskModels();
   const sourceRepos = useSourceRepos(message.steps);
   if (message.role === "user") {
     return (
@@ -166,9 +167,10 @@ function Message({ message }: { message: ChatMessage }) {
           ))}
         <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
           {message.content && <CopyButton text={message.content} />}
-          <span className="opacity-0 transition-opacity group-hover:opacity-100">
+          {/* Always shown: what an answer was written with and what it cost is for the asker to see, on a touch screen too. */}
+          <span>
             {[
-              message.model && (models.find(message.model)?.label ?? message.model),
+              message.model && (models.find(message.model)?.label ?? offered.find(message.model)?.label ?? message.model),
               message.effort && `${effortLabel(message.effort).toLowerCase()} effort`,
               formatDuration(message.durationMs),
               formatTokens(message.tokens),
@@ -209,16 +211,21 @@ function ScopePicker({ kbs, scope, onChange }: { kbs: Kb[]; scope: string[]; onC
 /** Which model answers in this chat: the one Settings have for Ask, or one picked for this conversation. */
 function ModelPicker({ model, onChange }: { model: string | null; onChange: (model: string | null) => void }) {
   const [open, setOpen] = useState(false);
+  // Whoever may change Settings picks from what the backend offers; everyone else from the list Settings have.
+  const free = useCan("settings.manage");
   const models = useModels();
+  const offered = useAskModels();
   const { data: settings } = useSettings();
-  const inherited = settings?.askModel
-    ? (models.find(settings.askModel)?.label ?? settings.askModel)
-    : (models.defaultModel ?? (models.selectionRequired ? "No model chosen" : "Default model"));
-  const current = model ? models.find(model) : undefined;
+  const inherited = !free
+    ? (offered.defaultModel ?? "Default model")
+    : settings?.askModel
+      ? (models.find(settings.askModel)?.label ?? settings.askModel)
+      : (models.defaultModel ?? (models.selectionRequired ? "No model chosen" : "Default model"));
+  const current: { value: string; label: string } | undefined = model ? (free ? models.find(model) : offered.find(model)) : undefined;
   const label = model ? (current?.label ?? model) : inherited;
   // The short list: version-less aliases where the backend has them, otherwise everything it offers.
   const aliases = models.models.filter((m) => m.alias);
-  const options = aliases.length > 0 ? aliases : models.models;
+  const options: { value: string; label: string; description: string }[] = !free ? offered.models : aliases.length > 0 ? aliases : models.models;
   const pick = (value: string | null) => {
     onChange(value);
     setOpen(false);
@@ -237,20 +244,21 @@ function ModelPicker({ model, onChange }: { model: string | null; onChange: (mod
           <button role="option" aria-selected={!model} className={row} onClick={() => pick(null)}>
             {mark(!model)}
             <span className="min-w-0">
-              <span className="block">Same as Settings</span>
+              {/* Settings are a page of those who may read them; to everyone else this is the default. */}
+              <span className="block">{free ? "Same as Settings" : "Default"}</span>
               <span className="block truncate text-xs text-muted-foreground">{inherited}</span>
             </span>
           </button>
           {options.map((m) => (
-            <button key={m.value} role="option" aria-selected={current === m} className={row} onClick={() => pick(m.value)}>
-              {mark(current === m)}
+            <button key={m.value} role="option" aria-selected={current?.value === m.value} className={row} onClick={() => pick(m.value)}>
+              {mark(current?.value === m.value)}
               <span className="min-w-0">
                 <span className="block">{m.label}</span>
                 {m.description && <span className="block truncate text-xs text-muted-foreground">{m.description}</span>}
               </span>
             </button>
           ))}
-          {model && !(current && options.includes(current)) && (
+          {model && !options.some((m) => m.value === current?.value) && (
             <div className={cn(row, "hover:bg-transparent")}>
               {mark(true)}
               <span className="min-w-0 truncate">{label}</span>
@@ -323,8 +331,12 @@ export function ChatPage() {
   const location = useLocation();
   const queryClient = useQueryClient();
   const { data: chats = [] } = useChats();
-  // Without the right to choose, an answer is written with the model and effort of Settings.
+  // Without the right to choose, an answer is written with the model and effort of Settings. The
+  // model is any for whoever may change Settings, and one of the list Settings have for the others.
   const choosesModel = useCan("ask.model");
+  const choosesEffort = useCan("ask.effort");
+  const anyModel = useCan("settings.manage");
+  const offered = useAskModels();
   const readsCode = useCan("code.read");
   const { data: allKbs = [] } = useKbs();
   const kbs = useMemo(() => allKbs.filter((kb) => kb.pageCount > 0), [allKbs]);
@@ -352,8 +364,11 @@ export function ChatPage() {
   const input = useRef<HTMLTextAreaElement>(null);
 
   const scope = chatId ? (chat.data?.scope ?? []) : newScope;
-  const model = chatId ? (chat.data?.model ?? null) : newModel;
-  const effort = chatId ? (chat.data?.effort ?? null) : newEffort;
+  // A chat keeps what was chosen in it, but only a choice its owner may still make is applied, so
+  // only that one is shown as the choice.
+  const storedModel = chatId ? (chat.data?.model ?? null) : newModel;
+  const model = storedModel && (anyModel || offered.models.some((m) => m.value === storedModel)) ? storedModel : null;
+  const effort = !choosesEffort ? null : chatId ? (chat.data?.effort ?? null) : newEffort;
 
   const send = useCallback(
     async (id: string, text: string) => {
@@ -490,6 +505,19 @@ export function ChatPage() {
   const empty = messages.length === 0 && !pending && !remoteBusy;
   // While streaming, the question is shown from local state until the server copy arrives.
   const showPendingQuestion = pending && !(messages.at(-1)?.role === "user" && messages.at(-1)?.content === pending.question);
+  // What the conversation has cost so far, from what each answer says of itself. A backend may name
+  // no price, and an answer that failed or was stopped names none: the sum is then a lower bound.
+  const spent = useMemo(() => {
+    const answers = messages.filter((m) => m.role === "assistant");
+    const priced = answers.filter((m) => m.costUsd != null);
+    const counted = answers.filter((m) => m.tokens);
+    return {
+      answers: answers.length,
+      cost: priced.length > 0 ? priced.reduce((sum, m) => sum + m.costUsd!, 0) : null,
+      partial: priced.length < answers.length,
+      tokens: counted.length > 0 ? { input: counted.reduce((sum, m) => sum + m.tokens!.input, 0), output: counted.reduce((sum, m) => sum + m.tokens!.output, 0) } : null,
+    };
+  }, [messages]);
 
   return (
     <div className="flex h-full">
@@ -539,6 +567,22 @@ export function ChatPage() {
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col">
+        {chatId && spent.answers > 0 && (
+          <div className="flex items-center justify-between gap-4 border-b px-6 py-2 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate font-medium text-foreground">{chat.data?.title}</span>
+            <Tooltip label={spent.cost == null ? "The agent backend names no price for its answers." : spent.partial ? "Not every answer has a price: one that failed or was stopped names none." : "What the agent backend says the answers of this chat cost."}>
+              <span className="shrink-0">
+                {[
+                  `${spent.answers} ${spent.answers === 1 ? "answer" : "answers"}`,
+                  formatTokens(spent.tokens),
+                  spent.cost != null && `${spent.partial ? "at least " : ""}${formatCost(spent.cost)}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </Tooltip>
+          </div>
+        )}
         <div
           ref={scroller}
           onScroll={(e) => {
@@ -635,12 +679,8 @@ export function ChatPage() {
             <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
               <div className="flex min-w-0 items-center gap-0.5">
                 <ScopePicker kbs={kbs} scope={scope} onChange={setScope} />
-                {choosesModel && (
-                  <>
-                    <ModelPicker model={model} onChange={setModel} />
-                    <EffortPicker effort={effort} levels={effortsOf(model)} onChange={setEffort} />
-                  </>
-                )}
+                {choosesModel && (anyModel || offered.models.length > 0) && <ModelPicker model={model} onChange={setModel} />}
+                {choosesEffort && <EffortPicker effort={effort} levels={effortsOf(model)} onChange={setEffort} />}
               </div>
               {pending || remoteBusy ? (
                 <Button size="icon" variant="secondary" className="size-8 rounded-full" onClick={() => chatId && void api.stopChat(chatId)} aria-label="Stop">

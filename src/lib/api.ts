@@ -3,6 +3,7 @@ import type {
   AgentPurpose,
   AppSettings,
   ArchTemplate,
+  AskModels,
   Chat,
   ChatDetail,
   ChatStreamEvent,
@@ -72,6 +73,7 @@ export const api = {
   agentCheck: (purpose: AgentPurpose) => http<AgentCheck>("POST", "/api/system/agent-check", { purpose }),
   /** `refresh` makes the backend ask its provider again instead of answering from what it remembers. */
   models: (refresh = false) => http<ModelList>("GET", refresh ? "/api/models?refresh=1" : "/api/models"),
+  askModels: () => http<AskModels>("GET", "/api/ask/models"),
   settings: () => http<AppSettings>("GET", "/api/settings"),
   saveSettings: (patch: Partial<AppSettings>) => http<AppSettings>("PUT", "/api/settings", patch),
 

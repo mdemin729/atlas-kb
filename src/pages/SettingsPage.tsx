@@ -3,10 +3,11 @@ import { Bot, CheckCircle2, CircleAlert, FolderOpen, KeyRound, Plug, Plus, Refre
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import type { AgentCheck, AgentPurpose, AppSettings, Connection } from "@shared/types";
+import type { AgentCheck, AgentPurpose, AppSettings, AskModelChoice, Connection } from "@shared/types";
 import { AccessSettings } from "@/components/AccessSettings";
 import { Github, Gitlab } from "@/components/icons";
-import { Badge, Button, Dialog, DialogBody, DialogFooter, Field, Input, Segmented } from "@/components/ui";
+import { Badge, Button, Checkbox, Dialog, DialogBody, DialogFooter, Field, Input, Label, Segmented } from "@/components/ui";
+import { useMe } from "@/lib/access";
 import { api } from "@/lib/api";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useConnections, useModels, useSettings, useSystem } from "@/lib/queries";
@@ -165,7 +166,7 @@ const PURPOSES = {
   },
   ask: {
     title: "Ask",
-    description: "The agent that answers questions. A chat can pick its own model and effort.",
+    description: "The agent that answers questions. A chat can pick its own model, as far as its owner may.",
     model: "askModel",
     effort: "askEffort",
   },
@@ -376,10 +377,85 @@ function ModelEffortFields({
   );
 }
 
+const CHOOSERS: { value: AskModelChoice; label: string; text: string }[] = [
+  { value: "editors", label: "Editors", text: "Editors pick one of these models in a chat. Members and guests are answered by the model for Ask." },
+  { value: "members", label: "Signed in", text: "Whoever is signed in picks one of these models in a chat. Guests are answered by the model for Ask." },
+  { value: "everyone", label: "Everyone", text: "A visitor without an account who may ask picks one of these models too." },
+];
+
+/**
+ * Which models a chat may pick in place of the one for Ask, and who may pick. It is the limit on
+ * what an answer can cost for everyone but an administrator, who picks any model and any effort.
+ */
+function AskModelChoiceFields({ saving, onSave }: { saving: boolean; onSave: (patch: Partial<AppSettings>) => void }) {
+  const { data: settings } = useSettings();
+  const models = useModels();
+  const [draft, setDraft] = useState("");
+  const allowed = settings?.askModels ?? [];
+  const chosen = settings?.askModelChoice ?? "editors";
+  // What the backend lists, and before it what is allowed without being listed: an id typed by hand.
+  const rows = [
+    ...allowed.filter((value) => !models.models.some((m) => m.value === value)).map((value) => ({ value, label: value, group: "Typed by hand" })),
+    ...models.models.map((m) => ({ value: m.value, label: m.label, group: m.group })),
+  ];
+  const toggle = (value: string, on: boolean) => onSave({ askModels: on ? [...allowed, value] : allowed.filter((v) => v !== value) });
+  const add = () => {
+    const value = draft.trim();
+    if (!value || saving) return;
+    if (!allowed.includes(value)) toggle(value, true);
+    setDraft("");
+  };
+  return (
+    <div className="mt-5 grid gap-4">
+      <Field
+        label="Models a chat may pick"
+        hint={
+          allowed.length === 0
+            ? "None: every answer is written by the model for Ask, except in a chat of an administrator, who picks any model and effort."
+            : "A chat can be answered by one of these in place of the model for Ask. An administrator picks any model and effort; everyone else gets the effort for Ask."
+        }
+      >
+        {rows.length > 0 && (
+          <div className="grid max-h-52 gap-0.5 overflow-y-auto rounded-xl border bg-background p-1.5">
+            {rows.map((row) => (
+              <label key={row.value} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-accent">
+                <Checkbox checked={allowed.includes(row.value)} disabled={!settings || saving} onCheckedChange={(on) => toggle(row.value, on)} aria-label={row.label} />
+                <span className="min-w-0 flex-1 truncate">{row.label}</span>
+                {row.group && <span className="shrink-0 text-xs text-muted-foreground">{row.group}</span>}
+              </label>
+            ))}
+          </div>
+        )}
+        {models.customAllowed && (
+          <Input
+            placeholder="Add a model id or alias"
+            aria-label="Add a model a chat may pick"
+            value={draft}
+            readOnly={saving}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && add()}
+            onBlur={add}
+            spellCheck={false}
+            className="font-mono text-[13px]"
+          />
+        )}
+      </Field>
+      <div>
+        <Label>Who may pick</Label>
+        <div className="mt-1.5 flex flex-wrap items-center gap-3">
+          <Segmented id="ask-model-choice" value={chosen} onChange={(next) => next !== chosen && onSave({ askModelChoice: next })} options={CHOOSERS.map(({ value, label }) => ({ value, label }))} />
+          <span className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{CHOOSERS.find((option) => option.value === chosen)?.text}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const { data: system } = useSystem();
   const { data: settings } = useSettings();
+  const { data: me } = useMe();
   const { data: connections = [] } = useConnections();
   const models = useModels();
   const [addOpen, setAddOpen] = useState(false);
@@ -592,6 +668,8 @@ export function SettingsPage() {
                     </Field>
                   )}
                 </div>
+                {/* Without accounts there is one user, who picks any model: there is nobody to limit. */}
+                {purpose === "ask" && me?.accounts && <AskModelChoiceFields saving={save.isPending} onSave={save.mutate} />}
               </div>
             ))}
           </div>

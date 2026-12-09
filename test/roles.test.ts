@@ -51,6 +51,7 @@ const ROUTES: [string, Role | "anyone", (object | "never")?][] = [
   ["GET /api/system", "editor"],
   ["POST /api/system/agent-check", "admin", { purpose: "none" }],
   ["GET /api/models", "editor", "never"],
+  ["GET /api/ask/models", "guest", "never"],
   ["GET /api/settings", "editor"],
   ["PUT /api/settings", "admin"],
   ["GET /api/connections", "editor"],
@@ -129,7 +130,10 @@ test("choosing the model or the effort of a chat is not for a guest or a member"
     assert.equal((await send("PATCH", `/api/chats/${id}`, owner, { title: "Renamed" })).status, 200, role);
     assert.deepEqual([chats.get(id)!.title, chats.get(id)!.effort], ["Renamed", null]);
   }
-  assert.equal((await send("POST", "/api/chats", cookies.editor, { model: "a-costly-model" })).status, 201);
+  // An editor picks from the models Settings list, and there are none; the effort is the administrator's.
+  assert.equal((await send("POST", "/api/chats", cookies.editor, { model: "a-costly-model" })).status, 403);
+  assert.equal((await send("POST", "/api/chats", cookies.editor, { effort: "max" })).status, 403);
+  assert.equal((await send("POST", "/api/chats", cookies.admin, { model: "a-costly-model", effort: "max" })).status, 201);
 });
 
 test("a reader gets a knowledge base without what it is made with", async () => {

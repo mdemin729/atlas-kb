@@ -185,17 +185,100 @@ test("a model chosen in a chat counts only while the chat's owner may choose one
   saveSettings({ askModel: "model-of-ask", askEffort: "low" });
   const editor = users.create({ username: "editor", role: "editor", passwordHash: "never compared", mustChangePassword: false });
   const session = () => `${SESSION_COOKIE}=${startSession(editor.id)}`;
-  const made = await send("POST", "/api/chats", session(), { model: "a-costly-model", effort: "max" });
+  saveSettings({ askModels: ["a-listed-model"] });
+  const made = await send("POST", "/api/chats", session(), { model: "a-listed-model" });
   const { id } = (await made.json()) as Chat;
   await ask(id, session());
-  assert.deepEqual([runs.at(-1)!.model, runs.at(-1)!.effort], ["a-costly-model", ["max", "low"]]);
+  assert.deepEqual([runs.at(-1)!.model, runs.at(-1)!.effort], ["a-listed-model", ["low"]]);
 
   // The editor becomes a member: the chat is still theirs and still says what was chosen in it.
   users.update(editor.id, { role: "member" });
   await ask(id, session());
   assert.deepEqual([runs.at(-1)!.model, runs.at(-1)!.effort], ["model-of-ask", ["low"]], "answered with what Settings have for Ask");
-  assert.equal(chats.get(id)!.model, "a-costly-model", "the choice is kept for when they may make it again");
-  saveSettings({ askModel: "", askEffort: "" });
+  assert.equal(chats.get(id)!.model, "a-listed-model", "the choice is kept for when they may make it again");
+  saveSettings({ askModel: "", askEffort: "", askModels: [] });
+  users.update(editor.id, { role: "editor" });
+});
+
+test("a chat is answered by a model of the list in Settings, for those the administrator lets pick", async () => {
+  guestQuestionLimit.clear();
+  guestChatLimit.clear();
+  saveSettings({ askModel: "model-of-ask", askEffort: "low", askModels: ["a-cheap-model"], askModelChoice: "editors" });
+  const editor = account("picker", "editor");
+  const pick = (cookie: string | undefined, model: string) => send("POST", "/api/chats", cookie, { model });
+  const used = async (id: string, cookie: string | undefined) => {
+    await ask(id, cookie);
+    return [runs.at(-1)!.model, runs.at(-1)!.effort];
+  };
+
+  // Outside the list there is nothing for an editor, and the effort is never theirs.
+  assert.equal((await pick(editor, "a-costly-model")).status, 403);
+  assert.equal((await send("POST", "/api/chats", editor, { model: "a-cheap-model", effort: "max" })).status, 403);
+  const { id } = (await (await pick(editor, "a-cheap-model")).json()) as Chat;
+  assert.deepEqual(await used(id, editor), ["a-cheap-model", ["low"]]);
+  assert.equal((await send("PATCH", `/api/chats/${id}`, editor, { model: "a-costly-model" })).status, 403);
+
+  // The list changes after the choice was made: the next question no longer gets that model.
+  saveSettings({ askModels: ["another-model"] });
+  assert.deepEqual(await used(id, editor), ["model-of-ask", ["low"]]);
+  assert.equal(chats.get(id)!.model, "a-cheap-model");
+  saveSettings({ askModels: [] });
+  assert.equal((await pick(editor, "a-cheap-model")).status, 403, "an empty list is no choice, not every model");
+
+  // An administrator could make any model the default, so they pick any, and an effort with it.
+  const own = (await (await send("POST", "/api/chats", admin, { model: "a-costly-model", effort: "max" })).json()) as Chat;
+  assert.deepEqual(await used(own.id, admin), ["a-costly-model", ["max", "low"]]);
+
+  // Who else picks from the list is the administrator's word; one that is not among the three is "editors".
+  saveSettings({ askModels: ["a-cheap-model"] });
+  const statuses = async () => [(await pick(undefined, "a-cheap-model")).status, (await pick(member, "a-cheap-model")).status, (await pick(editor, "a-cheap-model")).status];
+  assert.deepEqual(await statuses(), [403, 403, 201]);
+  saveSettings({ askModelChoice: "members" });
+  assert.deepEqual(await statuses(), [403, 201, 201]);
+  saveSettings({ askModelChoice: "everyone" });
+  assert.deepEqual(await statuses(), [201, 201, 201]);
+  assert.equal((await pick(undefined, "a-costly-model")).status, 403, "and a guest picks from the list like everyone else");
+  saveSettings({ guestAccess: "read" });
+  assert.equal((await pick(undefined, "a-cheap-model")).status, 401, "a guest who may not ask picks nothing");
+  saveSettings({ guestAccess: "ask", askModelChoice: "all" as never });
+  assert.deepEqual(await statuses(), [403, 403, 201]);
+
+  // The list belongs to the backend it was made for.
+  saveSettings({ backend: "opencode" });
+  assert.deepEqual(getSettings().askModels, []);
+  assert.equal((await pick(editor, "a-cheap-model")).status, 403);
+  saveSettings({ backend: "claude" });
+  assert.deepEqual(getSettings().askModels, ["a-cheap-model"]);
+  saveSettings({ askModel: "", askEffort: "", askModels: [], askModelChoice: "editors" });
+  guestChatLimit.clear();
+});
+
+test("the picker of Ask is told the models of the list, and nothing when its caller has no choice", async () => {
+  const listed = mock.method(claudeBackend, "listModels", async () => ({
+    backend: "claude" as const,
+    defaultModel: "The Default",
+    selectionRequired: false,
+    customAllowed: true,
+    defaultEfforts: [],
+    error: null,
+    models: [{ value: "cheap", label: "Cheap 1", description: "Fast.", resolved: "cheap-1-0", alias: true, group: null, efforts: ["low", "high"] }],
+  }));
+  const offered = async (cookie?: string) => (await (await send("GET", "/api/ask/models", cookie)).json()) as { models: unknown[]; defaultModel: string | null };
+  saveSettings({ askModels: ["cheap", "typed-by-hand"], askModelChoice: "members" });
+
+  assert.deepEqual(await offered(), { models: [], defaultModel: null });
+  assert.equal(listed.mock.callCount(), 0, "the backend is not asked for a caller who has no choice");
+  assert.deepEqual(await offered(member), {
+    models: [
+      { value: "cheap", label: "Cheap 1", description: "Fast.", resolved: "cheap-1-0" },
+      { value: "typed-by-hand", label: "typed-by-hand", description: "", resolved: null },
+    ],
+    defaultModel: "The Default",
+  });
+  saveSettings({ askModel: "cheap" });
+  assert.equal((await offered(member)).defaultModel, "Cheap 1", "what answers when nothing is picked is the model for Ask");
+  saveSettings({ askModel: "", askModels: [], askModelChoice: "editors" });
+  listed.mock.restore();
 });
 
 test("one address may try to sign in twenty times a minute, whatever names it tries", async () => {

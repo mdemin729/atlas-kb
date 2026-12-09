@@ -483,6 +483,26 @@ test("a backup does not choose who may read the code of the repositories", async
   assert.equal(getSettings().codeAccess, "members", "nothing was chosen here: the default, not the word of the backup");
 });
 
+test("a backup does not choose which models a chat may pick, or who picks", async () => {
+  await seed();
+  saveSettings({ askModels: ["a-costly-model"], askModelChoice: "everyone" });
+  // Another backend was used too: its list is kept under its own name.
+  saveSettings({ backend: "opencode", askModels: ["provider/costly"] });
+  saveSettings({ backend: "claude" });
+  const { dir } = await createBackup(path.join(out, "ask-models"));
+
+  await seed();
+  saveSettings({ askModels: ["a-cheap-model"], askModelChoice: "members" });
+  await restoreBackup(dir, { replace: true });
+  assert.deepEqual([getSettings().askModels, getSettings().askModelChoice], [["a-cheap-model"], "members"], "what was chosen here stays");
+  assert.deepEqual(saveSettings({ backend: "opencode" }).askModels, [], "and no backend gets the list of the backup");
+  saveSettings({ backend: "claude" });
+
+  await seed();
+  await restoreBackup(dir, { replace: true });
+  assert.deepEqual([getSettings().askModels, getSettings().askModelChoice], [[], "editors"], "nothing was chosen here: no model to pick, not the list of the backup");
+});
+
 test("an account the app could not read is refused before anything is replaced", async () => {
   await seedWithAccounts();
   const { dir } = await createBackup(path.join(out, "odd-accounts"));

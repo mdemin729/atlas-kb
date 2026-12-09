@@ -43,6 +43,23 @@ export const useSystem = () => useQuery({ queryKey: ["system"], queryFn: api.sys
 export const useChats = () => useQuery({ queryKey: ["chats"], queryFn: api.chats, enabled: useCan("ask") });
 export const useUsers = () => useQuery({ queryKey: ["users"], queryFn: api.users, enabled: useCan("users.manage") });
 
+/**
+ * The models a chat of the caller may pick, for a caller who picks from the list Settings have.
+ * Whoever may change Settings picks from everything the backend offers (`useModels`) and does not ask.
+ */
+export function useAskModels() {
+  const free = useCan("settings.manage");
+  const allowed = useCan("ask.model");
+  const query = useQuery({ queryKey: ["ask-models"], queryFn: api.askModels, staleTime: 60_000, enabled: allowed && !free });
+  const models = query.data?.models ?? [];
+  /** Matches a value of the list, or the model id one of them stands for. */
+  const find = (value: string | null | undefined) => {
+    const wanted = value?.toLowerCase();
+    return wanted ? models.find((m) => m.value.toLowerCase() === wanted || m.resolved?.toLowerCase() === wanted) : undefined;
+  };
+  return { models, find, defaultModel: query.data?.defaultModel ?? null };
+}
+
 /** The models the active agent backend offers on this machine. The list changes only with the backend. */
 export function useModels() {
   const { data: settings } = useSettings();
