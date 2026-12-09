@@ -208,6 +208,27 @@ npm run admin -- create <name>    # a new administrator, when nobody can sign in
 npm run admin -- rotate-key       # re-encrypt the stored access tokens with the key in use
 ```
 
+### Behind a reverse proxy, under a path prefix
+
+The web app is built for the path it is served from. By default that is `/`. To serve it under a prefix,
+for example `/atlas/` behind nginx, build it with `VITE_BASE`:
+
+```bash
+VITE_BASE=/atlas/ npm run build
+```
+
+The proxy must strip the prefix (`proxy_pass http://127.0.0.2:4417/;` with the trailing slash), because the
+server itself knows nothing about it. Keep these points in mind:
+
+- Pass the browser's `Host` on (`proxy_set_header Host $http_host;`) and do not drop `Origin`: the server
+  compares them on every write. Use an `ATLAS_HOST` that is not a loopback address (`127.0.0.2` binds only
+  the loopback interface of Linux, yet counts as a network address, so accounts are required).
+- Turn buffering off (`proxy_buffering off;`) and give the location long timeouts: chat answers and job
+  logs are server-sent events.
+- Rewrite the cookie path (`proxy_cookie_path / /atlas/;`) so the session cookie does not reach other apps
+  on the same host. Set `ATLAS_SECURE_COOKIES=1` only when the site is served over HTTPS.
+- `npm run dev` ignores `VITE_BASE` unless you set it, so development stays on `/`.
+
 Every knowledge base is visible to everyone who may read at all. Visibility per knowledge base, teams and
 single sign-on are described in [docs/access-control.md](docs/access-control.md) and not built.
 

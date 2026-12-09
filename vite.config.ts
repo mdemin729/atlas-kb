@@ -6,6 +6,8 @@ import { defineConfig } from "vite";
 const apiPort = Number(process.env.ATLAS_PORT ?? 4417);
 
 export default defineConfig({
+  // Served from "/" unless built for a reverse proxy prefix, e.g. VITE_BASE=/atlas/ (see README).
+  base: process.env.VITE_BASE ?? "/",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {

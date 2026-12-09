@@ -40,7 +40,7 @@ createRoot(document.getElementById("root")!).render(
         {/* Honour the OS "reduce motion" setting for every animation in the app. */}
         <MotionConfig reducedMotion="user">
           <TooltipProvider delay={250}>
-            <BrowserRouter>
+            <BrowserRouter basename={import.meta.env.BASE_URL}>
               <App />
             </BrowserRouter>
             <ThemedToaster />
