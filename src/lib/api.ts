@@ -20,6 +20,7 @@ import type {
   User,
   UserRole,
 } from "@shared/types";
+import { withBase } from "./base";
 
 export class ApiError extends Error {
   status: number;
@@ -37,7 +38,7 @@ let onSignedOut: () => void = () => {};
 export const whenSignedOut = (listener: () => void) => void (onSignedOut = listener);
 
 async function http<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(withBase(url), {
     method,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -127,7 +128,7 @@ export async function streamChat(
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`/api/chats/${chatId}/messages`, {
+  const res = await fetch(withBase(`/api/chats/${chatId}/messages`), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text }),

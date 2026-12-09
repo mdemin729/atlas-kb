@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { JobEvent, JobStatus } from "@shared/types";
 import { useCan } from "./access";
 import { api } from "./api";
+import { withBase } from "./base";
 
 // Server state lives in TanStack Query. Lists poll faster while something is running,
 // so cards and the sidebar follow job progress without a dedicated push channel.
@@ -114,7 +115,7 @@ export function useJobEvents(jobId: string | null | undefined) {
     setStatus("connecting");
     seen.current = 0;
     if (!jobId) return;
-    const source = new EventSource(`/api/jobs/${jobId}/events`);
+    const source = new EventSource(withBase(`/api/jobs/${jobId}/events`));
     source.onmessage = (message) => {
       const event = JSON.parse(message.data) as JobEvent;
       if (event.seq <= seen.current) return;
