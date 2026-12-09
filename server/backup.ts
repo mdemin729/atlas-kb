@@ -73,6 +73,24 @@ export interface RestoreResult {
 
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Gives a folder its new name. On Windows a folder that was just written is often held for a moment
+ * by another program (a virus scanner, the search indexer), and a rename then fails with a code
+ * that says nothing of it. Such a failure is tried again for about two seconds; one that lasts is
+ * the caller's to report.
+ */
+async function moveFolder(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return renameSync(from, to);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "";
+      if (!["EPERM", "EBUSY", "EACCES"].includes(code) || attempt >= 10) throw e;
+      await sleep(40 * attempt);
+    }
+  }
+}
 const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
 /** A folder under `data/backups` that is not there yet: the name with the time, and a number when two are made in one second. */
 function freshDir(name: string): string {
@@ -213,7 +231,7 @@ export async function createBackup(target?: string, waitMs = WAIT_MS): Promise<B
       // The manifest is written last and the folder gets its name after that: a folder under its
       // final name is a whole backup.
       writeFileSync(path.join(partial, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-      renameSync(partial, dir);
+      await moveFolder(partial, dir);
       return {
         dir,
         manifest,
@@ -556,17 +574,17 @@ export async function restoreBackup(source: string, options: { replace?: boolean
     if (occupied) previous = (await createBackup(freshDir("before-restore"))).dir;
 
     try {
-      renameSync(KB_DIR, outgoing);
+      await moveFolder(KB_DIR, outgoing);
     } catch (e) {
       throw new Error(`The knowledge bases in "${KB_DIR}" could not be moved aside (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}): a program has that folder open. Close it and restore again; nothing was replaced.`);
     }
     try {
-      renameSync(incoming, KB_DIR);
+      await moveFolder(incoming, KB_DIR);
       archive.restore(data);
     } catch (e) {
       // Back to what was here: the records are restored all or none, and the old files are still whole.
       if (existsSync(KB_DIR)) clear(KB_DIR);
-      renameSync(outgoing, KB_DIR);
+      await moveFolder(outgoing, KB_DIR);
       throw e;
     }
   } finally {
