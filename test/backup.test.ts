@@ -492,7 +492,7 @@ test("a backup does not choose which models a chat may pick, or who picks", asyn
   const { dir } = await createBackup(path.join(out, "ask-models"));
 
   await seed();
-  saveSettings({ askModels: ["a-cheap-model"], askModelChoice: "members" });
+  saveSettings({ backend: "claude", askModels: ["a-cheap-model"], askModelChoice: "members" });
   await restoreBackup(dir, { replace: true });
   assert.deepEqual([getSettings().askModels, getSettings().askModelChoice], [["a-cheap-model"], "members"], "what was chosen here stays");
   assert.deepEqual(saveSettings({ backend: "opencode" }).askModels, [], "and no backend gets the list of the backup");
@@ -501,6 +501,27 @@ test("a backup does not choose which models a chat may pick, or who picks", asyn
   await seed();
   await restoreBackup(dir, { replace: true });
   assert.deepEqual([getSettings().askModels, getSettings().askModelChoice], [[], "editors"], "nothing was chosen here: no model to pick, not the list of the backup");
+});
+
+test("a backup that brings another backend does not get the list of models of the one that was active", async () => {
+  await seed();
+  saveSettings({ backend: "opencode" });
+  const { dir } = await createBackup(path.join(out, "ask-models-backend"));
+
+  // Here Claude Code is active and has a list; OpenCode was used before and has one of its own.
+  await seed();
+  saveSettings({ backend: "opencode", askModels: ["provider/cheap"] });
+  saveSettings({ backend: "claude", askModels: ["haiku"] });
+  await restoreBackup(dir, { replace: true });
+  assert.deepEqual([getSettings().backend, getSettings().askModels], ["opencode", ["provider/cheap"]], "the list this installation kept for the backend that came");
+  assert.deepEqual(saveSettings({ backend: "claude" }).askModels, ["haiku"], "and the one that was active is still Claude Code's");
+
+  // A backend this installation never listed models for has none to pick.
+  await seed();
+  saveSettings({ backend: "claude", askModels: ["haiku"] });
+  await restoreBackup(dir, { replace: true });
+  assert.deepEqual([getSettings().backend, getSettings().askModels], ["opencode", []]);
+  assert.deepEqual(saveSettings({ backend: "claude" }).askModels, ["haiku"]);
 });
 
 test("an account the app could not read is refused before anything is replaced", async () => {

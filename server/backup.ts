@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { USERNAME } from "./auth.ts";
 import { DATA_DIR, KB_DIR, REPO_DIR, ROOT, STAGING_DIR } from "./config.ts";
-import { archive, ARCHIVE_ENTITIES, chats, connections, jobs, kbs, type ArchiveData, type ArchiveRecord } from "./db.ts";
+import { archive, ARCHIVE_ENTITIES, chats, connections, DEFAULT_BACKEND, jobs, kbs, type ArchiveData, type ArchiveRecord } from "./db.ts";
 import { isCommitSha } from "./git.ts";
 import { kbDir, writeCatalog } from "./kb.ts";
 import { parseRepoUrl } from "./providers.ts";
@@ -468,7 +468,28 @@ function settle(data: ArchiveData, manifest: BackupManifest) {
   // A backup must not be able to open the installation to guests, the code of its repositories to
   // more readers, or costlier models to those who ask. The choices made here stay; where none was
   // made, the default applies again and an administrator chooses.
-  data.settings.push(...here.settings.filter((setting) => opens(setting.key)));
+  let kept = here.settings.filter((setting) => opens(setting.key));
+  // The list of models a chat may pick is in the words of one backend: the plain key is the list of
+  // the backend that is active here. When the backup brings another backend, that list is put aside
+  // under its backend's name, as a change in Settings does, and the one this installation kept for
+  // the backend that comes takes its place: none, if there never was one.
+  const backendOf = (settings: ArchiveRecord[]) => {
+    try {
+      const value: unknown = JSON.parse(String(settings.find((setting) => setting.key === "backend")?.value));
+      return typeof value === "string" ? value : DEFAULT_BACKEND;
+    } catch {
+      return DEFAULT_BACKEND;
+    }
+  };
+  const [was, next] = [backendOf(here.settings), backendOf(data.settings)];
+  if (was !== next) {
+    const active = kept.find((setting) => setting.key === "askModels");
+    const forNext = kept.find((setting) => setting.key === `askModels.${next}`);
+    kept = kept.filter((setting) => setting.key !== "askModels" && setting.key !== `askModels.${was}`);
+    if (active) kept.push({ ...active, key: `askModels.${was}` });
+    kept.push({ key: "askModels", value: forNext ? forNext.value : "[]" });
+  }
+  data.settings.push(...kept);
   return { jobsStopped, sessionsDropped, withoutConnection, ...accounts };
 }
 

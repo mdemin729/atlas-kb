@@ -437,8 +437,9 @@ export function ChatPage() {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [pending?.text, pending?.steps.length, chat.data?.messages.length]);
 
+  // A new chat is made with the choice as it is shown: a model that is no longer offered is not sent.
   const create = useMutation({
-    mutationFn: (text: string) => api.createChat(newScope, newModel, newEffort).then((created) => ({ created, text })),
+    mutationFn: (text: string) => api.createChat(newScope, model, effort).then((created) => ({ created, text })),
     onSuccess: ({ created, text }) => {
       void queryClient.invalidateQueries({ queryKey: ["chats"] });
       navigate(`/chat/${created.id}`, { state: { ask: text } });
