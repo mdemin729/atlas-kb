@@ -5,6 +5,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { filesToRead, fixCitations, lintCoverage } from "../server/coverage.ts";
 import { inventoryOf, inventoryTable, isLarge } from "../server/inventory.ts";
+import { frontmatter, listPages } from "../server/kb.ts";
 
 // The count of where the source of a repository is, and what the wiki of a large one is checked
 // for against it. Everything here works on lists of paths and on Markdown files: no git, no agent.
@@ -170,4 +171,49 @@ test("a citation that is not a path from the root is rewritten to the one file i
   assert.ok(text.includes("put it in `resources/application.yml`:"), "a short path is a shorthand only under what the page is about");
   assert.ok(text.includes("\n`context/DefaultContext.java` inside a code block"), "nor is anything inside a code block");
   assert.ok(readFileSync(path.join(dir, "index.md"), "utf8").includes("See `README.md` and `http/src/main/java/io/acme/Filter.java:10`."));
+});
+
+test("a page whose frontmatter is not YAML keeps its title, its summary and its sources", async () => {
+  // As an agent writes it: a colon in the summary, which YAML reads as a second key on the line.
+  const broken = [
+    "---",
+    "title: HTTP server (http-server module)",
+    "summary: Transport-independent server runtime: the request lifecycle and \"route\" execution",
+    "order: 42",
+    "sources:",
+    "  - http",
+    "  - 'core/src/main/java'",
+    "provides:",
+    "  - kind: package",
+    "    name: acme",
+    "---",
+    "",
+    "# HTTP server",
+    "",
+    "Text.",
+  ].join("\n");
+  assert.deepEqual(frontmatter(broken), {
+    data: {
+      title: "HTTP server (http-server module)",
+      summary: 'Transport-independent server runtime: the request lifecycle and "route" execution',
+      order: 42,
+      sources: ["http", "core/src/main/java"],
+      provides: [],
+    },
+    content: "\n# HTTP server\n\nText.",
+  });
+  assert.deepEqual(frontmatter("No frontmatter at all."), { data: {}, content: "No frontmatter at all." });
+
+  const dir = wikiDir({ "components/http.md": broken, "components/core.md": page("Core", ["core"]) });
+  assert.deepEqual(
+    (await listPages(dir)).map((p) => [p.path, p.title, p.order]),
+    [
+      ["components/http.md", "HTTP server (http-server module)", 42],
+      ["components/core.md", "Core", 500],
+    ],
+  );
+  const inv = inventoryOf([...javaModule("core", 100), ...javaModule("http", 100), ...javaModule("a", 100), ...javaModule("b", 100), ...javaModule("c", 100)])!;
+  const problems = await lintCoverage(dir, inv, []);
+  assert.ok(!problems.missing.some((unit) => unit.path === "http"), "the part the page says it is about has a page");
+  assert.ok(problems.unread.some(({ unit, page: file }) => unit.path === "http" && file === "components/http.md"));
 });

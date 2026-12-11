@@ -31,16 +31,47 @@ async function walkMarkdown(root: string, dir = root): Promise<string[]> {
   return out;
 }
 
-function parsePage(relPath: string, raw: string): KbPage & { order: number } {
-  let data: Record<string, unknown> = {};
-  let content = raw;
+const unquoted = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2");
+
+/**
+ * The frontmatter of a page and the text after it. An agent writes the frontmatter by hand, and a
+ * summary with a colon in it ("Server runtime: the request lifecycle") is not YAML: such a page
+ * would lose its title, its summary and the sources it says it is about. What YAML cannot read is
+ * read line by line instead: a key with its text, taken as it stands, and a key followed by a list
+ * of items. Anything nested is left out; the lists of interfaces.md have a parser of their own
+ * (`readInterfaces`), which reports what it cannot read.
+ */
+export function frontmatter(raw: string): { data: Record<string, unknown>; content: string } {
   try {
-    const parsed = matter(raw);
-    data = parsed.data;
-    content = parsed.content;
+    // With options gray-matter does not use its cache, which keeps a text it failed on and hands it
+    // back the next time as a page without frontmatter, with no error.
+    const parsed = matter(raw, {});
+    return { data: parsed.data, content: parsed.content };
   } catch {
-    // Broken frontmatter must not hide the page: show it as-is.
+    const block = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(raw);
+    if (!block) return { data: {}, content: raw };
+    const data: Record<string, unknown> = {};
+    let list: string[] | null = null;
+    for (const line of block[1].split(/\r?\n/)) {
+      const item = /^\s+-\s+(.*)$/.exec(line);
+      if (item && list) {
+        // An item with a key in it belongs to a list of records, which is not read here.
+        if (!/^[\w-]+:\s/.test(item[1])) list.push(unquoted(item[1]));
+        continue;
+      }
+      const pair = /^([A-Za-z_][\w-]*):(?:\s+(.*))?$/.exec(line);
+      list = null;
+      if (!pair) continue;
+      const value = (pair[2] ?? "").trim();
+      if (value === "") data[pair[1]] = list = [];
+      else data[pair[1]] = /^-?\d+$/.test(value) ? Number(value) : unquoted(value);
+    }
+    return { data, content: raw.slice(block[0].length) };
   }
+}
+
+function parsePage(relPath: string, raw: string): KbPage & { order: number } {
+  const { data, content } = frontmatter(raw);
   const h1 = /^#\s+(.+)$/m.exec(content)?.[1]?.trim();
   const fallbackTitle = path.basename(relPath, ".md").replace(/[-_]/g, " ");
   const isIndex = relPath.toLowerCase() === "index.md";
@@ -304,7 +335,7 @@ export async function readInterfaces(root: string): Promise<InterfacesReport> {
   if (!existsSync(file)) return { exists: false, declared: false, provides: [], consumes: [], problems: [] };
   let data: Record<string, unknown>;
   try {
-    data = matter(await readFile(file, "utf8")).data;
+    data = matter(await readFile(file, "utf8"), {}).data;
   } catch (e) {
     const reason = (e as Error).message.split("\n")[0];
     return { exists: true, declared: false, provides: [], consumes: [], problems: [`The frontmatter is not valid YAML: ${reason}`] };

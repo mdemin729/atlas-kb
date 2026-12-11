@@ -11,7 +11,8 @@ import { interfaceKey, kbDir, listPages, readInterfaces, readPage } from "./kb.t
 // Nothing reads them as a source of truth, so instead of migrating them the tables are dropped and
 // rebuilt when SCHEMA_VERSION changes.
 
-const SCHEMA_VERSION = "2";
+// 3: a page whose frontmatter is not YAML has its title and summary read, and its text indexed without the frontmatter.
+const SCHEMA_VERSION = "3";
 const SCHEMA_KEY = "__schema__";
 
 type Row = Record<string, any>;

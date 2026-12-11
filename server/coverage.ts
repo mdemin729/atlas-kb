@@ -1,11 +1,10 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import matter from "gray-matter";
 import { z } from "zod";
 import type { KbCoverage, KbCoverageUnit, KbDepth } from "../shared/types.ts";
 import { isLarge, isProductSource, OWN_PAGE_SHARE, type Inventory, type Unit } from "./inventory.ts";
-import { listPages } from "./kb.ts";
+import { frontmatter, listPages } from "./kb.ts";
 
 // What the wiki of a repository covers, by the server's count of where the source is: which large
 // parts have a page, and how much of a part's code the agent opened before it wrote about it. The
@@ -83,7 +82,7 @@ export async function survey(stagingDir: string, inv: Inventory, reads: Iterable
     if (WHOLE.has(page.path.toLowerCase())) continue;
     let sources: unknown = [];
     try {
-      sources = matter(await readFile(path.join(stagingDir, page.path), "utf8")).data.sources;
+      sources = frontmatter(await readFile(path.join(stagingDir, page.path), "utf8")).data.sources;
     } catch {
       // A page whose frontmatter cannot be read names no sources.
     }
@@ -213,7 +212,7 @@ export async function fixCitations(stagingDir: string, tracked: string[], only?:
     const before = await readFile(file, "utf8");
     let sources: string[] = [];
     try {
-      const named: unknown = matter(before).data.sources;
+      const named: unknown = frontmatter(before).data.sources;
       // The root of the repository narrows nothing down.
       if (Array.isArray(named)) sources = named.map((source) => tidy(String(source))).filter((source) => source !== "" && source !== ".");
     } catch {
