@@ -46,8 +46,11 @@ export interface Inventory {
 
 const MAX_DEPTH = 5;
 const MAX_UNITS = 60;
-/** A path goes into a prompt: one that could be taken for anything but a path is not listed. */
-const PLAIN_PATH = /^[\w.@+\-/ ]{1,160}$/;
+/**
+ * A path goes into a prompt: one that could be taken for anything but a path is not listed. A name
+ * with a space in it is not, because words with spaces between them read as a sentence.
+ */
+const PLAIN_PATH = /^[\w.@+\-/]{1,120}$/;
 
 export function inventoryOf(files: string[]): Inventory | null {
   const counts = new Map<string, number>();

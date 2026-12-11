@@ -256,12 +256,15 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   `server/inventory.ts` is written differently at the thorough depth, and an overview gets the prompt
   it always had, byte for byte (`test/jobs.test.ts` checks both). The thorough depth costs twenty to
   thirty times the usage: nothing may make it a default, a bulk add writes overviews, and the UI says
-  what it costs before it starts. An overview becomes thorough by an update that deepens the pages
-  that are there (`deepen` in `runRepoJob`), not by a regeneration.
+  what it costs before it starts. An overview becomes thorough by a job of its own (`deepen`), which
+  keeps the pages that are there and is always asked for: nothing that is stored may start it, an
+  update never deepens, and a round that does not finish (it ran out of turns, the provider failed)
+  publishes what was written and leaves the depth as it was.
 - **The coverage summary says what was looked at, and is shown as names.** `server/coverage.ts` checks
   a thorough wiki against the server's count of the source (`lintCoverage`), and every repository
   wiki keeps the summary in `kb.json` (`KbCoverage`). Files opened are a record of activity, not of
-  quality: never show them as a percentage, never make them a pass criterion beyond the floor in
+  quality, and an update adds nothing to what was counted for the pages it started from (the count
+  has no paths, so the same files opened again could not be told from new ones): never show them as a percentage, never make them a pass criterion beyond the floor in
   `filesToRead`, and keep them out of the MCP output, which recorded benchmark arms pin. The summary
   is read back from a file a restore may have put there, so `readCoverage` takes only what has its
   shape, and a path from it never goes into a prompt: the units a prompt names come from the

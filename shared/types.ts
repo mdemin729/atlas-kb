@@ -7,7 +7,11 @@ export type { ArchTemplate };
 export type Provider = "github" | "gitlab" | "git";
 export type KbKind = "repo" | "system";
 export type KbStatus = "empty" | "queued" | "generating" | "ready" | "failed";
-export type JobType = "generate" | "update" | "compose";
+/**
+ * What a job does. `deepen` revises the wiki of a large repository against the server's count of
+ * its source: it is the one job that makes an overview thorough, and it is always asked for.
+ */
+export type JobType = "generate" | "update" | "deepen" | "compose";
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface Connection {

@@ -790,10 +790,10 @@ test("a large repository at the thorough depth is written to the count of its so
   assert.match(first.prompt, /## Where the source code is[\s\S]*\| core \| 50 \| 20\.0% \|[\s\S]*## How to work/, "the table of its directories is in the prompt");
   assert.match(first.prompt, /## When the wiki is complete/);
 
-  assert.deepEqual([repair.maxTurns, repair.cwd, repair.writeDir], [300, first.cwd, first.writeDir], "the repair reads the clone and writes into the same staging folder");
+  assert.deepEqual([repair.maxTurns, repair.cwd, repair.writeDir], [400, first.cwd, first.writeDir], "the repair reads the clone and writes into the same staging folder");
   assert.match(repair.prompt, /- data \(50 source files\)/, "a large directory without a page is named");
   assert.doesNotMatch(repair.prompt, /- cli \(/, "one that architecture.md gives a reason for is not");
-  assert.match(repair.prompt, /- components\/router\.md, about router \(50 source files; 0 opened\)/, "and so is a page written without its code");
+  assert.match(repair.prompt, /- components\/router\.md, about router \(50 source files; 0 opened, read at least 3\)/, "and so is a page written without its code, with how much of it to read");
   assert.doesNotMatch(repair.prompt, /components\/(core|http)\.md/);
 
   assert.deepEqual(coverageLog(job), [
@@ -833,8 +833,7 @@ test("an overview is deepened where it is: the pages stay, and only what the cou
   assert.equal((await ended(enqueue(repoKb("grown"), "generate"))).status, "succeeded");
   const stamp = kb("grown").generatedAt;
 
-  // Asked to be thorough, with no new commit: one run, and it is the one that deepens.
-  kbs.update("grown", { depth: "thorough" });
+  // Deepening is a job of its own. With no new commit it is one run, and it is the one that deepens.
   script.push((run) => {
     assert.ok(existsSync(path.join(run.writeDir!, "components", "core.md")), "the run starts from the published pages");
     open(run, "http", 3);
@@ -844,12 +843,12 @@ test("an overview is deepened where it is: the pages stay, and only what the cou
     return { text: "Deepened.", costUsd: 2 };
   });
   const before = calls.length;
-  const job = await ended(enqueue(kb("grown"), "update"));
+  const job = await ended(enqueue(kb("grown"), "deepen"));
   assert.equal(job.status, "succeeded", job.error ?? "");
   assert.equal(calls.length - before, 1, "no run that writes the wiki again");
   const run = calls.at(-1)!;
-  assert.equal(run.maxTurns, 300);
-  assert.match(run.prompt, /- components\/http\.md, about http \(50 source files; 0 opened\)/);
+  assert.equal(run.maxTurns, 400);
+  assert.match(run.prompt, /- components\/http\.md, about http \(50 source files; 0 opened, read at least 3\)/);
   assert.match(run.prompt, /- router \(50 source files\)/);
   assert.doesNotMatch(run.prompt, /components\/core\.md/, "a page whose code was read when it was written is left alone");
   assert.deepEqual(coverageLog(job), [
@@ -863,8 +862,9 @@ test("an overview is deepened where it is: the pages stay, and only what the cou
   assert.deepEqual([coverage("grown").depth, coverage("grown").filesRead, unit("grown", "core").read], ["thorough", 11, 5], "what was read for the pages that stayed still counts");
   assert.notEqual(kb("grown").generatedAt, stamp, "the pages changed, so the systems built on them are stale");
   assert.deepEqual([job.costUsd, job.summary], [2, "Deepened."]);
+  assert.equal(kb("grown").depth, "thorough", "deepened to the end, it is a thorough wiki from here on: a regeneration writes it so again");
 
-  // Deepened once: the next update without a commit has nothing to do, and one with a commit is an update.
+  // An update never deepens: without a commit it has nothing to do, and with one it revises what the change concerns.
   const idle = await ended(enqueue(kb("grown"), "update"));
   assert.ok(log(idle).includes("No new commits since the knowledge base was generated"));
   remote.commit({ "core/src/main/java/org/acme/core/Type0.java": "class Type0 { int changed; }\n" }, "Change a type");
@@ -902,4 +902,129 @@ test("a wiki from before the coverage summary was kept gets one on its next upda
   );
   assert.deepEqual(unit("legacy-large", "core"), { path: "core", files: 50, read: 5, page: "components/core.md", mentioned: false, fromListing: false });
   assert.equal(kb("legacy-large").generatedAt, stamp, "the pages did not change, so nothing built on them is stale");
+});
+
+test("a knowledge base can follow a tag: it is written from the tagged commit, and the next job finds the clone again", async () => {
+  const remote = makeRemote("released");
+  const tagged = remote.commit({ "README.md": "# released\n", "src/app.js": "export const version = 1;\n" }, "Release 1");
+  git(path.join(trees, "released"), "tag", "v1.0.0");
+  git(path.join(trees, "released"), "push", "-q", "origin", "v1.0.0");
+  remote.commit({ "src/app.js": "export const version = 2;\n" }, "Work after the release");
+
+  script.push(wiki());
+  const created = kbs.create({ id: "released", kind: "repo", title: "released", repoUrl: "https://git.test/acme/released", provider: "git", branch: "v1.0.0" });
+  const job = await ended(enqueue(created, "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.deepEqual([kb("released").commitSha, kb("released").branch], [tagged, "v1.0.0"], "the name it was given, not the HEAD git calls a checkout on no branch");
+
+  // The clone is on no branch; the next job fetches the tag by its name and finds nothing new.
+  const again = await ended(enqueue(kb("released"), "update"));
+  assert.equal(again.status, "succeeded", again.error ?? "");
+  assert.ok(log(again).includes("No new commits since the knowledge base was generated"));
+  assert.ok(log(again).some((line) => line.startsWith("Clone updated: branch v1.0.0")), "the clone is kept, not made again");
+  assert.deepEqual([kb("released").commitSha, kb("released").branch], [tagged, "v1.0.0"]);
+});
+
+test("a coverage round that runs out of turns keeps what was written, and the wiki is not called thorough", async () => {
+  const remote = makeRemote("endless");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push(
+    (run) => {
+      open(run, "core", 5);
+      wiki()(run);
+      write(run, "components/core.md", modulePage("core"));
+      return { text: "Wrote the wiki.", costUsd: 3 };
+    },
+    (run) => {
+      write(run, "components/http.md", modulePage("http"));
+      throw new AgentError("The agent ran out of turns before finishing.");
+    },
+  );
+  const job = await ended(enqueue(thoroughKb("endless"), "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "the pages that were paid for are published");
+  assert.ok(log(job).includes("The coverage check did not finish (The agent ran out of turns before finishing.); what was written so far is kept"));
+  assert.equal(kb("endless").pageCount, 5, "the page the round got to is there");
+  assert.equal(coverage("endless").depth, "overview", "so that deepening it is still on offer");
+  assert.equal(job.costUsd, 3);
+});
+
+test("a deepening that does not finish changes no depth, and the update after it is an update", async () => {
+  const remote = makeRemote("stalled");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push(wiki());
+  assert.equal((await ended(enqueue(repoKb("stalled"), "generate"))).status, "succeeded");
+
+  script.push(() => {
+    throw new AgentError("The model provider is not reachable.");
+  });
+  const job = await ended(enqueue(kb("stalled"), "deepen"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.deepEqual([kb("stalled").depth, coverage("stalled").depth], ["overview", "overview"]);
+
+  // Nothing stored asks for the expensive round again: the next update finds no commit and calls no model.
+  const before = calls.length;
+  const update = await ended(enqueue(kb("stalled"), "update"));
+  assert.ok(log(update).includes("No new commits since the knowledge base was generated"));
+  assert.equal(calls.length, before);
+
+  // A cancelled one fails as any cancelled job does, and leaves the depth alone too.
+  const waiting = held(() => ({}));
+  script.push(waiting.step);
+  const cancelled = enqueue(kb("stalled"), "deepen");
+  await until(() => calls.length > before, "the deepening run to start");
+  cancel(cancelled.id);
+  assert.equal((await ended(cancelled)).status, "cancelled");
+  assert.equal(kb("stalled").depth, "overview");
+});
+
+test("an update leaves the pages it did not write as they are, and the count of what was read for them", async () => {
+  const remote = makeRemote("settled");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push((run) => {
+    open(run, "core", 5);
+    wiki()(run);
+    write(run, "components/core.md", modulePage("core"));
+    write(run, "components/http.md", modulePage("http"));
+  });
+  assert.equal((await ended(enqueue(repoKb("settled"), "generate"))).status, "succeeded");
+  // As an older version left a page: a citation that is not from the root of the repository.
+  const untouched = path.join(KB_DIR, "settled", "components", "http.md");
+  writeFileSync(untouched, modulePage("http", "See `org/acme/http/Type1.java`."));
+
+  remote.commit({ "core/src/main/java/org/acme/core/Type0.java": "class Type0 { int changed; }\n" }, "Change a type");
+  script.push((run) => {
+    // The same files are opened again, as an update of the same page does.
+    open(run, "core", 3);
+    write(run, "components/core.md", modulePage("core", "Now see `org/acme/core/Type2.java`."), "Edit");
+  });
+  const job = await ended(enqueue(kb("settled"), "update"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.match(readFileSync(path.join(KB_DIR, "settled", "components", "core.md"), "utf8"), /Now see `core\/src\/main\/java\/org\/acme\/core\/Type2\.java`\./, "the page it wrote is put right");
+  assert.match(readFileSync(untouched, "utf8"), /See `org\/acme\/http\/Type1\.java`\./, "the one it left is left");
+  assert.deepEqual([unit("settled", "core").read, coverage("settled").filesRead], [5, 5], "opening the same files again adds nothing to what was read for the page");
+  assert.ok(log(job).includes("Source files opened: 3 of 250"), "what the update itself opened is in its log");
+});
+
+test("the first update of a wiki from before the summary counts what its earlier jobs read", async () => {
+  const remote = makeRemote("legacy-moved");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push((run) => {
+    open(run, "core", 5);
+    wiki()(run);
+    write(run, "components/core.md", modulePage("core"));
+  });
+  assert.equal((await ended(enqueue(repoKb("legacy-moved"), "generate"))).status, "succeeded");
+  const manifest = path.join(KB_DIR, "legacy-moved", "kb.json");
+  const { coverage: _dropped, ...old } = JSON.parse(readFileSync(manifest, "utf8"));
+  writeFileSync(manifest, JSON.stringify(old));
+
+  remote.commit({ "http/src/main/java/org/acme/http/Type0.java": "class Type0 { int changed; }\n" }, "Change a type");
+  script.push((run) => {
+    run.onEvent({ type: "tool", tool: "Read", path: path.join(run.cwd, "http", "src", "main", "java", "org", "acme", "http", "Type0.java"), pattern: null });
+    return { text: "Nothing to change." };
+  });
+  const job = await ended(enqueue(kb("legacy-moved"), "update"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.deepEqual(unit("legacy-moved", "core"), { path: "core", files: 50, read: 5, page: "components/core.md", mentioned: false, fromListing: false }, "not one file, which is all this update opened");
+  assert.equal(coverage("legacy-moved").filesRead, 6);
 });

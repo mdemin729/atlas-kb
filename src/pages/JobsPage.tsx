@@ -11,7 +11,7 @@ import { api } from "@/lib/api";
 import { useJobs, useModels, useSettings, useSystem } from "@/lib/queries";
 import { cn, effortLabel, formatCost, formatDuration, formatTokens, timeAgo } from "@/lib/utils";
 
-const TYPE_LABEL: Record<Job["type"], string> = { generate: "Generate", update: "Update", compose: "Compose" };
+const TYPE_LABEL: Record<Job["type"], string> = { generate: "Generate", update: "Update", deepen: "Deepen", compose: "Compose" };
 
 function StatusIcon({ status }: { status: Job["status"] }) {
   if (status === "running") return <Spinner className="size-4 text-primary" />;

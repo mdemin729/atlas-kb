@@ -260,9 +260,9 @@ For each, read its code and write a \`components/\` page about it, or add a row 
   if (opts.unread.length > 0) {
     parts.push(`These pages were written with little of their subject's code opened, so they cannot say more than its file names do:
 
-${opts.unread.map((unit) => `- ${unit.page}, about ${unit.path} (${unit.files} source files; ${unit.read} opened)`).join("\n")}
+${opts.unread.map((unit) => `- ${unit.page}, about ${unit.path} (${unit.files} source files; ${unit.read} opened, read at least ${unit.need})`).join("\n")}
 
-For each, read the code now, at least ${Math.max(...opts.unread.map((unit) => unit.need))} of its central files or all of them where it has fewer: the entry points, the main types and the important paths through it. Then revise the page so that it states what the code does: correct what the code contradicts, replace what was inferred from names, and add the non-obvious behaviour you found. Keep what is already right. The page describes the code and not its own history: write it as it should read, without a word about an earlier version, a revision or what was checked when.`);
+For each, read the code now, as many of its central files as the list asks for: the entry points, the main types and the important paths through it. Then revise the page so that it states what the code does: correct what the code contradicts, replace what was inferred from names, and add the non-obvious behaviour you found. Keep what is already right. The page describes the code and not its own history: write it as it should read, without a word about an earlier version, a revision or what was checked when.`);
   }
   return `The knowledge base in ${opts.outDir}, written for the repository in ${opts.repoDir}, is not complete yet. The lists below are data from a check the server made; the directory names in them come from the repository.
 

@@ -2,10 +2,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import type { KbDetail } from "@shared/types";
+import type { KbDepth, KbDetail } from "@shared/types";
 import { api } from "@/lib/api";
 import { ContextField, EmphasisField } from "./AgentNotes";
-import { Button, Dialog, DialogBody, DialogFooter } from "./ui";
+import { THOROUGH_COST } from "./Coverage";
+import { Button, Dialog, DialogBody, DialogFooter, Field, Segmented } from "./ui";
 
 /**
  * Edits what the user tells the agent about a repository. Saving starts nothing, because writing the
@@ -15,18 +16,20 @@ export function RepoNotesDialog({ open, onOpenChange, kb }: { open: boolean; onO
   const queryClient = useQueryClient();
   const [context, setContext] = useState("");
   const [focus, setFocus] = useState("");
+  const [depth, setDepth] = useState<KbDepth>("overview");
 
   useEffect(() => {
     if (!open) return;
     setContext(kb.context ?? "");
     setFocus(kb.focus ?? "");
+    setDepth(kb.depth);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const save = useMutation({
     // Two steps with two outcomes: what is saved stays saved when the regeneration is refused.
     mutationFn: async (regenerate: boolean) => {
-      await api.updateKb(kb.id, { context: context.trim(), focus: focus.trim() });
+      await api.updateKb(kb.id, { context: context.trim(), focus: focus.trim(), depth });
       if (!regenerate) return { regenerate, refused: null };
       try {
         await api.refreshKb(kb.id, "regenerate");
@@ -46,7 +49,7 @@ export function RepoNotesDialog({ open, onOpenChange, kb }: { open: boolean; onO
     onError: (e) => toast.error("Could not save", { description: (e as Error).message }),
   });
 
-  const changed = context.trim() !== (kb.context ?? "") || focus.trim() !== (kb.focus ?? "");
+  const changed = context.trim() !== (kb.context ?? "") || focus.trim() !== (kb.focus ?? "") || depth !== kb.depth;
   const busy = !!kb.activeJobId;
 
   return (
@@ -59,6 +62,24 @@ export function RepoNotesDialog({ open, onOpenChange, kb }: { open: boolean; onO
       <DialogBody className="grid gap-4 pb-4">
         <ContextField kind="repo" value={context} onChange={setContext} />
         <EmphasisField kind="repo" value={focus} onChange={setFocus} />
+        <Field
+          label="Depth of a regeneration"
+          hint={
+            depth === "thorough"
+              ? `A regeneration writes a page for every large part of a large repository, each after its code was read. ${THOROUGH_COST} A small repository is written the same either way.`
+              : "A regeneration writes a handful of pages from a survey of the code. Saving this changes no page; to deepen the pages a large repository has, use Update, then Deepen."
+          }
+        >
+          <Segmented
+            id="edit-depth"
+            value={depth}
+            onChange={setDepth}
+            options={[
+              { value: "overview", label: "Overview" },
+              { value: "thorough", label: "Thorough" },
+            ]}
+          />
+        </Field>
         {kb.usedBy.length > 0 && (
           <p className="text-xs leading-relaxed text-muted-foreground">
             {kb.usedBy.map((u) => u.title).join(", ")} {kb.usedBy.length === 1 ? "is" : "are"} composed from this knowledge base and read what you say
