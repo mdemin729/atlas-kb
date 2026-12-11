@@ -1,0 +1,110 @@
+{
+  "id": "a04",
+  "category": "module-internal",
+  "question": "In micronaut-core's http-client module (Netty client), how do idle connections outlive the HTTP client that opened them and get taken back by the next client? Cover where the RetainedClientConnections instance comes from, which clients are eligible, how a client's identity is computed and what makes it null, what happens to each connection when a client shuts down, and how a new client adopts kept connections at start-up and when its pool asks for a new connection.",
+  "openQuestion": "In Micronaut's Netty-based HTTP client, how do idle connections outlive the HTTP client that opened them (for example across development-mode restarts) and get taken back by the next client? Cover where the retained-connections component comes from, which clients are eligible, how a client's identity is computed and what makes it null, what happens to each connection when a client shuts down, and how a new client adopts kept connections at start-up and when its pool asks for a new connection.",
+  "reference": "The registry gives every client built through it the `RetainedClientConnections` bean if one exists (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/DefaultNettyHttpClientRegistry.java:696`); development mode provides it (`micronaut-core/dev/src/main/java/io/micronaut/dev/http/DevClientConnections.java:83`), and without it a client keeps nothing (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/RetainedClientConnections.java:33`). `ConnectionManager.retainedClient` returns null — no retention — when the client owns (and will shut down) its event loop group, uses HTTP/3, pcap logging, a connect TTL, any proxy, a pool version other than V4_9, any client customizer, or its own address resolver group, or when `isRetainable` rejects its configuration, SSL builders or channel factory (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:377`). Otherwise the identity is the service id, configuration class, DNS resolution mode, plaintext mode, ALPN protocols and a `ConnectionSettingsDigest` (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:391`). The digest is an HMAC-SHA256 keyed by the retaining instance over the TLS settings given as values; it is null (so no retention) with a ready SSLContext, key or trust names, a hostname verifier, key/trust store files, or a proxy, because a taken-back connection does not repeat its handshake (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java:31`, `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java:59`, `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java:82`; `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/RetainedClientConnections.java:60`). On shutdown only HTTP/1.x connection holders are offered (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:2066`); on the connection's event loop, one with a live request, winding down, a changed identity, inactive, or carrying any handler outside `RETAINABLE_HANDLERS` (a `LoggingHandler` is tolerated) is closed, else the client's handlers are removed and the channel is offered with `retain(client, requestKey, channel)`, and closed if refused (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:2463`, `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:2486`, `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:187`). When a new client starts, `adoptRetained` creates a pool for each kept remote and asks it to open a connection on the kept event loop, waiting up to `ADOPTION_TIMEOUT_MILLIS` (2000 ms) unless it runs on an event loop (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:404`, `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:203`). Whenever the pool asks for a connection, `openNewConnection` first tries `adopt(client, requestKey, eventLoop)`; an adopted channel that is inactive, on another loop, or kept under an identity no longer the client's is closed and replaced with a new connection; otherwise the transport write tracker, the HTTP/1 handlers and a new `Http1ConnectionHolder` are added (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:1947`, `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:1970`, `micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:1975`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Retention only happens when a RetainedClientConnections bean exists (development mode provides DevClientConnections); the client registry passes it to each client it builds, and without it a client closes its connections on shutdown.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/DefaultNettyHttpClientRegistry.java:696",
+        "micronaut-core/dev/src/main/java/io/micronaut/dev/http/DevClientConnections.java:83",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/RetainedClientConnections.java:35"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "A client retains nothing if it owns its event loop group, uses HTTP/3, pcap logging, a connect TTL, a proxy, a pool version other than V4_9, any client customizer or its own resolver group, or if isRetainable rejects its components.",
+      "vital": true,
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:377",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:382",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:383"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "Connections are only shared between clients with the same identity, which includes an HMAC-SHA256 digest of the TLS settings keyed by the retaining instance; the digest (and so retention) is null when the TLS setup depends on an SSLContext, key/trust names, a hostname verifier, key/trust store files or a proxy.",
+      "vital": true,
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:391",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java:59",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/RetainedClientConnections.java:60"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "On shutdown, only idle HTTP/1.x connections whose pipeline holds nothing but the handlers in RETAINABLE_HANDLERS (plus a LoggingHandler) are offered, after the client's handlers are taken off; everything else is closed.",
+      "vital": true,
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:2068",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:2463",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:2486"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "A new client adopts kept connections at construction by creating pools for their remotes and opening connections on their event loops, waiting up to 2000 ms unless it is on an event loop.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:404",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:203"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "When the pool asks for a new connection, the client first tries to adopt a kept channel; it is replaced by a fresh connection if it is inactive, on a different event loop, or kept under an identity that is no longer the client's.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:1947",
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:1970"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Idle HTTP/2 connections are retained across clients just like HTTP/1.1 ones.",
+      "why_false": "shutdown offers only Http1ConnectionHolder connections; every other connection is closed.",
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:2068"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "An adopted TLS connection performs a new TLS handshake, so clients with different TLS settings can safely share connections.",
+      "why_false": "A taken-back connection does not repeat its handshake, which is why the TLS settings are part of the identity and clients may only take back connections of equal settings.",
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java:31"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "A client with a NettyClientCustomizer still keeps its connections, because the customizer's handlers are applied again when the connection is adopted.",
+      "why_false": "Any customizer makes retainedClient return null, so such a client neither offers nor adopts connections.",
+      "evidence": [
+        "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java:383"
+      ]
+    }
+  ],
+  "repos": [
+    "micronaut-core"
+  ],
+  "files": [
+    [
+      "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java"
+    ],
+    [
+      "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java"
+    ],
+    [
+      "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/RetainedClientConnections.java"
+    ],
+    [
+      "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/DefaultNettyHttpClientRegistry.java"
+    ]
+  ]
+}

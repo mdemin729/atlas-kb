@@ -1,0 +1,84 @@
+{
+  "id": "c03",
+  "category": "where-change",
+  "question": "In micronaut-serialization's serde-oracle-jdbc-json module, java.time values are currently written into Oracle JSON (OSON) as ISO-8601 strings. Suppose they should instead be written as native Oracle JSON TIMESTAMP / TIMESTAMP WITH TIME ZONE values. Which files must change and why, which java.time types are affected by that change (including LocalDate, LocalTime and ZonedDateTime), does the decoding side need to change for values already stored as strings, which mappers and code paths would and would not see the change, and which existing tests encode the current behaviour?",
+  "openQuestion": "In Micronaut Serialization's Oracle JDBC JSON support (the serde-oracle-jdbc-json module), java.time values are currently written into Oracle JSON (OSON) as ISO-8601 strings. Suppose they should instead be written as native Oracle JSON TIMESTAMP / TIMESTAMP WITH TIME ZONE values. Which files must change and why, which java.time types are affected by that change (including LocalDate, LocalTime and ZonedDateTime), does the decoding side need to change for values already stored as strings, which mappers and code paths would and would not see the change, and which existing tests encode the current behaviour?",
+  "reference": "The string form is produced in one place: `OracleJdbcJsonGeneratorEncoder.encodeLocalDateTime` and `encodeOffsetDateTime` call `jsonGenerator.write(value.toString())` (`micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java:194`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java:195`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java:205`); those two methods are what must change. All five date/time serdes of the module reach the generator only through them: LocalDateTime calls `encodeLocalDateTime(value)`, LocalDate calls `encodeLocalDateTime(value.atStartOfDay())`, LocalTime calls `encodeLocalDateTime(value.atDate(LocalDate.now()))`, OffsetDateTime calls `encodeOffsetDateTime(value)` and ZonedDateTime calls `encodeOffsetDateTime(value.toOffsetDateTime())` (`micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateTimeSerde.java:50`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateSerde.java:53`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleTimeSerde.java:54`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonOffsetDateTimeSerde.java:50`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonZonedDateTimeSerde.java:50`). So the change reaches all five at once; a LocalDate or LocalTime would become a timestamp (midnight of that date, or the time on today's date), and if that is not wanted those serdes need their own encoder methods. ZonedDateTime already loses its zone region on write and on read (read via `getOffsetDateTime().toZonedDateTime()`) (`micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:272`). The decoder needs no change to read either form: `decodeLocalDateTime` accepts VALUE_DATE, VALUE_TIMESTAMP and VALUE_STRING, `decodeOffsetDateTime` accepts VALUE_TIMESTAMPTZ and VALUE_STRING, so documents stored as strings stay readable (`micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:240`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:241`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:256`). The Oracle serdes act only when the unwrapped encoder is an `OracleJdbcJsonGeneratorEncoder`; otherwise they delegate to the serde-support default serde they wrap (e.g. `LocalDateTimeSerde`), so JSON written by other mappers, and the tree produced by `writeValueToTree` (a `JsonNodeEncoder`), are unaffected (`micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java:65`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java:68`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java:183`). Both Oracle mappers build the same encoder in `AbstractOracleJdbcJsonObjectMapper.writeValue`; the binary mapper over `createJsonBinaryGenerator` and the text mapper over `createJsonTextGenerator`, so the change reaches the text mapper too unless the encoder is told which generator it writes to (`micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java:208`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java:66`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonTextObjectMapper.java:66`). `OracleJsonMappingSpec` pins the current behaviour: a LocalDate in a map is expected as the string \"2000-01-01T00:00\" both in text output and after an OSON round trip into an arbitrary value, and must be updated (`micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJsonMappingSpec.groovy:57`, `micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJsonMappingSpec.groovy:67`); `OracleJdbcJsonBinaryBasicSerdeSpec` already reads native TIMESTAMP, TIMESTAMPTZ and DATE values into LocalDateTime, OffsetDateTime, LocalDate and LocalTime and keeps passing (`micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryBasicSerdeSpec.groovy:100`, `micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryBasicSerdeSpec.groovy:127`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The ISO-string form is written by OracleJdbcJsonGeneratorEncoder.encodeLocalDateTime and encodeOffsetDateTime, which call jsonGenerator.write(value.toString()); these two methods are the place to change.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java:195", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java:205"]
+    },
+    {
+      "id": "f2",
+      "text": "LocalDate and LocalTime have no encoder methods of their own: their serdes write through encodeLocalDateTime (value.atStartOfDay(), value.atDate(LocalDate.now())), and ZonedDateTime writes through encodeOffsetDateTime(value.toOffsetDateTime()), so changing the two encoder methods changes all five java.time types.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateSerde.java:53", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleTimeSerde.java:54", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonZonedDateTimeSerde.java:50", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateTimeSerde.java:50"]
+    },
+    {
+      "id": "f3",
+      "text": "OracleJdbcJsonParserDecoder needs no change to read both forms: decodeLocalDateTime accepts VALUE_DATE, VALUE_TIMESTAMP and VALUE_STRING, and decodeOffsetDateTime accepts VALUE_TIMESTAMPTZ and VALUE_STRING, so values already stored as strings stay readable.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:240", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:241", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:256", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:257"]
+    },
+    {
+      "id": "f4",
+      "text": "The Oracle date/time serdes take the Oracle path only when the unwrapped encoder is an OracleJdbcJsonGeneratorEncoder; otherwise they delegate to the serde-support default serde they wrap, so other mappers and writeValueToTree (which uses a JsonNodeEncoder) are not affected.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java:65", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java:68", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java:183"]
+    },
+    {
+      "id": "f5",
+      "text": "The binary (OSON) mapper and the text mapper both create OracleJdbcJsonGeneratorEncoder in the shared AbstractOracleJdbcJsonObjectMapper, differing only in the generator they ask OracleJsonFactory for, so an encoder change reaches the text mapper as well.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java:208", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java:235", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java:66", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonTextObjectMapper.java:66"]
+    },
+    {
+      "id": "f6",
+      "text": "OracleJsonMappingSpec encodes the current behaviour and must be updated: it expects a LocalDate map value to appear as the string \"2000-01-01T00:00\" in text output and to come back as that string after an OSON round trip into an arbitrary value.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJsonMappingSpec.groovy:57", "micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJsonMappingSpec.groovy:67"]
+    },
+    {
+      "id": "f7",
+      "text": "The date/time serdes are @Singleton beans with @Order(-100) that receive the serde-support default serde (e.g. LocalDateTimeSerde) through their constructor as the fallback; serde-support is an implementation dependency of the module.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateTimeSerde.java:35", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateTimeSerde.java:39", "micronaut-serialization/serde-oracle-jdbc-json/build.gradle.kts:20"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The decoder must be changed as well, because OracleJdbcJsonParserDecoder reads date/time values only from strings.",
+      "why_false": "decodeLocalDateTime and decodeOffsetDateTime already accept the native DATE, TIMESTAMP and TIMESTAMPTZ events as well as strings.",
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:240", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java:256"]
+    },
+    {
+      "id": "d2",
+      "text": "LocalDate and LocalTime are written by dedicated encoder methods, so changing the LocalDateTime/OffsetDateTime output leaves them as strings.",
+      "why_false": "Their serdes convert to LocalDateTime and call encodeLocalDateTime, so they change together with LocalDateTime.",
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateSerde.java:53", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleTimeSerde.java:54"]
+    },
+    {
+      "id": "d3",
+      "text": "The Oracle output is decided by the general LocalDateTimeSerde in serde-support, so that is the class to change.",
+      "why_false": "When the encoder is the Oracle one, the module's own serdes bypass the default serde and call the Oracle encoder; the serde-support serde is used only for other encoders, and changing it would alter every format.",
+      "evidence": ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java:65", "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java:68"]
+    }
+  ],
+  "repos": ["micronaut-serialization"],
+  "files": [
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateTimeSerde.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateSerde.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleTimeSerde.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonOffsetDateTimeSerde.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonZonedDateTimeSerde.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJsonMappingSpec.groovy"]
+  ]
+}

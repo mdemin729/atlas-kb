@@ -1,0 +1,81 @@
+{
+  "id": "e07",
+  "category": "extension-contract",
+  "question": "micronaut-micrometer makes Micrometer's own @Counted annotation (io.micrometer.core.annotation.Counted, which knows nothing of Micronaut) trigger its CountedInterceptor through micronaut-core's AOP contracts: InterceptorBean, InterceptorBinding and MethodInterceptor. Explain the chain end to end: what happens at compile time in the application's annotation processing, what @InterceptorBean declares on the interceptor and how core turns it into a binding, how core matches the interceptor bean to an advised method, when the interceptor bean exists at all, and what the interceptor records for blocking, CompletionStage and reactive methods (metric name, tags, failures).",
+  "openQuestion": "Micronaut's Micrometer integration makes Micrometer's own @Counted annotation (io.micrometer.core.annotation.Counted, which knows nothing of Micronaut) trigger a counting interceptor through the framework's AOP contracts: InterceptorBean, InterceptorBinding and MethodInterceptor. Explain the chain end to end: what happens at compile time in the application's annotation processing, what @InterceptorBean declares on the interceptor and how the framework turns it into a binding, how the interceptor bean is matched to an advised method, when the interceptor bean exists at all, and what the interceptor records for blocking, CompletionStage and reactive methods (metric name, tags, failures).",
+  "reference": "Micrometer's `@Counted` carries no Micronaut meta-annotation, so the micrometer-annotation module ships an `AnnotationMapper` service (`micronaut-micrometer/micrometer-annotation/src/main/resources/META-INF/services/io.micronaut.inject.annotation.AnnotationMapper:1`). `CountedAnnotationMapper` maps every `@Counted` it meets during compilation to an added `@InterceptorBinding(value = Counted.class, kind = AROUND)` (`micronaut-micrometer/micrometer-annotation/src/main/java/io/micronaut/micrometer/annotation/processing/CountedAnnotationMapper.java:41`), so methods carrying it get around advice; `TimedSetAnnotationMapper` does the same for `@Timed` (`micronaut-micrometer/micrometer-annotation/src/main/java/io/micronaut/micrometer/annotation/processing/TimedSetAnnotationMapper.java:36`). On the interceptor side `CountedInterceptor` is `@InterceptorBean(Counted.class)` and implements `MethodInterceptor` (`micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:54`). Core's `InterceptorBean` is meta-annotated `@Bean` and `@DefaultScope(Singleton.class)`, making the class a singleton bean (`micronaut-core/aop/src/main/java/io/micronaut/aop/InterceptorBean.java:40`), and core's `InterceptorBeanMapper` rewrites it into `@InterceptorBindings` with one `@InterceptorBinding` per listed annotation (`micronaut-core/core-processor/src/main/java/io/micronaut/aop/mapper/InterceptorBeanMapper.java:43`). At runtime the interceptor beans of a method are selected by `InterceptorBindingQualifier`, which keeps a candidate whose binding names one of the method's binding annotations; a binding that binds no members matches by name (`micronaut-core/inject/src/main/java/io/micronaut/inject/qualifiers/InterceptorBindingQualifier.java:181`). The interceptor is also `@RequiresMetrics`: it exists only when `micronaut.metrics.enabled` is not false and a `MeterRegistry` bean exists (`micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/annotation/RequiresMetrics.java:42`). In `intercept` the metric name is the `@Counted` value or `method.counted`, and nothing is recorded if the name is empty or the `MetricOptions` condition is not met (`micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:72`, `micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:127`). A single-result publisher is counted on error or success, a multi-result one on error or completion (`micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:86`); a `CompletionStage` when it completes (`micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:101`); a blocking call after it returns unless `recordFailuresOnly` is set, and a thrown exception is always counted as a failure (`micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:110`, `micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:123`). Each count is a Micrometer `Counter` tagged with the method taggers' tags, `extraTags`, `exception` (exception simple name or `none`) and `result` (`success` / `failure`), registered on the injected `MeterRegistry` (`micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:133`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "A compile-time AnnotationMapper from micrometer-annotation (registered as a service) adds @InterceptorBinding(Counted.class, kind AROUND) wherever Micrometer's @Counted is used.",
+      "vital": true,
+      "evidence": ["micronaut-micrometer/micrometer-annotation/src/main/resources/META-INF/services/io.micronaut.inject.annotation.AnnotationMapper:1", "micronaut-micrometer/micrometer-annotation/src/main/java/io/micronaut/micrometer/annotation/processing/CountedAnnotationMapper.java:43", "micronaut-micrometer/micrometer-annotation/src/main/java/io/micronaut/micrometer/annotation/processing/CountedAnnotationMapper.java:45"]
+    },
+    {
+      "id": "f2",
+      "text": "@InterceptorBean(Counted.class) makes CountedInterceptor a singleton bean and is mapped by core into an @InterceptorBinding naming Counted.",
+      "vital": true,
+      "evidence": ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:54", "micronaut-core/aop/src/main/java/io/micronaut/aop/InterceptorBean.java:40", "micronaut-core/aop/src/main/java/io/micronaut/aop/InterceptorBean.java:41", "micronaut-core/core-processor/src/main/java/io/micronaut/aop/mapper/InterceptorBeanMapper.java:48"]
+    },
+    {
+      "id": "f3",
+      "text": "Core selects the interceptor for a method by matching binding annotation names with InterceptorBindingQualifier.",
+      "vital": false,
+      "evidence": ["micronaut-core/inject/src/main/java/io/micronaut/inject/qualifiers/InterceptorBindingQualifier.java:181", "micronaut-core/inject/src/main/java/io/micronaut/inject/qualifiers/InterceptorBindingQualifier.java:192"]
+    },
+    {
+      "id": "f4",
+      "text": "The interceptor bean only exists when micronaut.metrics.enabled is not false and a MeterRegistry bean is present (@RequiresMetrics).",
+      "vital": true,
+      "evidence": ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:53", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/annotation/RequiresMetrics.java:42", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/annotation/RequiresMetrics.java:43"]
+    },
+    {
+      "id": "f5",
+      "text": "The counter name is the @Counted value or method.counted by default.",
+      "vital": false,
+      "evidence": ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:57", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:72"]
+    },
+    {
+      "id": "f6",
+      "text": "Counts are tagged exception (simple class name or none) and result (success or failure), plus extraTags and the method taggers' tags.",
+      "vital": false,
+      "evidence": ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:143", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:145", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:146"]
+    },
+    {
+      "id": "f7",
+      "text": "For blocking methods recordFailuresOnly suppresses counting successful calls, while a thrown exception is always counted as a failure; reactive and CompletionStage results are counted when they complete.",
+      "vital": false,
+      "evidence": ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:110", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:123", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:102"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "@Counted works in Micronaut because Micrometer's CountedAspect is registered as AspectJ advice.",
+      "why_false": "No AspectJ is involved: an AnnotationMapper adds a Micronaut @InterceptorBinding at compile time and CountedInterceptor is a Micronaut MethodInterceptor.",
+      "evidence": ["micronaut-micrometer/micrometer-annotation/src/main/java/io/micronaut/micrometer/annotation/processing/CountedAnnotationMapper.java:43", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:55"]
+    },
+    {
+      "id": "d2",
+      "text": "The application must annotate its methods with a Micronaut-specific @Around stereotype in addition to @Counted for the counter to be recorded.",
+      "why_false": "The mapper adds the interceptor binding to @Counted itself during compilation; @Counted alone is enough when micrometer-annotation is on the annotation processor path.",
+      "evidence": ["micronaut-micrometer/micrometer-annotation/src/main/java/io/micronaut/micrometer/annotation/processing/CountedAnnotationMapper.java:41"]
+    },
+    {
+      "id": "d3",
+      "text": "With recordFailuresOnly set, a blocking method that throws is not counted.",
+      "why_false": "The exception branch counts the failure unconditionally; recordFailuresOnly only skips the success count.",
+      "evidence": ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:123", "micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java:110"]
+    }
+  ],
+  "repos": ["micronaut-micrometer", "micronaut-core"],
+  "files": [
+    ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/micrometer/intercept/CountedInterceptor.java"],
+    ["micronaut-micrometer/micrometer-annotation/src/main/java/io/micronaut/micrometer/annotation/processing/CountedAnnotationMapper.java"],
+    ["micronaut-micrometer/micrometer-annotation/src/main/resources/META-INF/services/io.micronaut.inject.annotation.AnnotationMapper"],
+    ["micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/annotation/RequiresMetrics.java"],
+    ["micronaut-core/aop/src/main/java/io/micronaut/aop/InterceptorBean.java"],
+    ["micronaut-core/core-processor/src/main/java/io/micronaut/aop/mapper/InterceptorBeanMapper.java"],
+    ["micronaut-core/inject/src/main/java/io/micronaut/inject/qualifiers/InterceptorBindingQualifier.java"]
+  ]
+}

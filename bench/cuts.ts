@@ -1,5 +1,6 @@
 import { kbCalls as wikiCalls, type Row } from "./report.ts";
 import { mean, paired } from "./stats.ts";
+import { CROSS_REPO } from "./types.ts";
 import type { ArmId, Task } from "./types.ts";
 
 // Cuts of a run that the report does not make: each arm by kind of task and by whether the wiki was
@@ -25,7 +26,7 @@ const COMPARISONS: [ArmId, ArmId][] = [
 export function cuts(title: string, tasks: Task[], rows: Row[]): string {
   const out: string[] = [];
   const byId = new Map(tasks.map((task) => [task.id, task]));
-  const cross = (id: string) => ["cross-flow", "impact"].includes(byId.get(id)!.category);
+  const cross = (id: string) => CROSS_REPO.includes(byId.get(id)!.category);
   const arms = [...new Set(rows.map((row) => row.record.arm))];
   const total = rows.reduce((n, row) => n + (row.record.costUsd ?? 0), 0);
   out.push(

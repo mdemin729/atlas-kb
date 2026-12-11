@@ -1,0 +1,86 @@
+{
+  "id": "s10",
+  "category": "cross-flow",
+  "question": "A Spring Boot application with spring-boot-grpc-server and Spring Security secures its gRPC services with spring-grpc's GrpcSecurity. Trace the flow end to end across spring-boot, spring-grpc and spring-security: how the GrpcSecurity bean is created and which AuthenticationManager it uses, how building it produces the AuthenticationProcessInterceptor (and with which spring-security builder contract), how that interceptor is attached to the services and ordered relative to exception handling, what it does for each call (credential extraction, authentication, authorization, security context), and which gRPC status a client gets when it is not authenticated or not allowed. Also say what Spring Boot configures when the application defines no interceptor of its own.",
+  "reference": "`GrpcServerSecurityAutoConfiguration` defines a singleton `GrpcSecurity` bean when a GrpcServerFactory exists, with an AuthenticationManagerBuilder from `AuthenticationConfiguration` whose parent is the global AuthenticationManager (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerSecurityAutoConfiguration.java:74`, `:79`), and a `SecurityGrpcExceptionHandler` bean (`...GrpcServerSecurityAutoConfiguration.java:62`). `GrpcSecurity` extends spring-security's `AbstractConfiguredSecurityBuilder` (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/GrpcSecurity.java:48`), so `build()` runs the configurers' init/configure and then `performBuild`, and can be called only once (`spring-security/config/src/main/java/org/springframework/security/config/annotation/AbstractConfiguredSecurityBuilder.java:329`, `spring-security/config/src/main/java/org/springframework/security/config/annotation/AbstractSecurityBuilder.java:41`). `performBuild` requires an authorization manager (set by `authorizeRequests`), uses the explicit AuthenticationManager or builds one from the registry (wrapped for observation if a single ObservationRegistry exists), sorts the credential extractors added by `httpBasic`, `oauth2ResourceServer` or `preauth`, and returns an `AuthenticationProcessInterceptor` (`...GrpcSecurity.java:101`, `:107`, `:115`, `:118`). The interceptor has to be a `@GlobalServerInterceptor` bean; `DefaultGrpcServiceConfigurer` collects such beans in order and binds them with `ServerInterceptors.interceptForward` (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/service/DefaultGrpcServiceConfigurer.java:55`, `:68`). Its order is `GrpcExceptionHandlerInterceptor.ORDER + 1` = 2 (`...GrpcSecurity.java:55`, `spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/exception/GrpcExceptionHandlerInterceptor.java:62`), so the global exception-handler interceptor that Boot registers around all GrpcExceptionHandler beans sits outside it (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerAutoConfiguration.java:87`). Per call the interceptor extracts an Authentication from the metadata (for HTTP Basic: an `authorization` header starting with `basic `, decoded into a UsernamePasswordAuthenticationToken), authenticates it, substitutes an anonymous token if there was none, and asks the AuthorizationManager with a CallContext; a denial throws BadCredentialsException for an anonymous caller and AccessDeniedException otherwise; only on success is the SecurityContext set and propagated in the gRPC Context (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:61`, `:63`, `:72`, `:79`, `:81`, `:92`; `spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/HttpBasicAuthenticationExtractor.java:39`). The request-mapper authorization manager applies the first matching rule and denies when none matches (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/RequestMapperConfigurer.java:159`). `SecurityGrpcExceptionHandler` maps AuthenticationException to UNAUTHENTICATED and AccessDeniedException to PERMISSION_DENIED (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/SecurityGrpcExceptionHandler.java:34`, `:40`). Without an AuthenticationProcessInterceptor of the application's own, Boot builds one requiring authentication for all calls with an OAuth2 resource server (JWT or opaque token), if a JwtDecoder or OpaqueTokenIntrospector bean exists (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerOAuth2ResourceServerAutoConfiguration.java:42`, `:59`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "GrpcSecurity is a spring-security AbstractConfiguredSecurityBuilder whose build() yields an AuthenticationProcessInterceptor (a gRPC ServerInterceptor), not a SecurityFilterChain; Boot exposes it as a single GrpcSecurity bean, which can be built only once.",
+      "vital": true,
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/GrpcSecurity.java:48", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerSecurityAutoConfiguration.java:74", "spring-security/config/src/main/java/org/springframework/security/config/annotation/AbstractSecurityBuilder.java:41"]
+    },
+    {
+      "id": "f2",
+      "text": "Boot's GrpcSecurity bean uses an AuthenticationManagerBuilder from AuthenticationConfiguration with the global AuthenticationManager as its parent.",
+      "vital": false,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerSecurityAutoConfiguration.java:76", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerSecurityAutoConfiguration.java:79"]
+    },
+    {
+      "id": "f3",
+      "text": "The interceptor is applied to services as a @GlobalServerInterceptor bean, collected in order by DefaultGrpcServiceConfigurer; its order (GrpcExceptionHandlerInterceptor.ORDER + 1 = 2) places it inside the global exception-handling interceptor.",
+      "vital": true,
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/service/DefaultGrpcServiceConfigurer.java:55", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/GrpcSecurity.java:55", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/exception/GrpcExceptionHandlerInterceptor.java:62"]
+    },
+    {
+      "id": "f4",
+      "text": "Per call the interceptor extracts credentials from the request metadata (e.g. an 'authorization: Basic ...' header), authenticates them with the AuthenticationManager, uses an anonymous token when there are none, and then calls the AuthorizationManager with a CallContext.",
+      "vital": true,
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:61", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:63", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:72", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/HttpBasicAuthenticationExtractor.java:39"]
+    },
+    {
+      "id": "f5",
+      "text": "A denied anonymous call throws BadCredentialsException and a denied authenticated call AccessDeniedException; SecurityGrpcExceptionHandler turns these into Status UNAUTHENTICATED and PERMISSION_DENIED.",
+      "vital": false,
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:79", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:81", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/SecurityGrpcExceptionHandler.java:34", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/SecurityGrpcExceptionHandler.java:40"]
+    },
+    {
+      "id": "f6",
+      "text": "The SecurityContext is set only after successful authentication and authorization and is carried to the service in the gRPC Context under GrpcSecurity.SECURITY_CONTEXT_KEY.",
+      "vital": false,
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:89", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:92"]
+    },
+    {
+      "id": "f7",
+      "text": "With authorizeRequests rules, the first matching rule decides and a call that matches no rule is denied.",
+      "vital": false,
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/RequestMapperConfigurer.java:159", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/RequestMapperConfigurer.java:161"]
+    },
+    {
+      "id": "f8",
+      "text": "If the application defines no AuthenticationProcessInterceptor, Boot builds one requiring authentication for all calls via an OAuth2 resource server, provided a JwtDecoder or OpaqueTokenIntrospector bean exists.",
+      "vital": false,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerOAuth2ResourceServerAutoConfiguration.java:42", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerOAuth2ResourceServerAutoConfiguration.java:57", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerOAuth2ResourceServerAutoConfiguration.java:60"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "gRPC calls on the native (Netty) server are secured by the servlet SecurityFilterChain built from HttpSecurity.",
+      "why_false": "On the native server security is a gRPC ServerInterceptor built by GrpcSecurity; the servlet integration only applies when gRPC runs as a servlet registration.",
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/GrpcSecurity.java:100", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerSecurityAutoConfiguration.java:85"]
+    },
+    {
+      "id": "d2",
+      "text": "A call without credentials to a method that requires authentication fails with Status PERMISSION_DENIED.",
+      "why_false": "An anonymous caller that is denied gets BadCredentialsException, mapped to UNAUTHENTICATED.",
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java:79", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/SecurityGrpcExceptionHandler.java:34"]
+    },
+    {
+      "id": "d3",
+      "text": "A gRPC method that matches none of the authorizeRequests rules is allowed by default.",
+      "why_false": "The authorization result starts as a denial and is replaced only by the first matching rule.",
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/RequestMapperConfigurer.java:159"]
+    }
+  ],
+  "repos": ["spring-boot", "spring-grpc", "spring-security"],
+  "files": [
+    ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerSecurityAutoConfiguration.java"],
+    ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/security/GrpcServerOAuth2ResourceServerAutoConfiguration.java"],
+    ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/GrpcSecurity.java"],
+    ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/AuthenticationProcessInterceptor.java"],
+    ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/security/SecurityGrpcExceptionHandler.java"],
+    ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/service/DefaultGrpcServiceConfigurer.java", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/exception/GrpcExceptionHandlerInterceptor.java"],
+    ["spring-security/config/src/main/java/org/springframework/security/config/annotation/AbstractConfiguredSecurityBuilder.java", "spring-security/config/src/main/java/org/springframework/security/config/annotation/AbstractSecurityBuilder.java"]
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "id": "b06",
+  "category": "module-internal",
+  "question": "In micronaut-data's data-r2dbc module, what happens to an R2DBC connection when a reactive transaction starts and when the connection is given back? Explain the exact sequence of steps DefaultR2dbcReactorTransactionOperations performs to begin a transaction (timeout, isolation level, listeners, beginTransaction), how a multi-tenant schema is applied by DefaultR2dbcReactorConnectionOperations, how the connection's original auto-commit and isolation level are restored before it is closed and what happens if that fails, and how the Oracle transaction priority listener applies and resets txn_priority.",
+  "openQuestion": "In Micronaut Data R2DBC (the data-r2dbc module), what happens to an R2DBC connection when a reactive transaction starts and when the connection is given back? Explain the exact sequence of steps DefaultR2dbcReactorTransactionOperations performs to begin a transaction (timeout, isolation level, listeners, beginTransaction), how a multi-tenant schema is applied by DefaultR2dbcReactorConnectionOperations, how the connection's original auto-commit and isolation level are restored before it is closed and what happens if that fails, and how the Oracle transaction priority listener applies and resets txn_priority.",
+  "reference": "Both `DefaultR2dbcReactorConnectionOperations` and `DefaultR2dbcReactorTransactionOperations` are created per `ConnectionFactory` bean (`@EachBean(ConnectionFactory.class)`), the transaction operations wrapping the connection operations of the same data source and sorting the `ReactiveTransactionExecutionListener` beans by order (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:46`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:54`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:69`). `beginTransaction` chains, in order: `setStatementTimeout` if the definition has a timeout, `setTransactionIsolationLevel` if it has a mappable isolation level, every listener's `beforeBegin`, a deferred `connection.beginTransaction()` (deferred because drivers such as Oracle R2DBC read the isolation level at that moment), and every listener's `afterBegin` (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:84`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:91`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:100`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:104`); commit and rollback are the connection's `commitTransaction`/`rollbackTransaction` (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:116`). The connection itself comes from `connectionFactory.create()` and is closed with `connection.close()` (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:76`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:84`). When a `SchemaTenantResolver` returns a schema name, the handler is preceded by `R2dbcSchemaHandler.useSchema` for the configured dialect (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:109`). For a newly opened connection, `restoringState` captures its auto-commit flag and isolation level and registers a reactive synchronization whose `onClose` restores them; it is registered first so it runs last (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:149`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:154`). Restoring auto-commit to true first rolls back the open transaction, because enabling auto-commit would commit it; the isolation level is set back only if it differs; a failure is logged as a warning and swallowed so the connection can still be closed (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:70`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:77`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:61`). `OracleTransactionPriorityReactiveTransactionExecutionListener` exists only when the Oracle R2DBC driver is on the classpath; in `beforeBegin` it acts only if the definition carries the Oracle priority property and the connection's product name is ORACLE, runs `ALTER SESSION SET \"txn_priority\"=\"<LEVEL>\"`, treats ORA-02248 as unsupported and continues without priority, and when applied registers a synchronization that resets the priority to HIGH on complete, error or cancel (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:47`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:56`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:86`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:111`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:121`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Beginning a transaction sets the statement timeout (if any), then the isolation level (if any), then runs the listeners' beforeBegin, then calls connection.beginTransaction(), then the listeners' afterBegin.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:84", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:104", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:105"]
+    },
+    {
+      "id": "f2",
+      "text": "For a newly opened connection the original auto-commit flag and isolation level are captured and restored in an onClose synchronization before the connection is closed (returned to the pool).",
+      "vital": true,
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:151", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:48"]
+    },
+    {
+      "id": "f3",
+      "text": "When auto-commit must be switched back on, the open transaction is rolled back first, so uncommitted work is discarded rather than committed.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:71", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:73"]
+    },
+    {
+      "id": "f4",
+      "text": "A failure while restoring the connection state is logged as a warning and not propagated.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:61"]
+    },
+    {
+      "id": "f5",
+      "text": "With a SchemaTenantResolver that returns a schema, R2dbcSchemaHandler.useSchema is run on the connection for the configured dialect before the handler.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:112"]
+    },
+    {
+      "id": "f6",
+      "text": "Connection and transaction operations beans are created per ConnectionFactory bean (@EachBean), and transaction listeners are sorted by their order.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java:46", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:54", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:69"]
+    },
+    {
+      "id": "f7",
+      "text": "The Oracle priority listener runs ALTER SESSION SET \"txn_priority\" only for an ORACLE connection whose definition has the priority property, ignores ORA-02248, and resets the priority to HIGH on complete, error or cancel.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:56", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:111", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:93"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The isolation level is applied after connection.beginTransaction() has been called.",
+      "why_false": "The isolation level is set before the listeners and before the deferred beginTransaction, because some drivers read it when the transaction begins.",
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:97", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:103"]
+    },
+    {
+      "id": "d2",
+      "text": "Turning auto-commit back on when the connection is released commits any work left in the transaction.",
+      "why_false": "The restore rolls the transaction back before enabling auto-commit, precisely to discard uncommitted work.",
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java:72"]
+    },
+    {
+      "id": "d3",
+      "text": "If the Oracle database rejects setting txn_priority, the transaction fails to begin.",
+      "why_false": "ORA-02248 is recognised as unsupported; the listener logs it at debug level and continues without priority.",
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:111", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:151"]
+    }
+  ],
+  "repos": ["micronaut-data"],
+  "files": [
+    ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java"],
+    ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/DefaultR2dbcReactorConnectionOperations.java"],
+    ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/connection/R2dbcConnectionState.java"],
+    ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java"]
+  ]
+}

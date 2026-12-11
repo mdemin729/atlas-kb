@@ -1,0 +1,79 @@
+{
+  "id": "s12",
+  "category": "impact",
+  "question": "spring-grpc is considering changing its ServerBuilderCustomizer interface (org.springframework.grpc.server.ServerBuilderCustomizer), for example giving customize(T serverBuilder) a second parameter. Which code in spring-boot's gRPC server support would break or need changing, where, and which server settings and user customizations would stop being applied if Boot's use of it were broken? Cover how Boot collects and orders the customizers, how they reach each kind of server (Netty, shaded Netty, in-process, servlet), how a customizer typed for one builder is kept away from another builder, and where spring-grpc itself calls them.",
+  "reference": "In spring-grpc the interface is a functional interface with one method `customize(T serverBuilder)` (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/ServerBuilderCustomizer.java:23`); `DefaultGrpcServerFactory` takes a `List<ServerBuilderCustomizer<T>>` in its constructors and calls each one in `configure`, after the services have been added to the builder (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/DefaultGrpcServerFactory.java:68`, `:173`), and the Netty, shaded Netty and in-process factories pass such lists to it (`spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/NettyGrpcServerFactory.java:36`). In spring-boot the code that would break is in the spring-boot-grpc-server module: `GrpcServerBuilderCustomizers` builds the list, creating lambda customizers for a CompressorRegistry, DecompressorRegistry and GrpcServerExecutorProvider bean, then a `PropertiesServerBuilderCustomizer`, then all `ServerBuilderCustomizer` beans in order (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:37`, `:49`, `:53`, `:55`, `:62`), and invokes them through `LambdaSafe.callbacks(...).invoke(customizer -> customizer.customize(builder))`, which skips a customizer whose generic type does not match the builder (`...GrpcServerBuilderCustomizers.java:73`, `:75`). `PropertiesServerBuilderCustomizer` implements `customize` to map `spring.grpc.server.inbound.*` max message/metadata sizes and, except for in-process and servlet builders, the keepalive properties (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/PropertiesServerBuilderCustomizer.java:32`, `:35`, `:63`). `GrpcServerAutoConfiguration` creates the `GrpcServerBuilderCustomizers` bean from an `ObjectProvider<ServerBuilderCustomizer<?>>` (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerAutoConfiguration.java:67`). The Netty, shaded Netty and in-process configurations hand `forFactory()` (one customizer delegating to `apply`) to the spring-grpc factory constructors (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/NettyGrpcServerConfiguration.java:46`, `spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/InProcessGrpcServerConfiguration.java:43`, `spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/ShadedNettyGrpcServerConfiguration.java:46`), while the servlet configuration passes `grpcServerBuilderCustomizers::apply` to `GrpcServletRegistration` (`spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/ServletGrpcServerConfiguration.java:48`). A changed method signature therefore breaks compilation of `GrpcServerBuilderCustomizers` (the lambda and the invoke call) and `PropertiesServerBuilderCustomizer`; renaming the type also breaks the factory wiring in the server configurations and `GrpcServerAutoConfiguration`. Functionally everything Boot applies to the builder goes through this path: inbound size limits, keepalive settings, compressor/decompressor registries, the executor (including the security-context-propagating executor), and every user ServerBuilderCustomizer bean. It does not carry the GrpcServerFactoryCustomizer beans, which are a separate Boot interface applied to the factory (`...NettyGrpcServerConfiguration.java:48`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "GrpcServerBuilderCustomizers and PropertiesServerBuilderCustomizer in spring-boot-grpc-server call or implement ServerBuilderCustomizer.customize and would no longer compile after a signature change.",
+      "vital": true,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:62", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:75", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/PropertiesServerBuilderCustomizer.java:35"]
+    },
+    {
+      "id": "f2",
+      "text": "Boot's list applies, in order: CompressorRegistry, DecompressorRegistry and GrpcServerExecutorProvider beans (wrapped as customizers), then the properties-based customizer, then the application's ServerBuilderCustomizer beans in their order.",
+      "vital": true,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:49", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:53", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:55", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:37"]
+    },
+    {
+      "id": "f3",
+      "text": "spring.grpc.server inbound message/metadata size limits and keepalive settings are applied only through PropertiesServerBuilderCustomizer; keepalive is skipped for in-process and servlet builders.",
+      "vital": false,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/PropertiesServerBuilderCustomizer.java:36", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/PropertiesServerBuilderCustomizer.java:63"]
+    },
+    {
+      "id": "f4",
+      "text": "Customizers are invoked through LambdaSafe, so a customizer declared for one builder type (e.g. NettyServerBuilder) is skipped for a different builder rather than failing with a ClassCastException.",
+      "vital": false,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:73"]
+    },
+    {
+      "id": "f5",
+      "text": "Netty, shaded Netty and in-process servers get Boot's customizers as a single delegating customizer (forFactory) passed to the spring-grpc factory constructors; the servlet server gets them as a Consumer (apply) given to GrpcServletRegistration.",
+      "vital": true,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:67", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/NettyGrpcServerConfiguration.java:46", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/ServletGrpcServerConfiguration.java:48"]
+    },
+    {
+      "id": "f6",
+      "text": "In spring-grpc, DefaultGrpcServerFactory calls the customizers in configure(), after the service definitions have been added to the builder.",
+      "vital": false,
+      "evidence": ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/DefaultGrpcServerFactory.java:172", "spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/DefaultGrpcServerFactory.java:173"]
+    },
+    {
+      "id": "f7",
+      "text": "GrpcServerFactoryCustomizer beans are a separate Spring Boot interface applied to the factory object and are not affected by a ServerBuilderCustomizer change.",
+      "vital": false,
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/NettyGrpcServerConfiguration.java:48", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/InProcessGrpcServerConfiguration.java:44"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Spring Boot passes each ServerBuilderCustomizer bean individually to the spring-grpc server factory constructor.",
+      "why_false": "forFactory() returns a single customizer that delegates to GrpcServerBuilderCustomizers.apply, which runs the whole list.",
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java:68"]
+    },
+    {
+      "id": "d2",
+      "text": "The gRPC servlet registration does not use ServerBuilderCustomizer beans, so a change would not affect a server running on the servlet container.",
+      "why_false": "ServletGrpcServerConfiguration hands grpcServerBuilderCustomizers::apply to GrpcServletRegistration.",
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/ServletGrpcServerConfiguration.java:48"]
+    },
+    {
+      "id": "d3",
+      "text": "spring.grpc.server.inbound.message.max-size is applied by GrpcServerFactoryCustomizer, so it would keep working after a ServerBuilderCustomizer change.",
+      "why_false": "The inbound size limits are mapped by PropertiesServerBuilderCustomizer, a ServerBuilderCustomizer.",
+      "evidence": ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/PropertiesServerBuilderCustomizer.java:44"]
+    }
+  ],
+  "repos": ["spring-grpc", "spring-boot"],
+  "files": [
+    ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/ServerBuilderCustomizer.java"],
+    ["spring-grpc/spring-grpc-core/src/main/java/org/springframework/grpc/server/DefaultGrpcServerFactory.java"],
+    ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/GrpcServerBuilderCustomizers.java"],
+    ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/PropertiesServerBuilderCustomizer.java"],
+    ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/NettyGrpcServerConfiguration.java", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/InProcessGrpcServerConfiguration.java", "spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/ShadedNettyGrpcServerConfiguration.java"],
+    ["spring-boot/module/spring-boot-grpc-server/src/main/java/org/springframework/boot/grpc/server/autoconfigure/ServletGrpcServerConfiguration.java"]
+  ]
+}

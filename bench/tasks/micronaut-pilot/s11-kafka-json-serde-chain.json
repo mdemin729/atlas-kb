@@ -1,0 +1,79 @@
+{
+  "id": "s11",
+  "category": "cross-flow",
+  "question": "A @KafkaListener method in an application using micronaut-kafka takes a POJO `Book` as its value, and a @KafkaClient sends one; no key/value (de)serializer is configured in properties, and micronaut-serialization's serde-jackson is on the classpath. Trace across micronaut-kafka, micronaut-core and micronaut-serialization at this commit how the Kafka Deserializer and Serializer for `Book` are chosen and what actually turns bytes into a Book: the registry lookup order, which core abstraction micronaut-kafka depends on, which JsonMapper implementation ends up being used and why (given that micronaut-serialization also has YAML, TOON and properties mappers), and what happens for null values, for String/primitive types and when (de)serialization fails.",
+  "reference": "When no deserializer is configured (neither a `key.deserializer`/`value.deserializer` property nor one set on the configuration), `KafkaConsumerProcessor` resolves one from the listener's arguments: the value type is the `ConsumerRecord`'s V or the body argument, passed to `serdeRegistry.pickDeserializer` (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java:972`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java:991`); the client side does the same with `pickSerializer` when `value.serializer` is not set (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/intercept/KafkaClientIntroductionAdvice.java:745`). `pickDeserializer` unwraps a Publisher or Future to its type argument (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/SerdeRegistry.java:79`). The `@Primary` `CompositeSerdeRegistry` first tries Kafka's own `Serdes.serdeFrom(type)` (String, numbers, byte[], UUID...), then the other `SerdeRegistry` beans sorted by order, caching the result, and throws `SerializationException(\"No available serde for type\")` if none answers (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java:72`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java:58`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java:82`). `JsonSerdeRegistry` returns a String serde for Java basic types and otherwise creates (and caches per class) a prototype `JsonObjectSerde` for the type (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonSerdeRegistry.java:53`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonSerdeRegistry.java:58`). `JsonObjectSerde` depends only on micronaut-core's `io.micronaut.json.JsonObjectSerializer`; it returns null for null data (tombstones) and throws Kafka's `SerializationException` when the serializer returns empty (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:51`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:58`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:62`). `JsonObjectSerializer` (json-core) is a singleton that delegates to the injected `JsonMapper` (`readValue(bytes, Argument.of(type))`, `writeValueAsBytes`), wrapping IOExceptions in core's `SerializationException` (`micronaut-core/json-core/src/main/java/io/micronaut/json/JsonObjectSerializer.java:44`, `micronaut-core/json-core/src/main/java/io/micronaut/json/JsonObjectSerializer.java:72`). With serde-jackson present the injected `JsonMapper` is micronaut-serialization's `JacksonJsonMapper`, which is `@Primary` (`micronaut-serialization/serde-jackson/src/main/java/io/micronaut/serde/jackson/JacksonJsonMapper.java:85`); the YAML, TOON and properties `ObjectMapper`s are `@Secondary`, so they do not compete (`micronaut-serialization/serde-yaml/src/main/java/io/micronaut/serde/yaml/YamlObjectMapper.java:66`, `micronaut-serialization/serde-toon/src/main/java/io/micronaut/serde/toon/ToonMapper.java:67`). So the bytes are JSON, read with micronaut-serialization's generated serdes (the Book type must be @Serdeable).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The listener's deserializer is derived from the method's value argument (or ConsumerRecord's V type) only when no deserializer is configured in properties or on the consumer configuration.",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java:972", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java:991"]
+    },
+    {
+      "id": "f2",
+      "text": "CompositeSerdeRegistry tries Kafka's built-in Serdes.serdeFrom(type) first and falls back to the ordered SerdeRegistry beans, failing with 'No available serde for type' if none applies.",
+      "vital": true,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java:72", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java:74", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java:82"]
+    },
+    {
+      "id": "f3",
+      "text": "For a POJO, JsonSerdeRegistry creates a JsonObjectSerde per type (cached) that delegates to micronaut-core's io.micronaut.json.JsonObjectSerializer, i.e. micronaut-kafka depends on the core JSON abstraction rather than on a specific JSON library.",
+      "vital": true,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonSerdeRegistry.java:58", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:51", "micronaut-core/json-core/src/main/java/io/micronaut/json/JsonObjectSerializer.java:44"]
+    },
+    {
+      "id": "f4",
+      "text": "JsonObjectSerializer calls the injected JsonMapper; with serde-jackson present this is micronaut-serialization's @Primary JacksonJsonMapper, while the YAML, TOON and properties mappers are @Secondary and are not chosen.",
+      "vital": true,
+      "evidence": ["micronaut-core/json-core/src/main/java/io/micronaut/json/JsonObjectSerializer.java:72", "micronaut-serialization/serde-jackson/src/main/java/io/micronaut/serde/jackson/JacksonJsonMapper.java:85", "micronaut-serialization/serde-yaml/src/main/java/io/micronaut/serde/yaml/YamlObjectMapper.java:66", "micronaut-serialization/serde-toon/src/main/java/io/micronaut/serde/toon/ToonMapper.java:67"]
+    },
+    {
+      "id": "f5",
+      "text": "JsonObjectSerde maps null data to null in both directions, and an empty result from the serializer to Kafka's SerializationException.",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:58", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:62", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:72"]
+    },
+    {
+      "id": "f6",
+      "text": "Java basic types that Kafka's Serdes does not cover are given a String serde by JsonSerdeRegistry, not JSON.",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonSerdeRegistry.java:53"]
+    },
+    {
+      "id": "f7",
+      "text": "A Publisher or Future argument type is unwrapped to its type argument before the serde lookup.",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/SerdeRegistry.java:82"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "micronaut-kafka uses Jackson's ObjectMapper (com.fasterxml.jackson.databind) directly in its JSON serde.",
+      "why_false": "JsonObjectSerde depends on micronaut-core's JsonObjectSerializer, which uses whatever JsonMapper bean is present.",
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java:41"]
+    },
+    {
+      "id": "d2",
+      "text": "With serde-yaml or serde-toon on the classpath, Kafka messages may be written as YAML or TOON because those mappers also implement JsonMapper.",
+      "why_false": "Those mappers are @Secondary; the @Primary JacksonJsonMapper is injected.",
+      "evidence": ["micronaut-serialization/serde-yaml/src/main/java/io/micronaut/serde/yaml/YamlObjectMapper.java:66", "micronaut-serialization/serde-jackson/src/main/java/io/micronaut/serde/jackson/JacksonJsonMapper.java:85"]
+    },
+    {
+      "id": "d3",
+      "text": "A String value is serialized as a JSON string (with quotes) by the JSON serde.",
+      "why_false": "CompositeSerdeRegistry first returns Kafka's StringSerde for String through Serdes.serdeFrom.",
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java:72"]
+    }
+  ],
+  "repos": ["micronaut-kafka", "micronaut-core", "micronaut-serialization"],
+  "files": [
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/CompositeSerdeRegistry.java"],
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonSerdeRegistry.java"],
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/serde/JsonObjectSerde.java"],
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/intercept/KafkaClientIntroductionAdvice.java"],
+    ["micronaut-core/json-core/src/main/java/io/micronaut/json/JsonObjectSerializer.java"],
+    ["micronaut-serialization/serde-jackson/src/main/java/io/micronaut/serde/jackson/JacksonJsonMapper.java"]
+  ]
+}

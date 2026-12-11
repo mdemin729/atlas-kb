@@ -1,0 +1,81 @@
+{
+  "id": "b13",
+  "category": "where-change",
+  "question": "In micronaut-data, suppose the Oracle transaction priority feature of @OracleTransactional must change: the priority used when none is given should no longer be HIGH, and after the transaction the session's txn_priority should be restored to the value it had before instead of being reset to HIGH. Which files in which modules (data-tx, data-tx-jdbc, data-r2dbc) must change, why is each involved, at which point of a JDBC versus an R2DBC transaction is the priority applied and reset today, and what related code (priority rollback detection, string parsing of the property, the conditions under which the listeners exist) is affected or must be kept consistent?",
+  "openQuestion": "In Micronaut Data, suppose the Oracle transaction priority feature of @OracleTransactional must change: the priority used when none is given should no longer be HIGH, and after the transaction the session's txn_priority should be restored to the value it had before instead of being reset to HIGH. Which files in which modules (data-tx, data-tx-jdbc, data-r2dbc) must change, why is each involved, at which point of a JDBC versus an R2DBC transaction is the priority applied and reset today, and what related code (priority rollback detection, string parsing of the property, the conditions under which the listeners exist) is affected or must be kept consistent?",
+  "reference": "The default lives in two places in data-tx: the annotation member `OracleTransactional.priority()` defaults to `HIGH`, and `TransactionUtil.getTransactionDefinition` again falls back to `Priority.HIGH` before storing the value under the definition property `oraclePriority` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:168`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:85`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:44`); both must change together. `TransactionUtil.getOraclePriority` is what the listeners call; it accepts the enum, a String or another enum and throws `CannotCreateTransactionException` for an unknown name, so a new level or default must parse there (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:104`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:199`). The reset value is hard-coded as `HIGH` in two listeners, one per stack. In data-tx-jdbc, `OracleTransactionPriorityTransactionExecutionListener` (present only when `OracleConnection` is on the classpath) applies the priority in `afterBegin`, i.e. after the JDBC transaction began, only for an ORACLE connection whose definition has the property, and registers a connection synchronization whose `executionComplete` runs `ALTER SESSION SET \"txn_priority\"=\"HIGH\"` (`micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:43`, `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:51`, `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:66`, `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:86`). In data-r2dbc, `OracleTransactionPriorityReactiveTransactionExecutionListener` (present only with `OracleR2dbcOptions`) applies it in `beforeBegin`, before `beginTransaction`, and resets to HIGH in `onComplete`, `onError` and `onCancel` of a reactive connection synchronization (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:47`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:55`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:93`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:121`). To restore the previous value, both listeners would have to read the session's current priority before the `ALTER SESSION` and keep it for the synchronization; both treat ORA-02248 as \"unsupported\" and then register no reset, which must stay true (`micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:105`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:111`). Related code that is not about the value but about its effect stays involved: when Oracle rolls a transaction back for priority (ORA-63300/ORA-63302, recognised in `TransactionUtil.isOraclePriorityRollback`), data-tx's `AbstractTransactionOperations` converts the error to `OracleTransactionPriorityException` and rolls back even if the definition would not roll back for that exception; the Oracle check per stack is in `DataSourceTransactionManager` and `DefaultR2dbcReactorTransactionOperations` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:136`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java:322`, `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java:271`, `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java:132`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The HIGH default is defined twice in data-tx: as the default of OracleTransactional.priority() and as the orElse fallback in TransactionUtil.getTransactionDefinition, which stores the value in the definition property oraclePriority.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:168", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:86", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:87"]
+    },
+    {
+      "id": "f2",
+      "text": "The reset to HIGH is hard-coded separately in data-tx-jdbc's OracleTransactionPriorityTransactionExecutionListener and in data-r2dbc's OracleTransactionPriorityReactiveTransactionExecutionListener.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:86", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:93"]
+    },
+    {
+      "id": "f3",
+      "text": "The JDBC listener applies the priority in afterBegin (after the transaction began), while the R2DBC listener applies it in beforeBegin (before beginTransaction).",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:51", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:55"]
+    },
+    {
+      "id": "f4",
+      "text": "The JDBC listener resets the priority in a connection synchronization's executionComplete; the R2DBC listener resets it on complete, error and cancel of a reactive connection synchronization.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:68", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:123", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:133"]
+    },
+    {
+      "id": "f5",
+      "text": "TransactionUtil.getOraclePriority accepts the enum, a String or another enum and throws CannotCreateTransactionException for an unknown priority name.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:104", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:203"]
+    },
+    {
+      "id": "f6",
+      "text": "Both listeners exist only when the Oracle driver class is present (OracleConnection for JDBC, OracleR2dbcOptions for R2DBC) and act only for a connection whose product name is ORACLE; ORA-02248 makes them continue without priority and register no reset.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:43", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:47", "micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:105"]
+    },
+    {
+      "id": "f7",
+      "text": "A priority rollback (ORA-63300/ORA-63302) on an Oracle connection is turned by data-tx into OracleTransactionPriorityException and always rolled back, even when the definition would not roll back for that exception.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:136", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java:322", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java:325"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Changing the default in the @OracleTransactional annotation alone is enough, because TransactionUtil reads the annotation's default.",
+      "why_false": "TransactionUtil has its own orElse(Priority.HIGH) fallback, so both places must change.",
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:86"]
+    },
+    {
+      "id": "d2",
+      "text": "Priority is applied and reset by a single listener in data-tx that both the JDBC and R2DBC transaction managers use.",
+      "why_false": "There is one listener per stack: a TransactionExecutionListener in data-tx-jdbc and a ReactiveTransactionExecutionListener in data-r2dbc, each issuing its own ALTER SESSION statements.",
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:44", "micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:48"]
+    },
+    {
+      "id": "d3",
+      "text": "Both the JDBC and the R2DBC listener set txn_priority after the transaction has begun.",
+      "why_false": "Only the JDBC listener uses afterBegin; the R2DBC listener uses beforeBegin.",
+      "evidence": ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:55"]
+    }
+  ],
+  "repos": ["micronaut-data"],
+  "files": [
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java"],
+    ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java"],
+    ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java"],
+    ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java"],
+    ["micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java"]
+  ]
+}

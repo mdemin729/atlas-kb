@@ -1,0 +1,139 @@
+{
+  "id": "s10",
+  "category": "cross-flow",
+  "question": "When an opentelemetry-operator Instrumentation resource injects Java auto-instrumentation into a pod, trace the path from the operator's pod mutation (internal/instrumentation) to the opentelemetry-java-instrumentation javaagent starting up with its extensions. Cover: which volume and init containers are added and what they copy where, what JVM arguments are placed in JAVA_TOOL_OPTIONS and how an existing value is treated (including when the operator skips a container), how `spec.java.extensions` are delivered into the container, and how the javaagent then reads the extensions location and loads the extension jars, including what happens if that location holds no jars.",
+  "reference": "For each container to instrument, `injectJavaagentToContainer` first refuses a container whose `JAVA_TOOL_OPTIONS` is set through `valueFrom` (the operator logs `Skipping javaagent injection` for it), appends `spec.java.env` entries that are not already set, and mounts the instrumentation volume at `/otel-auto-instrumentation-java-<container name>` (`opentelemetry-operator/internal/instrumentation/javaagent.go:22`, `opentelemetry-operator/internal/instrumentation/sdk.go:943`, `opentelemetry-operator/internal/instrumentation/sdk.go:93`). It then sets `JAVA_TOOL_OPTIONS`: if absent, to ` -javaagent:<mount>/javaagent.jar`; if present as a plain value, that argument is appended to it; with extensions, ` -Dotel.javaagent.extensions=<mount>/extensions` is added (`opentelemetry-operator/internal/instrumentation/javaagent.go:99`, `opentelemetry-operator/internal/instrumentation/sdk.go:473`). Once per pod, `injectJavaagentToPod` adds the volume (an emptyDir with a size limit, or an ephemeral volume from `volumeClaimTemplate`) and an init container `opentelemetry-auto-instrumentation-java` from `spec.java.image` that runs `cp /javaagent.jar /otel-auto-instrumentation-java/javaagent.jar`; for each extension an init container `opentelemetry-auto-instrumentation-extension-<i>` runs `cp -r <dir>/. /otel-auto-instrumentation-java/extensions` (`opentelemetry-operator/internal/instrumentation/javaagent.go:43`, `opentelemetry-operator/internal/instrumentation/helper.go:120`, `opentelemetry-operator/internal/instrumentation/sdk.go:36`). The init containers are inserted before the first instrumented container if that is itself an init container, otherwise appended (`opentelemetry-operator/internal/instrumentation/sdk.go:414`). The default image is built by downloading the `opentelemetry-javaagent.jar` release asset of opentelemetry-java-instrumentation to `/javaagent.jar` (`opentelemetry-operator/autoinstrumentation/java/Dockerfile:11`). In the JVM, the agent's `EarlyInitAgentConfig.getExtensions()` reads `otel.javaagent.extensions` from a system property, then the `OTEL_JAVAAGENT_EXTENSIONS` environment variable, then the agent configuration file (`opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/config/EarlyInitAgentConfig.java:37`, `opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/config/EarlyInitAgentConfig.java:59`). `ExtensionClassLoader.getInstance` first extracts any `extensions/` entries embedded in the agent jar, then splits the configured value on commas; each location may be a `.jar` file or a directory whose `.jar` files (other than the agent jar itself) are used. Each jar gets its own `ExtensionClassLoader`, combined under a `MultipleParentClassLoader`; with no extensions the agent class loader is used as is (`opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:62`, `opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:148`). A location that does not exist or contains no jar is only reported as a deferred WARNING `... ignoring it`; startup continues (`opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:182`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The operator adds one init container per pod, from spec.java.image, that copies /javaagent.jar into a shared volume mounted at /otel-auto-instrumentation-java; the application container mounts the same volume at /otel-auto-instrumentation-java-<container name>.",
+      "vital": false,
+      "evidence": [
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:52",
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:53",
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:34",
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:38"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "The operator puts ' -javaagent:<container mount path>/javaagent.jar' into JAVA_TOOL_OPTIONS, appending it to an existing literal value instead of replacing it.",
+      "vital": true,
+      "evidence": [
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:102",
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:108",
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:124"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "A container whose JAVA_TOOL_OPTIONS is defined with valueFrom is not instrumented: validation fails and the operator logs that it is skipping javaagent injection for it.",
+      "vital": false,
+      "evidence": [
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:25",
+        "opentelemetry-operator/internal/instrumentation/sdk.go:947",
+        "opentelemetry-operator/internal/instrumentation/sdk.go:94"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "Each entry of spec.java.extensions becomes an extra init container that copies its dir into /otel-auto-instrumentation-java/extensions, and JAVA_TOOL_OPTIONS gets -Dotel.javaagent.extensions=<container mount path>/extensions.",
+      "vital": true,
+      "evidence": [
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:65",
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:69",
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:104"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "The javaagent reads otel.javaagent.extensions early, from the system property first, then the OTEL_JAVAAGENT_EXTENSIONS environment variable, then the agent configuration file.",
+      "vital": false,
+      "evidence": [
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/config/EarlyInitAgentConfig.java:38",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/config/EarlyInitAgentConfig.java:60",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/config/EarlyInitAgentConfig.java:62",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/config/EarlyInitAgentConfig.java:65"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "The extensions value is a comma-separated list of locations; a directory location contributes every .jar file in it (except the agent jar itself), and each jar is loaded by its own ExtensionClassLoader combined under a MultipleParentClassLoader.",
+      "vital": true,
+      "evidence": [
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:154",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:172",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:175",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:80"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "If the configured extensions location does not exist or contains no jar, the agent only logs a warning that it is ignoring it and starts without those extensions.",
+      "vital": false,
+      "evidence": [
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:182",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:188",
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:72"
+      ]
+    },
+    {
+      "id": "f8",
+      "text": "The operator's default Java auto-instrumentation image is built by downloading the opentelemetry-javaagent.jar release asset of opentelemetry-java-instrumentation to /javaagent.jar, the path the init container copies from.",
+      "vital": false,
+      "evidence": [
+        "opentelemetry-operator/autoinstrumentation/java/Dockerfile:11"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The operator tells the agent where extensions are by setting the OTEL_JAVAAGENT_EXTENSIONS environment variable on the container.",
+      "why_false": "The operator adds -Dotel.javaagent.extensions=... to JAVA_TOOL_OPTIONS; it does not set OTEL_JAVAAGENT_EXTENSIONS.",
+      "evidence": [
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:104"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "If the application container already defines JAVA_TOOL_OPTIONS as a literal value, the operator overwrites it with the -javaagent argument.",
+      "why_false": "The existing value is kept and the -javaagent argument is appended to it.",
+      "evidence": [
+        "opentelemetry-operator/internal/instrumentation/javaagent.go:124"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "The javaagent fails to start when the configured extensions directory contains no jar files.",
+      "why_false": "parseLocation only records a deferred warning and the location is skipped.",
+      "evidence": [
+        "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java:183"
+      ]
+    }
+  ],
+  "repos": [
+    "opentelemetry-operator",
+    "opentelemetry-java-instrumentation"
+  ],
+  "files": [
+    [
+      "opentelemetry-operator/internal/instrumentation/javaagent.go"
+    ],
+    [
+      "opentelemetry-operator/internal/instrumentation/sdk.go"
+    ],
+    [
+      "opentelemetry-operator/internal/instrumentation/helper.go"
+    ],
+    [
+      "opentelemetry-operator/autoinstrumentation/java/Dockerfile"
+    ],
+    [
+      "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/ExtensionClassLoader.java"
+    ],
+    [
+      "opentelemetry-java-instrumentation/javaagent-tooling/src/main/java/io/opentelemetry/javaagent/tooling/config/EarlyInitAgentConfig.java"
+    ]
+  ]
+}

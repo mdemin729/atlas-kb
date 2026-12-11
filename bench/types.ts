@@ -23,7 +23,16 @@ export interface Suite {
   descriptions?: Record<string, string>;
 }
 
-export type TaskCategory = "lookup" | "single-how" | "cross-flow" | "impact";
+/**
+ * What a task asks for. The first four are the kinds of the first corpus. The others came with a
+ * corpus that has large monorepos: a mechanism inside one build module, the dependencies between
+ * the modules of one repository, where a change has to be made, and how one repository uses a
+ * contract of another.
+ */
+export type TaskCategory = "lookup" | "single-how" | "cross-flow" | "impact" | "module-internal" | "module-deps" | "where-change" | "extension-contract";
+
+/** The kinds of task that need more than one repository. */
+export const CROSS_REPO: TaskCategory[] = ["cross-flow", "impact", "extension-contract"];
 
 export interface Statement {
   id: string;

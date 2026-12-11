@@ -1,0 +1,80 @@
+{
+  "id": "s12",
+  "category": "impact",
+  "question": "Suppose opentelemetry-collector removed the `Dependent` interface (`Dependencies() []component.ID`) from extension/extensioncapabilities, and the service stopped ordering extension start-up by it. What in opentelemetry-collector-contrib would break, where, and how? Distinguish compile-time breakage from changed behaviour at collector start-up, name every contrib extension that declares dependencies today together with the dependency it declares and why it needs it started first, and say which configuration errors the core currently reports that would no longer be caught.",
+  "reference": "Today the service's `computeOrder` is the only consumer: it type-asserts each extension to `extensioncapabilities.Dependent`, adds a graph edge from every returned ID to the dependent extension, fails on an unknown ID or a cycle, and topologically sorts; `Start` uses that order and `Shutdown` its reverse (`opentelemetry-collector/service/extensions/graph.go:28`, `opentelemetry-collector/service/extensions/extensions.go:44`, `opentelemetry-collector/service/extensions/extensions.go:74`). Without it the start order would come only from iterating the extensions map, i.e. arbitrary (`opentelemetry-collector/service/extensions/graph.go:31`). In contrib, five types assert the interface at compile time and would stop compiling: basicauthextension's server and client (`opentelemetry-collector-contrib/extension/basicauthextension/extension.go:54`, `opentelemetry-collector-contrib/extension/basicauthextension/extension.go:159`), awslogsencodingextension (`opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:43`), headerssetterextension (`opentelemetry-collector-contrib/extension/headerssetterextension/extension.go:34`) and opampextension (`opentelemetry-collector-contrib/extension/opampextension/opamp_agent.go:108`). Once the assertions are removed, their `Dependencies()` methods would compile but never be called. The declared dependencies are: basicauth server and client depend on their `secret_provider` extension, because their `Start` looks the provider up in `host.GetExtensions()` and fetches the secret synchronously, failing start-up if that fetch fails (`opentelemetry-collector-contrib/extension/basicauthextension/extension.go:139`, `opentelemetry-collector-contrib/extension/basicauthextension/extension.go:267`, `opentelemetry-collector-contrib/extension/basicauthextension/extension.go:83`); awslogsencoding, for the CloudWatch subscription-filter format with routed streams, depends on each distinct inner encoding extension (`opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:133`); headerssetter depends on its `additional_auth` extension (`opentelemetry-collector-contrib/extension/headerssetterextension/extension.go:49`); opamp depends on the auth extension of its server connection (`opentelemetry-collector-contrib/extension/opampextension/opamp_agent.go:244`). With an arbitrary order those dependencies could be started after (and shut down before) the extensions that use them. The core would also no longer report `unable to find extension %s on which extension %s depends` or dependency cycles at start-up (`opentelemetry-collector/service/extensions/graph.go:45`, `opentelemetry-collector/service/extensions/graph.go:76`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "In the core, Dependent is consumed only by computeOrder in service/extensions/graph.go, which topologically sorts extensions by their declared dependencies; Start follows that order and Shutdown the reverse.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector/service/extensions/graph.go:41", "opentelemetry-collector/service/extensions/graph.go:51", "opentelemetry-collector/service/extensions/extensions.go:44", "opentelemetry-collector/service/extensions/extensions.go:74"]
+    },
+    {
+      "id": "f2",
+      "text": "Compile-time assertions of extensioncapabilities.Dependent exist in basicauthextension (server and client), awslogsencodingextension, headerssetterextension and opampextension, so those packages would fail to build.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector-contrib/extension/basicauthextension/extension.go:54", "opentelemetry-collector-contrib/extension/basicauthextension/extension.go:159", "opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:43", "opentelemetry-collector-contrib/extension/headerssetterextension/extension.go:34", "opentelemetry-collector-contrib/extension/opampextension/opamp_agent.go:108"]
+    },
+    {
+      "id": "f3",
+      "text": "basicauth's server and client declare a dependency on their configured secret provider extension, whose secret they fetch synchronously in Start; a failed initial fetch fails Start.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector-contrib/extension/basicauthextension/extension.go:141", "opentelemetry-collector-contrib/extension/basicauthextension/extension.go:269", "opentelemetry-collector-contrib/extension/basicauthextension/extension.go:74", "opentelemetry-collector-contrib/extension/basicauthextension/extension.go:85"]
+    },
+    {
+      "id": "f4",
+      "text": "awslogsencodingextension declares dependencies only for the CloudWatch subscription-filter format with configured streams, one per distinct inner encoding extension.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:134", "opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:140", "opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:144"]
+    },
+    {
+      "id": "f5",
+      "text": "headerssetterextension depends on its additional_auth extension, and opampextension depends on the auth extension configured for its OpAMP server connection.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/extension/headerssetterextension/extension.go:53", "opentelemetry-collector-contrib/extension/opampextension/opamp_agent.go:250", "opentelemetry-collector-contrib/extension/opampextension/opamp_agent.go:255"]
+    },
+    {
+      "id": "f6",
+      "text": "Without Dependent the start order would follow Go map iteration over the configured extensions, i.e. be arbitrary between runs.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/service/extensions/graph.go:31", "opentelemetry-collector/service/extensions/graph.go:39"]
+    },
+    {
+      "id": "f7",
+      "text": "The core currently rejects a dependency on an extension that is not configured and dependency cycles; these errors would disappear with the interface.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/service/extensions/graph.go:45", "opentelemetry-collector/service/extensions/graph.go:53", "opentelemetry-collector/service/extensions/graph.go:76"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The collector already infers extension dependencies by scanning each extension's configuration for component IDs, so Dependent is only an optimisation and removing it changes nothing.",
+      "why_false": "computeOrder adds edges only from Dependent.Dependencies(); there is no config scanning.",
+      "evidence": ["opentelemetry-collector/service/extensions/graph.go:41", "opentelemetry-collector/service/extensions/graph.go:42"]
+    },
+    {
+      "id": "d2",
+      "text": "Only authentication extensions implement Dependent in contrib.",
+      "why_false": "awslogsencodingextension (an encoding extension) also implements it for its inner encodings.",
+      "evidence": ["opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:43", "opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go:133"]
+    },
+    {
+      "id": "d3",
+      "text": "Extensions are shut down in the same order in which they were started.",
+      "why_false": "Shutdown iterates extensionIDs with slices.Backward, the reverse of the start order.",
+      "evidence": ["opentelemetry-collector/service/extensions/extensions.go:74"]
+    }
+  ],
+  "repos": ["opentelemetry-collector", "opentelemetry-collector-contrib"],
+  "files": [
+    ["opentelemetry-collector/extension/extensioncapabilities/interfaces.go"],
+    ["opentelemetry-collector/service/extensions/graph.go"],
+    ["opentelemetry-collector/service/extensions/extensions.go"],
+    ["opentelemetry-collector-contrib/extension/basicauthextension/extension.go"],
+    ["opentelemetry-collector-contrib/extension/encoding/awslogsencodingextension/extension.go"],
+    ["opentelemetry-collector-contrib/extension/headerssetterextension/extension.go"],
+    ["opentelemetry-collector-contrib/extension/opampextension/opamp_agent.go"]
+  ]
+}

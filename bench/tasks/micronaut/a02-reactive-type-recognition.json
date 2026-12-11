@@ -1,0 +1,121 @@
+{
+  "id": "a02",
+  "category": "module-internal",
+  "question": "In micronaut-core's core-reactive module, how does the framework decide whether a Java type is reactive, emits a single result, or is a completable? Cover where the lists of known reactive, single and completable types come from (with and without build-time optimizations), how candidate classes are loaded, how isConvertibleToPublisher decides for a class, how the rest of the framework (which only knows the core TypeInformationProvider SPI) learns about these answers, and which conversions to Publisher the module registers.",
+  "openQuestion": "In the Micronaut framework's reactive-streams support, how does it decide whether a Java type is reactive, emits a single result, or is a completable? Cover where the lists of known reactive, single and completable types come from (with and without build-time optimizations), how candidate classes are loaded, how isConvertibleToPublisher decides for a class, how the rest of the framework (which only knows the core TypeInformationProvider SPI) learns about these answers, and which conversions to Publisher are registered.",
+  "reference": "The three lists live in static fields of `Publishers` and are filled once in its static initializer (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:69`). If Micronaut AOT supplied a `PublishersOptimizations` static optimization, the lists are copied from it into mutable `ArrayList`s, because AOT generates fixed-size lists and the `registerReactive*` methods add to them (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:74`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:77`; `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/PublishersOptimizations.java:30`). Otherwise fixed name lists are probed: non-specific types (RxJava 2/3 Observable and Flowable, Reactor `Flux`, Kotlin `Flow`), single types (`CompletableFuturePublisher`, the `Just`/`JustThrow` publishers, Reactor `Mono`, RxJava `Single`/`Maybe`) and completable types (RxJava `Completable`, Micronaut's `Completable`); every single and completable type is also added to the general reactive list (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:88`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:92`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:100`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:134`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:155`). Candidates are loaded with `Class.forName(name, false, classLoader)`, so they are neither linked nor initialized, and names AOT recorded as missing in `ClassUtils.Optimizations` are skipped without a lookup (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:123`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:128`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:85`). More types can be added at static-init time with `registerReactiveType/Single/Completable`; the single and completable variants also register the type as reactive (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:180`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:192`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:205`). `isConvertibleToPublisher(Class)` returns true for `Publisher` and `Flow.Publisher`, false for primitives and arrays, for any `java.*` type only if it is a `Flow.Publisher`, and otherwise true if the type is assignable to `Publisher`/`Flow.Publisher` or to any known reactive type (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:462`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:470`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:477`); `isSingle` and `isCompletable` check assignability against their own lists (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:586`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:601`). The core module learns these answers through the `TypeInformationProvider` service `ReactiveStreamsTypeInformationProvider`, registered in META-INF/services, which delegates `isReactive`, `isSingle` and `isCompletable` to `Publishers` and treats a method as single when it has the `@SingleResult` stereotype with a value that defaults to true (`micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.type.TypeInformationProvider:1`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java:35`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java:47`). The `TypeConverterRegistrar` service `ReactiveTypeConverterRegistrar` adds an `Object` to `Publisher` converter that wraps a non-publisher with `Publishers.just`, and `Flow.Publisher` to and from `Publisher` converters via `FlowAdapters` (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/converters/ReactiveTypeConverterRegistrar.java:38`, `micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/converters/ReactiveTypeConverterRegistrar.java:45`, `micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.convert.TypeConverterRegistrar:1`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The known reactive, single and completable type lists are built once in the static initializer of Publishers: copied from a PublishersOptimizations static optimization (Micronaut AOT) when present, otherwise by probing a fixed list of class names (RxJava 2/3, Reactor, Kotlin Flow and Micronaut's own types).",
+      "vital": true,
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:74",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:88",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:155"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "Candidate classes are loaded with Class.forName(name, false, loader), i.e. without initializing them, and names that AOT recorded as missing are skipped.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:124",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:128"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "Single types (e.g. Reactor Mono, RxJava Single/Maybe) and completable types are also added to the general list of reactive types, both when probed and when registered through registerReactiveSingle/registerReactiveCompletable.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:96",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:104",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:194"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "isConvertibleToPublisher(Class) is true for Publisher and Flow.Publisher, false for primitives and arrays, true for a java.* type only if it is a Flow.Publisher, and otherwise true if the type is assignable to Publisher, Flow.Publisher or any known reactive type.",
+      "vital": true,
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:464",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:470",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:477"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "The rest of the framework learns these answers through ReactiveStreamsTypeInformationProvider, a TypeInformationProvider registered in META-INF/services, which delegates isReactive/isSingle/isCompletable to Publishers.",
+      "vital": true,
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.type.TypeInformationProvider:1",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java:42",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java:47"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "A method is treated as explicitly single when its metadata has the @SingleResult stereotype and the annotation's value is true, which is the default.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java:37"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "ReactiveTypeConverterRegistrar registers an Object-to-Publisher converter that wraps any non-Publisher value with Publishers.just, and Flow.Publisher-to/from-Publisher converters through FlowAdapters.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/converters/ReactiveTypeConverterRegistrar.java:38",
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/converters/ReactiveTypeConverterRegistrar.java:45"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "java.util.concurrent.CompletableFuture is recognised by isConvertibleToPublisher as a reactive type.",
+      "why_false": "For any java.* type the method only accepts Flow.Publisher subtypes; CompletableFuture is handled separately by convertPublisher/convertToPublisher.",
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:470"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "The candidate reactive library classes are initialized eagerly at startup, so their static initializers run when Publishers is loaded.",
+      "why_false": "They are loaded with Class.forName(name, false, classLoader), which does not initialize them.",
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:128"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "Kotlin's Flow is registered as a single-result type.",
+      "why_false": "kotlinx.coroutines.flow.Flow is in the non-specific reactive list, not in the single type names.",
+      "evidence": [
+        "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:159"
+      ]
+    }
+  ],
+  "repos": [
+    "micronaut-core"
+  ],
+  "files": [
+    [
+      "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java"
+    ],
+    [
+      "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/PublishersOptimizations.java"
+    ],
+    [
+      "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java"
+    ],
+    [
+      "micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/converters/ReactiveTypeConverterRegistrar.java"
+    ],
+    [
+      "micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.type.TypeInformationProvider"
+    ]
+  ]
+}

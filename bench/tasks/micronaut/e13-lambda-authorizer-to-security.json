@@ -1,0 +1,82 @@
+{
+  "id": "e13",
+  "category": "cross-flow",
+  "question": "A Micronaut application runs on AWS Lambda behind API Gateway with micronaut-aws's function-aws-api-proxy and uses micronaut-security. API Gateway has already authorised the caller (a Lambda/Cognito authorizer on a v1 REST API, or a JWT authorizer on a v2 HTTP API). Trace how the authorizer's identity becomes the Authentication that micronaut-security's rules see: the path of the event from the Lambda handler through micronaut-servlet's ServletHttpHandler into micronaut-security's SecurityFilter, how MicronautLambdaAuthenticationFetcher finds and reads the API Gateway event for each payload version, what it builds (name, attributes, roles), what it falls back to, how it is ordered against other fetchers, and what happens when it finds nothing.",
+  "openQuestion": "A Micronaut application runs on AWS Lambda behind API Gateway and uses the Micronaut security framework. API Gateway has already authorised the caller (a Lambda/Cognito authorizer on a v1 REST API, or a JWT authorizer on a v2 HTTP API). Trace how the authorizer's identity becomes the Authentication that the security rules see: the path of the event from the Lambda handler through the servlet-style ServletHttpHandler into the SecurityFilter, how the Lambda authentication fetcher finds and reads the API Gateway event for each payload version, what it builds (name, attributes, roles), what it falls back to, how it is ordered against other fetchers, and what happens when it finds nothing.",
+  "reference": "The Lambda entry point passes the event to `httpHandler.exchange(input, new APIGatewayProxyResponseEvent())` (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyRequestEventFunction.java:59`); the handler's `createExchange` wraps the event in an `ApiGatewayServletRequest` subclass, which is both the `ServletExchange` and a `ServletHttpRequest` whose `getNativeRequest()` returns the original event (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyEventHandler.java:48`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java:175`, `micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java:65`). micronaut-servlet's `ServletHttpHandler.exchange` calls `service`, which runs core's request lifecycle (filters, route) for that request (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:194`, `micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:409`). micronaut-security's `SecurityFilter` asks its `AuthenticationFetcher` beans in order, one after another, and takes the first Authentication emitted; with none it continues with a null authentication (`micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java:185`). `MicronautLambdaAuthenticationFetcher` is a singleton fetcher present whenever micronaut-security is on the classpath (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:43`). It casts the request to `ServletHttpRequest` and inspects the native request (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:53`). For a v2 `APIGatewayV2HTTPEvent` it reads `requestContext.authorizer.jwt.claims` and builds an Authentication named by `sub` with a copy of all claims as attributes (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:96`). For a v1 `APIGatewayProxyRequestEvent` it reads the authorizer map of the request context: if it contains `sub` it uses that map, else if it contains a `claims` map it uses that one (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:85`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:87`). Both use `Authentication.build(name, attributes)`, which passes no roles (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:119`, `micronaut-security/security/src/main/java/io/micronaut/security/authentication/Authentication.java:89`), so the roles list is empty (`micronaut-security/security/src/main/java/io/micronaut/security/authentication/ServerAuthentication.java:67`). If neither event type yields a subject (for an ALB event, for instance) it falls back to the `x-amzn-oidc-identity` header, building a user with no attributes (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:61`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:68`). It does not override `getOrder`, so it has the default order 0 of `Ordered`, the same as `TokenAuthenticationFetcher` (`micronaut-security/security/src/main/java/io/micronaut/security/filters/AuthenticationFetcher.java:30`, `micronaut-security/security/src/main/java/io/micronaut/security/token/TokenAuthenticationFetcher.java:58`). If it emits nothing and no other fetcher does, the rules are checked with no authentication; a rejection is then answered 401, while a rejection of an authenticated user is 403 (`micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java:227`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The fetcher reaches the API Gateway event through micronaut-servlet's ServletHttpRequest.getNativeRequest(), which the AWS request wrapper implements by returning the original event.",
+      "vital": true,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:53", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java:175", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java:65"]
+    },
+    {
+      "id": "f2",
+      "text": "For a v2 HTTP API event the Authentication comes from the JWT authorizer claims: name from sub, all claims as attributes.",
+      "vital": true,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:100", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:106"]
+    },
+    {
+      "id": "f3",
+      "text": "For a v1 REST API event the authorizer map is used directly if it has sub, otherwise its nested claims map.",
+      "vital": false,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:85", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:87"]
+    },
+    {
+      "id": "f4",
+      "text": "The Authentication has no roles: claims become attributes only.",
+      "vital": true,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:119", "micronaut-security/security/src/main/java/io/micronaut/security/authentication/Authentication.java:91", "micronaut-security/security/src/main/java/io/micronaut/security/authentication/ServerAuthentication.java:67"]
+    },
+    {
+      "id": "f5",
+      "text": "Without an authorizer identity the fetcher falls back to the x-amzn-oidc-identity header.",
+      "vital": false,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:46", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:62"]
+    },
+    {
+      "id": "f6",
+      "text": "SecurityFilter asks the fetchers in order and uses the first Authentication emitted; the Lambda fetcher keeps the default order 0.",
+      "vital": false,
+      "evidence": ["micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java:186", "micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java:187", "micronaut-security/security/src/main/java/io/micronaut/security/filters/AuthenticationFetcher.java:30"]
+    },
+    {
+      "id": "f7",
+      "text": "The Lambda request reaches SecurityFilter because the Lambda handler is a micronaut-servlet ServletHttpHandler whose exchange runs the normal request lifecycle.",
+      "vital": false,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyRequestEventFunction.java:59", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:194"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The Lambda authentication fetcher maps the cognito:groups claim to the user's roles, so @Secured(\"admin\") works with Cognito groups.",
+      "why_false": "It calls Authentication.build(name, attributes), which sets no roles; groups stay only as an attribute.",
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:119", "micronaut-security/security/src/main/java/io/micronaut/security/authentication/Authentication.java:91"]
+    },
+    {
+      "id": "d2",
+      "text": "The fetcher re-validates the JWT signature from the Authorization header against the issuer's keys.",
+      "why_false": "It trusts the claims API Gateway put into the request context; it reads no token and validates nothing.",
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:98", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:103"]
+    },
+    {
+      "id": "d3",
+      "text": "When the authorizer data is missing the fetcher rejects the request with 401 itself.",
+      "why_false": "It emits nothing; SecurityFilter then checks the rules without an authentication and decides.",
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java:64", "micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java:189"]
+    }
+  ],
+  "repos": ["micronaut-aws", "micronaut-security", "micronaut-servlet"],
+  "files": [
+    ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/security/MicronautLambdaAuthenticationFetcher.java"],
+    ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java"],
+    ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyRequestEventFunction.java", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload2/APIGatewayV2HTTPEventFunction.java"],
+    ["micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java"],
+    ["micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java"],
+    ["micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java"],
+    ["micronaut-security/security/src/main/java/io/micronaut/security/authentication/Authentication.java"],
+    ["micronaut-security/security/src/main/java/io/micronaut/security/filters/AuthenticationFetcher.java"]
+  ]
+}
