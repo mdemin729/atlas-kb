@@ -33,14 +33,42 @@ const within = (dir: string, file: string) => file === dir || file.startsWith(`$
 const tidy = (source: string) => source.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
 
 /**
- * How many files of each part were opened: by this job, and before it by the jobs that wrote the
- * pages it started from. The earlier figure is a count without the paths, so the two are added
- * and can name a file twice; a part cannot have more files read than it has.
+ * What a job's reads do to the count of the pages it started from. The earlier count has no paths,
+ * so a job that opens the same files again cannot be told from one that opens new ones: an update,
+ * which revises the pages a change concerns, leaves the count of a part as it was (`keep`), and
+ * only a job that reads a part in order to write about it adds to it (`add`).
  */
-function readCounter(reads: Iterable<string>, earlier: KbCoverage | null): (unit: Unit) => number {
+export type Carry = "add" | "keep";
+
+/** How many files of each part were opened for the pages as they are; a part cannot have more read than it has. */
+function readCounter(reads: Iterable<string>, earlier: KbCoverage | null, carry: Carry): (unit: Unit) => number {
   const opened = [...new Set([...reads].map(tidy))];
   const before = new Map((earlier?.units ?? []).map((unit) => [unit.path, unit.read]));
-  return (unit) => Math.min(unit.files, opened.filter((file) => within(unit.path, file)).length + (before.get(unit.path) ?? 0));
+  return (unit) => {
+    const now = opened.filter((file) => within(unit.path, file)).length;
+    const was = before.get(unit.path);
+    return Math.min(unit.files, was === undefined ? now : carry === "keep" ? was : was + now);
+  };
+}
+
+/**
+ * The Coverage section of architecture.md, where a part without a page is given its reason. Only
+ * there does a name count: anywhere else on the page a module called `http` or `core` is named by
+ * every other sentence.
+ */
+function coverageSection(architecture: string): string {
+  const lines = architecture.split("\n");
+  const start = lines.findIndex((line) => /^#{2,4}\s+Coverage\b/i.test(line));
+  if (start < 0) return "";
+  const level = /^#+/.exec(lines[start])![0].length;
+  const end = lines.findIndex((line, i) => i > start && new RegExp(`^#{1,${level}}\\s`).test(line));
+  return lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
+}
+
+/** Whether a text names a directory as a path of its own, not as part of a longer one (`http` in `http-server`). */
+function names(text: string, dir: string): boolean {
+  const escaped = dir.replace(/[.*+?^${}()|[\]\\]/g, (char) => `\\${char}`);
+  return new RegExp(`(^|[^\\w./-])${escaped}/?($|[^\\w./-])`, "m").test(text);
 }
 
 /**
@@ -49,7 +77,7 @@ function readCounter(reads: Iterable<string>, earlier: KbCoverage | null): (unit
  * @param reads the files of the repository the agent opened in this job, relative to its root
  * @param earlier the summary of the wiki the pages were started from, when they were not written anew
  */
-export async function survey(stagingDir: string, inv: Inventory, reads: Iterable<string>, earlier: KbCoverage | null = null): Promise<KbCoverageUnit[]> {
+export async function survey(stagingDir: string, inv: Inventory, reads: Iterable<string>, earlier: KbCoverage | null = null, carry: Carry = "add"): Promise<KbCoverageUnit[]> {
   const about = new Map<string, string[]>();
   for (const page of await listPages(stagingDir)) {
     if (WHOLE.has(page.path.toLowerCase())) continue;
@@ -61,21 +89,23 @@ export async function survey(stagingDir: string, inv: Inventory, reads: Iterable
     }
     about.set(page.path, Array.isArray(sources) ? sources.map((s) => tidy(String(s))) : []);
   }
-  const architecture = existsSync(path.join(stagingDir, "architecture.md")) ? await readFile(path.join(stagingDir, "architecture.md"), "utf8") : "";
-  const read = readCounter(reads, earlier);
+  const reasons = coverageSection(existsSync(path.join(stagingDir, "architecture.md")) ? await readFile(path.join(stagingDir, "architecture.md"), "utf8") : "");
+  const read = readCounter(reads, earlier, carry);
   return inv.units.map((unit) => {
-    // Of the pages that name the part, the one about the fewest things is the page about it.
+    // Of the pages that name the part, the one about the fewest things is the page about it. A
+    // page that names a folder above the part (the project a part is an area of) is about it too,
+    // when no page names the part itself.
+    const narrowest = (pages: [string, string[]][]) => pages.sort((a, b) => a[1].length - b[1].length || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
     const page =
-      [...about]
-        .filter(([, sources]) => sources.some((source) => within(unit.path, source)))
-        .sort((a, b) => a[1].length - b[1].length || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+      narrowest([...about].filter(([, sources]) => sources.some((source) => within(unit.path, source)))) ??
+      narrowest([...about].filter(([, sources]) => sources.some((source) => source !== "" && source !== "." && unit.path.startsWith(`${source}/`))));
     return {
       path: unit.path,
       files: unit.files,
       read: read(unit),
       page,
-      // A part without a page is accounted for when architecture.md names it: its Coverage table is where the reason is given.
-      mentioned: !page && architecture.includes(unit.path),
+      // A part without a page is accounted for when the Coverage table of architecture.md names it: that is where the reason is given.
+      mentioned: !page && names(reasons, unit.path),
       fromListing: !!page && read(unit) < filesToRead(unit),
     };
   });
@@ -91,8 +121,8 @@ export function problemsOf(units: KbCoverageUnit[], inv: Inventory): CoveragePro
   };
 }
 
-export async function lintCoverage(stagingDir: string, inv: Inventory, reads: Iterable<string>, earlier: KbCoverage | null = null): Promise<CoverageProblems> {
-  return problemsOf(await survey(stagingDir, inv, reads, earlier), inv);
+export async function lintCoverage(stagingDir: string, inv: Inventory, reads: Iterable<string>, earlier: KbCoverage | null = null, carry: Carry = "add"): Promise<CoverageProblems> {
+  return problemsOf(await survey(stagingDir, inv, reads, earlier, carry), inv);
 }
 
 /** The summary kept next to the pages: see `KbCoverage`. */
@@ -105,6 +135,8 @@ export async function coverageOf(opts: {
   reads: Iterable<string>;
   /** The summary of the wiki the pages were started from; null when they were written anew. */
   earlier: KbCoverage | null;
+  /** What this job's reads do to the earlier count; without an earlier summary they are the count. */
+  carry?: Carry;
 }): Promise<KbCoverage> {
   const inv = opts.inventory;
   const opened = new Set([...opts.reads].map(tidy).filter(isProductSource));
@@ -113,14 +145,14 @@ export async function coverageOf(opts: {
     depth: opts.depth,
     large: isLarge(inv),
     sourceFiles: inv.total,
-    filesRead: Math.min(inv.total, opened.size + (opts.earlier?.filesRead ?? 0)),
-    units: await survey(opts.stagingDir, inv, opts.reads, opts.earlier),
+    filesRead: Math.min(inv.total, !opts.earlier ? opened.size : opts.carry === "keep" ? opts.earlier.filesRead : opts.earlier.filesRead + opened.size),
+    units: await survey(opts.stagingDir, inv, opts.reads, opts.earlier, opts.carry),
   };
 }
 
 // The summary is read back from a file of the knowledge base, and a restore puts files there that
 // this server did not write: what does not have the shape is no summary.
-const plainPath = z.string().regex(/^[\w.@+\-/ ]{1,200}$/);
+const plainPath = z.string().regex(/^[\w.@+\-/]{1,200}$/);
 const count = z.number().int().min(0).max(10_000_000);
 const COVERAGE = z.object({
   commit: z.string().regex(/^[0-9a-f]{7,64}$/i),
@@ -147,10 +179,15 @@ const CITATION = /`([\w.@+\-/]+\.[A-Za-z0-9]+)((?::\d+)?)`/g;
 
 /**
  * Rewrites a citation that is not a path from the repository root (a page about a module tends to
- * cite `Rendering/Compositor.cs`) to the one tracked file it can mean. A citation that could mean
- * several files, or none, is left as it is. Returns how many were rewritten and how many remain.
+ * cite `Rendering/Compositor.cs`) to the one tracked file it can mean. The file is looked for
+ * under what the page says it is about (its `sources`); outside of that only a path of three or
+ * more folders and a file is taken for a shorthand, because a short one (`resources/application.yml`)
+ * is as likely advice to a user of the library as a file of this repository. A citation that could
+ * mean several files, or none, is left as it is. Returns how many were rewritten and how many remain.
+ *
+ * @param only the pages to look at, when a job wrote some and left the others as they were
  */
-export async function fixCitations(stagingDir: string, tracked: string[]): Promise<{ fixed: number; unknown: number }> {
+export async function fixCitations(stagingDir: string, tracked: string[], only?: ReadonlySet<string>): Promise<{ fixed: number; unknown: number }> {
   // A cited directory is a path of the repository as well: a module is often named this way, and its name can have a dot in it.
   const known = new Set(tracked);
   for (const file of tracked) {
@@ -160,19 +197,28 @@ export async function fixCitations(stagingDir: string, tracked: string[]): Promi
       known.add(dir);
     }
   }
-  const resolved = new Map<string, string | null>();
-  const resolve = (cited: string): string | null => {
-    if (!resolved.has(cited)) {
-      const matches = tracked.filter((file) => file.endsWith(`/${cited}`));
-      resolved.set(cited, matches.length === 1 ? matches[0] : null);
-    }
-    return resolved.get(cited)!;
+  const ending = new Map<string, string[]>();
+  const resolve = (cited: string, sources: string[]): string | null => {
+    if (!ending.has(cited)) ending.set(cited, tracked.filter((file) => file.endsWith(`/${cited}`)));
+    const matches = ending.get(cited)!;
+    const near = matches.filter((file) => sources.some((source) => within(source, file)));
+    if (near.length === 1) return near[0];
+    return near.length === 0 && matches.length === 1 && cited.split("/").length >= 4 ? matches[0] : null;
   };
   let fixed = 0;
   let unknown = 0;
   for (const page of await listPages(stagingDir)) {
+    if (only && !only.has(page.path)) continue;
     const file = path.join(stagingDir, page.path);
     const before = await readFile(file, "utf8");
+    let sources: string[] = [];
+    try {
+      const named: unknown = matter(before).data.sources;
+      // The root of the repository narrows nothing down.
+      if (Array.isArray(named)) sources = named.map((source) => tidy(String(source))).filter((source) => source !== "" && source !== ".");
+    } catch {
+      // A page whose frontmatter cannot be read names no sources.
+    }
     let fenced = false;
     const after = before
       .split("\n")
@@ -181,7 +227,7 @@ export async function fixCitations(stagingDir: string, tracked: string[]): Promi
         if (fenced) return line;
         return line.replace(CITATION, (whole, cited: string, at: string) => {
           if (!cited.includes("/") || known.has(cited)) return whole;
-          const target = resolve(cited.replace(/^\.\//, ""));
+          const target = resolve(cited.replace(/^\.\//, ""), sources);
           if (!target) {
             unknown++;
             return whole;

@@ -435,8 +435,12 @@ A repository is written at one of two depths, chosen per knowledge base:
 | Thorough | For a repository that is large by the server's count of its source (at least 200 source files in at least 5 large directories): the agent is given a table of where the source is, there is no ceiling on the number of pages, `architecture.md` ends with a Coverage table, and one more run completes what the count finds: large directories without a page, and pages written with little of their code opened. A small repository is written the same at either depth. | 25-27 pages, 231-381 files opened, about 30 minutes, $13.6-16.1 |
 
 The thorough depth is never a default: it costs twenty to thirty times the usage. It is chosen when one
-repository is added by URL, or later with **Update → Deepen** on the page of a large repository, which
-keeps the pages and sends the agent only what the count finds missing or unread. Two blind reviews of
+repository is added by URL, in Edit (for the next regeneration), or with **Update → Deepen** on the page
+of a large repository. Deepen is a job of its own: it keeps the pages and sends the agent only what the
+count finds missing or unread, and an update from new commits never does that by itself. On
+micronaut-core it took an overview of 10 pages to 16 (six new, five revised) in 17 minutes for $8.46;
+five pages of the largest modules were still short of the files the check asks for, and Deepen stays
+on offer while that is so. A round that runs out of turns publishes what it wrote. Two blind reviews of
 four wikis each (Avalonia, micronaut-core) ranked the thorough wiki first and today's overview last; one
 reviewer found the thorough wiki heavy to read (about 290 KB).
 

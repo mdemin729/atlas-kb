@@ -208,7 +208,7 @@ export function recordAgentOfOldJobs(): void {
 }
 
 /** The turns of the run that completes the wiki of a large repository: it reads far more than a repair of lists or diagrams. */
-const COVERAGE_TURNS = 300;
+const COVERAGE_TURNS = 400;
 
 /** `runAgent` bound to the backend, model and effort of one job. */
 type Agent = typeof runAgent;
@@ -248,7 +248,10 @@ function progressReporter(jobId: string, roots: { label: string; dir: string }[]
   };
   let changes = 0;
   const reads = new Set<string>();
+  const written = new Set<string>();
   return {
+    /** The pages the agent wrote or edited, as paths of the wiki. */
+    written,
     /** The files the agent opened under a root without a label (the repository), relative to it. */
     reads,
     /** How many times the agent wrote or edited a page. */
@@ -272,7 +275,11 @@ function progressReporter(jobId: string, roots: { label: string; dir: string }[]
         const text = event.text.trim();
         emit(jobId, { kind: "text", message: text.length > 600 ? `${text.slice(0, 600)}…` : text });
       } else if (event.type === "tool") {
-        if (event.tool === "Write" || event.tool === "Edit") changes++;
+        if (event.tool === "Write" || event.tool === "Edit") {
+          changes++;
+          const page = roots.find((root) => root.label && rel(event.path).startsWith(root.label));
+          if (page) written.add(rel(event.path).slice(page.label.length));
+        }
         if (event.tool === "Read" && typeof event.path === "string" && !path.isAbsolute(rel(event.path)) && !roots.some((root) => root.label && rel(event.path).startsWith(root.label))) {
           reads.add(rel(event.path));
         }
@@ -341,8 +348,8 @@ async function repairCoverage(opts: {
   stagingDir: string;
   cwd: string;
   inventory: Inventory;
-  /** The files of the repository the agent has opened; the repair run adds to it. */
-  reads: Set<string>;
+  /** The files of the repository opened for the pages so far; asked again after the run, which adds to them. */
+  reads: () => Iterable<string>;
   /** The summary of the wiki the pages were started from, when they were not written anew. */
   earlier: KbCoverage | null;
   instructions: string;
@@ -350,30 +357,40 @@ async function repairCoverage(opts: {
   onEvent: (e: AgentEvent) => void;
   spend: Spend;
   agent: Agent;
-}): Promise<string> {
+}): Promise<{ report: string; completed: boolean }> {
   let report = "";
+  let completed = true;
   const said = (p: Awaited<ReturnType<typeof lintCoverage>>) =>
     `${p.missing.length} large director${p.missing.length === 1 ? "y" : "ies"} without a page, ${p.unread.length} page${p.unread.length === 1 ? "" : "s"} written with little of the code opened`;
-  let problems = await lintCoverage(opts.stagingDir, opts.inventory, opts.reads, opts.earlier);
+  let problems = await lintCoverage(opts.stagingDir, opts.inventory, opts.reads(), opts.earlier);
   if (problems.missing.length + problems.unread.length > 0) {
     emit(opts.jobId, { kind: "phase", message: `Coverage check: ${said(problems)}; the agent is completing them` });
-    const fix = await opts.agent({
-      prompt: coverageRepairPrompt({
-        outDir: opts.stagingDir,
-        repoDir: opts.cwd,
-        missing: problems.missing,
-        unread: problems.unread.map(({ unit, page, read, need }) => ({ ...unit, page, read, need })),
-      }),
-      cwd: opts.cwd,
-      writeDir: opts.stagingDir,
-      instructions: opts.instructions,
-      maxTurns: COVERAGE_TURNS,
-      signal: opts.signal,
-      onEvent: opts.onEvent,
-    });
-    addSpend(opts.spend, fix);
-    report = fix.text;
-    problems = await lintCoverage(opts.stagingDir, opts.inventory, opts.reads, opts.earlier);
+    try {
+      const fix = await opts.agent({
+        prompt: coverageRepairPrompt({
+          outDir: opts.stagingDir,
+          repoDir: opts.cwd,
+          missing: problems.missing,
+          unread: problems.unread.map(({ unit, page, read, need }) => ({ ...unit, page, read, need })),
+        }),
+        cwd: opts.cwd,
+        writeDir: opts.stagingDir,
+        instructions: opts.instructions,
+        maxTurns: COVERAGE_TURNS,
+        signal: opts.signal,
+        onEvent: opts.onEvent,
+      });
+      addSpend(opts.spend, fix);
+      report = fix.text;
+    } catch (e) {
+      // The pages that are there were paid for, and are worth more than a failed job: a round that
+      // runs out of turns, or that the provider cuts short, leaves what it wrote, and the wiki is
+      // published as far as it got. What that round consumed is not known and not counted.
+      if (opts.signal.aborted || !(e instanceof AgentError)) throw e;
+      completed = false;
+      emit(opts.jobId, { kind: "info", message: `The coverage check did not finish (${e.message}); what was written so far is kept` });
+    }
+    problems = await lintCoverage(opts.stagingDir, opts.inventory, opts.reads(), opts.earlier);
   }
   emit(opts.jobId, {
     kind: "info",
@@ -382,7 +399,7 @@ async function repairCoverage(opts: {
         ? "Every large directory of the source is accounted for, and its page was written from the code"
         : `Coverage after the check: ${said(problems)}`,
   });
-  return report;
+  return { report, completed };
 }
 
 /**
@@ -524,15 +541,19 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
     message: `${synced.reused ? "Clone updated" : "Repository cloned"}: branch ${synced.branch}, commit ${synced.sha.slice(0, 10)}`,
   });
 
-  // Where the source is, by the server's count. A repository that is large by it is written to
-  // that count when its knowledge base asks for the thorough depth; any other is written as it
-  // always was. The count is also what the summary of the wiki's coverage is made of.
+  // Where the source is, by the server's count. It is what a thorough wiki is written to, and
+  // what the summary of any wiki's coverage is made of.
   const counted = await inventory(repoDir);
-  const thorough = kb.depth === "thorough" && isLarge(counted) ? counted : null;
+  const large = isLarge(counted) ? counted : null;
   const published = kb.pageCount > 0 ? await readCoverage(kbDir(kb.id)) : null;
-  // A wiki that was written as an overview and is now asked to be thorough is deepened where it
-  // is: the pages stay, and what the count finds missing or unread goes to the agent.
-  const deepen = !!thorough && job.type === "update" && kb.pageCount > 0 && published?.depth !== "thorough";
+  /** There is a wiki to start from: an update and a deepening revise it, and write it anew only when there is none. */
+  const existing = job.type !== "generate" && !!kb.commitSha && kb.pageCount > 0;
+  // Deepening is asked for, by a job of its own, and never follows from what is stored: the pages
+  // stay, and what the count finds missing or unread goes to the agent.
+  const deepen = job.type === "deepen" && existing && !!large;
+  if (job.type === "deepen" && existing && !large) {
+    emit(job.id, { kind: "info", message: "The repository is not large by the count of its source, so there is nothing to deepen: the job is an update" });
+  }
 
   // Incremental update is possible when there is a previous wiki and git can tell what changed since.
   let diff = null;
@@ -541,7 +562,7 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   let formatOnly = false;
   /** Nothing changed in the repository, and the wiki is to be deepened: no run but the one that deepens. */
   let deepenOnly = false;
-  if (job.type === "update" && kb.commitSha && kb.pageCount > 0) {
+  if (existing) {
     if (kb.commitSha === synced.sha) {
       const lists = await readInterfaces(kbDir(kb.id));
       if (deepen) {
@@ -562,22 +583,34 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
         emit(job.id, { kind: "info", message: "No new commits; the interface lists in interfaces.md are missing or invalid and will be written" });
       }
     } else {
-      diff = await diffSummary(repoDir, kb.commitSha, synced.sha);
+      diff = await diffSummary(repoDir, kb.commitSha!, synced.sha);
       if (!diff) emit(job.id, { kind: "info", message: "Could not compute the changes, falling back to full generation" });
     }
   }
   /** The job starts from the published pages, and what was read for them still counts. */
   const seeded = !!diff || formatOnly || deepenOnly;
   const earlier = seeded ? published : null;
+  // The pages of a wiki from before the summary was kept were read for as well: the log of its jobs says what.
+  const readBefore = seeded && !published ? pastReads(kb.id, job.id) : [];
+  // A wiki that is written whole is thorough when its knowledge base asks for it (or the job does),
+  // and one that is revised is thorough when its pages are, or are being made so.
+  const thorough = large && (seeded ? deepen || published?.depth === "thorough" : kb.depth === "thorough" || job.type === "deepen") ? large : null;
+  /**
+   * The wiki is held to the count when it is written whole at the thorough depth, and when it is
+   * deepened. An update of a thorough wiki touched the pages a change concerns: what it opened says
+   * nothing about the others, and they were held to the count when they were written.
+   */
+  const held = !!thorough && !formatOnly && (!seeded || deepen);
 
   await prepareStaging(stagingDir, seeded ? kb.id : undefined);
   const reporter = progressReporter(job.id, [
     { label: "wiki/", dir: stagingDir },
     { label: "", dir: repoDir },
   ]);
+  const reads = () => [...readBefore, ...reporter.reads];
   const instructions = generationInstructions();
   const base = { kb, repoDir, outDir: stagingDir, sha: synced.sha, branch: synced.branch };
-  if (thorough && !formatOnly) {
+  if (thorough && held) {
     emit(job.id, { kind: "info", message: `Large repository: ${thorough.total} source files, ${thorough.units.length} directories large enough to be accounted for` });
   }
 
@@ -606,18 +639,19 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   }
   const readFirst = reporter.reads.size;
 
-  // A wiki is held to the count when it was written whole, and when it is deepened. An update of
-  // one that is thorough already touched the pages a change concerns: what it opened says nothing
-  // about the others, and they were held to the count when they were written.
-  const held = !!thorough && !formatOnly && (!diff || deepen);
+  /** The round that holds the wiki to the count ran to its end: only then are the pages thorough. */
+  let completed = false;
   if (thorough && held) {
-    const fix = await repairCoverage({ jobId: job.id, stagingDir, cwd: repoDir, inventory: thorough, reads: reporter.reads, earlier, instructions, signal, onEvent: reporter.onEvent, spend, agent });
-    text ||= fix;
+    const round = await repairCoverage({ jobId: job.id, stagingDir, cwd: repoDir, inventory: thorough, reads, earlier, instructions, signal, onEvent: reporter.onEvent, spend, agent });
+    completed = round.completed;
+    text ||= round.report;
   }
   let rewritten = 0;
   if (!formatOnly) {
     const tracked = await trackedFiles(repoDir).catch(() => []);
-    const cited = await fixCitations(stagingDir, tracked);
+    // A job that started from the published pages looks at the ones it wrote: the others are as
+    // they were, and a change to them would make every system built on this wiki stale.
+    const cited = await fixCitations(stagingDir, tracked, seeded ? reporter.written : undefined);
     rewritten = cited.fixed;
     if (cited.fixed + cited.unknown > 0) {
       emit(job.id, {
@@ -648,9 +682,11 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
       stagingDir,
       inventory: counted,
       commit: synced.sha,
-      depth: held ? "thorough" : (earlier?.depth ?? "overview"),
-      reads: reporter.reads,
+      depth: completed ? "thorough" : (earlier?.depth ?? "overview"),
+      reads: reads(),
       earlier,
+      // Only a job that reads the parts in order to write about them adds to what was read for the pages.
+      carry: deepen ? "add" : "keep",
     });
     // The record of what the agent looked at, for whoever compares jobs: it says nothing of how good the pages are.
     emit(job.id, {
@@ -664,7 +700,14 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   emit(job.id, { kind: "phase", message: "Publishing the knowledge base" });
   // Adding the interface lists changes no prose, so it does not make the systems built on this wiki stale.
   const contentChanged = !formatOnly && ((!diff && !deepenOnly) || reporter.changes > 0 || rewritten > 0);
-  const pageCount = await publish(kb, stagingDir, { commitSha: synced.sha, branch: synced.branch }, contentChanged, formatOnly ? published : coverage);
+  const pageCount = await publish(
+    kb,
+    stagingDir,
+    // A wiki that was deepened to the end is thorough from here on: a regeneration writes it so again.
+    { commitSha: synced.sha, branch: synced.branch, ...(deepen && completed ? { depth: "thorough" as const } : {}) },
+    contentChanged,
+    coverage,
+  );
   emit(job.id, {
     kind: "info",
     message: formatOnly

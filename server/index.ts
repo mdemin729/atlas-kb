@@ -576,16 +576,14 @@ app.post("/api/kbs/:id/refresh", may("kb.manage"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   // A system can change what it is composed from and which template it follows; either way it is recomposed.
-  const { mode, sourceIds, template, focus, context, depth } = z
+  const { mode, sourceIds, template, focus, context } = z
     .object({
-      mode: z.enum(["update", "regenerate"]).default("update"),
+      // `deepen` is for a repository: an update that also holds the pages to the count of its source.
+      mode: z.enum(["update", "regenerate", "deepen"]).default("update"),
       sourceIds: sourceIdsInput.optional(),
       template: z.enum(TEMPLATE_IDS).optional(),
       focus: focusInput.optional(),
       context: contextInput.optional(),
-      // For a repository: the depth its pages are written at from this job on. An update of an
-      // overview that is asked to be thorough deepens the pages that are there.
-      depth: depthInput.optional(),
     })
     .parse(await c.req.json().catch(() => ({})));
   requireAgent("kb");
@@ -603,8 +601,7 @@ app.post("/api/kbs/:id/refresh", may("kb.manage"), async (c) => {
   }
   // `enqueue` hands back a job that is already there, which would look like a new one to the caller.
   if (kb.activeJobId) throw new HttpError(409, "A job is already running for this knowledge base.");
-  if (depth && depth !== kb.depth) kbs.update(kb.id, { depth });
-  return c.json(enqueue(kbs.get(kb.id)!, mode === "update" ? "update" : "generate", accountOf(c)));
+  return c.json(enqueue(kb, mode === "regenerate" ? "generate" : mode, accountOf(c)));
 });
 
 /**

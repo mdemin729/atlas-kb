@@ -99,10 +99,10 @@ export const api = {
   /** Changes what a system is composed from or which template it follows, and recomposes it. */
   recomposeSystem: (id: string, input: { sourceIds: string[]; template: ArchTemplate; focus: string; context: string }) =>
     http<Job>("POST", `/api/kbs/${id}/refresh`, input),
-  /** `depth` sets the depth the pages are written at from this job on; an update to `thorough` deepens the pages that are there. */
-  refreshKb: (id: string, mode: "update" | "regenerate", depth?: KbDepth) => http<Job>("POST", `/api/kbs/${id}/refresh`, { mode, depth }),
+  /** `deepen` is for a large repository: the pages stay, and the agent completes what the count of the source finds. */
+  refreshKb: (id: string, mode: "update" | "regenerate" | "deepen") => http<Job>("POST", `/api/kbs/${id}/refresh`, { mode }),
   /** Stores what the user tells the agent about a knowledge base; starts no job. */
-  updateKb: (id: string, patch: { context?: string; focus?: string }) => http<Kb>("PATCH", `/api/kbs/${id}`, patch),
+  updateKb: (id: string, patch: { context?: string; focus?: string; depth?: KbDepth }) => http<Kb>("PATCH", `/api/kbs/${id}`, patch),
   removeKb: (id: string) => http<{ ok: boolean }>("DELETE", `/api/kbs/${id}`),
 
   jobs: () => http<Job[]>("GET", "/api/jobs"),
