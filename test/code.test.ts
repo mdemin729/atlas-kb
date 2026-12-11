@@ -227,9 +227,9 @@ let nextId = 1;
 
 async function rpc(method: string, params: unknown, access: McpAccess = local, query = ""): Promise<any> {
   const response = await handleMcp(
-    new Request(`http://127.0.0.1:4317/mcp${query}`, {
+    new Request(`http://127.0.0.1:4417/mcp${query}`, {
       method: "POST",
-      headers: { host: "127.0.0.1:4317", "content-type": "application/json", accept: "application/json, text/event-stream" },
+      headers: { host: "127.0.0.1:4417", "content-type": "application/json", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params }),
     }),
     access,

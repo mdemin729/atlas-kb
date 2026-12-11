@@ -67,7 +67,7 @@ test("without accounts, a server on this machine works as before and whoever rea
 });
 
 test("without accounts, a server on a network address takes nobody for its administrator and asks for the token of its log", () => {
-  const request = new Request("http://atlas.internal:4317/api/auth/me");
+  const request = new Request("http://atlas.internal:4417/api/auth/me");
   assert.deepEqual(principal(request, "0.0.0.0"), { kind: "guest" });
 
   assert.equal(setupRefusal(undefined, "127.0.0.1"), null);

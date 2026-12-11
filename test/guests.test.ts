@@ -134,8 +134,8 @@ test("what a guest may do is the administrator's choice: nothing, read, or read 
 });
 
 test("another agent without a token is a guest: where guests may not read, the MCP endpoint is closed to it", () => {
-  const request = () => new Request("http://127.0.0.1:4317/mcp", { method: "POST", headers: { host: "127.0.0.1:4317" } });
-  const withToken = () => new Request("http://127.0.0.1:4317/mcp", { method: "POST", headers: { host: "127.0.0.1:4317", authorization: "Bearer the-token-of-the-installation" } });
+  const request = () => new Request("http://127.0.0.1:4417/mcp", { method: "POST", headers: { host: "127.0.0.1:4417" } });
+  const withToken = () => new Request("http://127.0.0.1:4417/mcp", { method: "POST", headers: { host: "127.0.0.1:4417", authorization: "Bearer the-token-of-the-installation" } });
   assert.equal(mcpRefusal(request(), { host: "127.0.0.1" }), null);
   saveSettings({ guestAccess: "off" });
   assert.equal(mcpRefusal(request(), { host: "127.0.0.1" })?.status, 403);

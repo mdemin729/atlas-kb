@@ -10,7 +10,7 @@ only what you would otherwise get wrong.
 | Task | Command |
 | --- | --- |
 | Install | `npm install` |
-| Develop (web on :5317, API on :4317, both reload) | `npm run dev` |
+| Develop (web on :5317, API on :4417, both reload) | `npm run dev` |
 | Type-check web, server and tests | `npm run typecheck` |
 | Run the tests (no model calls, under half a minute) | `npm test` |
 | Run the lock-down test with real models (costs usage) | `npm run test:live` |
@@ -20,7 +20,7 @@ only what you would otherwise get wrong.
 | List accounts, reset a password, make an administrator (no server needed) | `npm run admin -- list \| reset <name> \| create <name>` |
 | Re-encrypt the stored access tokens with the key in use | `npm run admin -- rotate-key` |
 | Build the web app into `dist/` | `npm run build` |
-| Serve API plus the built web app on :4317 | `npm start` |
+| Serve API plus the built web app on :4417 | `npm start` |
 
 There is no linter. Verify a change with `npm run typecheck`, `npm test` and by using the app.
 `npm start` serves `dist/`, so rebuild after a UI change; it does not watch server files, so restart it after
