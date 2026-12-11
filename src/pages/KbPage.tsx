@@ -9,6 +9,7 @@ import {
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
+  Layers,
   MessagesSquare,
   RefreshCw,
   RotateCcw,
@@ -22,6 +23,7 @@ import { toast } from "sonner";
 import { templateName } from "@shared/templates";
 import type { KbDetail, KbPageMeta } from "@shared/types";
 import { ComposeDialog } from "@/components/ComposeDialog";
+import { CoverageSummary, ListingNotice, THOROUGH_COST } from "@/components/Coverage";
 import { JobProgress } from "@/components/JobProgress";
 import { useCan } from "@/lib/access";
 import { RepoNotesDialog } from "@/components/RepoNotesDialog";
@@ -124,7 +126,7 @@ function Header({ kb }: { kb: KbDetail }) {
   const manages = useCan("kb.manage");
   const asks = useCan("ask");
   const refresh = useMutation({
-    mutationFn: (mode: "update" | "regenerate") => api.refreshKb(kb.id, mode),
+    mutationFn: (mode: "update" | "regenerate" | "deepen") => api.refreshKb(kb.id, mode),
     onSuccess: invalidate,
     onError: (e) => toast.error("Could not start the job", { description: (e as Error).message }),
   });
@@ -144,6 +146,15 @@ function Header({ kb }: { kb: KbDetail }) {
       navigate(`/chat/${chat.id}`);
     },
   });
+
+  /**
+   * A large repository can be deepened where it is while its pages are an overview, and again
+   * while the count of its source still finds a part without a page or a page written from listings.
+   */
+  const deepens =
+    !system &&
+    !!kb.coverage?.large &&
+    (kb.coverage.depth !== "thorough" || kb.coverage.units.some((unit) => unit.fromListing || (!unit.page && !unit.mentioned)));
 
   const commitUrl = kb.repoUrl && kb.commitSha ? `${kb.repoUrl}${kb.provider === "gitlab" ? "/-/commit/" : "/commit/"}${kb.commitSha}` : null;
 
@@ -188,6 +199,7 @@ function Header({ kb }: { kb: KbDetail }) {
             )}
             {kb.generatedAt && <span>generated {timeAgo(kb.generatedAt)}</span>}
             {kb.pageCount > 0 && <span>{kb.pageCount} pages</span>}
+            <CoverageSummary kb={kb} />
           </div>
           {(system ? kb.sources.length > 0 : kb.usedBy.length > 0) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
@@ -240,11 +252,25 @@ function Header({ kb }: { kb: KbDetail }) {
                     title: "Update from new commits",
                     text: "Fetch the repository and let the agent revise only the pages affected by what changed.",
                   },
+                  // Offered for a large repository whose pages are an overview: the expensive step is asked for, never assumed.
+                  ...(deepens
+                    ? [
+                        {
+                          mode: "deepen" as const,
+                          icon: Layers,
+                          title: "Deepen",
+                          text: `Keep the pages and let the agent read the code of every large part: it writes the pages that are missing and revises the ones written from file listings. ${THOROUGH_COST}`,
+                        },
+                      ]
+                    : []),
                   {
                     mode: "regenerate" as const,
                     icon: RotateCcw,
                     title: "Regenerate from scratch",
-                    text: "Discard the current pages and write the whole knowledge base again.",
+                    text:
+                      kb.depth === "thorough" && kb.coverage?.large
+                        ? `Discard the current pages and write the whole knowledge base again, as a thorough wiki. ${THOROUGH_COST}`
+                        : "Discard the current pages and write the whole knowledge base again.",
                   },
                 ].map((item) => (
                   <button
@@ -448,6 +474,7 @@ export function KbPage() {
                   </EmptyState>
                 ) : (
                   <motion.div key={pagePath} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22 }}>
+                    <ListingNotice kb={kb} page={pagePath} />
                     <Markdown base={base} sourceRepo={sourceRepo}>
                       {page.data.content}
                     </Markdown>

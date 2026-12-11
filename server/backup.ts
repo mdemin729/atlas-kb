@@ -320,6 +320,8 @@ const SHAPES = {
     // Both go into a prompt, so they are no longer than the API lets them be.
     context: z.string().max(600).nullish(),
     focus: z.string().max(1000).nullish(),
+    // Decides how much a job of the knowledge base reads and costs.
+    depth: z.enum(["overview", "thorough"]).nullish(),
     template: maybe,
     created_at: text,
     updated_at: text,

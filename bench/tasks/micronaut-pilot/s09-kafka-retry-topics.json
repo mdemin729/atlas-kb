@@ -1,0 +1,78 @@
+{
+  "id": "s09",
+  "category": "single-how",
+  "question": "micronaut-kafka's `kafka` module supports a non-blocking retry error strategy (ErrorStrategyValue.RETRY_TOPIC_ON_ERROR). Explain how it works at this commit: how the retry topics are derived from @Topic and @ErrorStrategy and which listener configurations are rejected, how the listener subscribes to them, what happens to a record whose processing fails (what is published where, with what headers, and what if publishing fails), how the configured delay is enforced when a record is consumed from a retry topic, and what happens after the last retry topic fails.",
+  "reference": "`NonBlockingRetryTopics.create` applies only when the @KafkaListener's errorStrategy value is RETRY_TOPIC_ON_ERROR (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:70`). It rejects batch listeners, listeners without direct topic names, @Topic patterns, an empty `retryTopicSuffixes`, a different number of `retryTopicDelays` than suffixes, and non-positive delays, all with `MessagingSystemException` (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:73`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:87`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:99`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:105`). Retry topic i is the original topic name plus suffix i, bound to (original topic, attempt i+1); a topic that is both original and retry topic, or a retry topic mapping to two originals, is rejected (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:117`). The processor expands each @Topic to the original plus its retry topics when it subscribes and registers the topic router (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:127`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java:954`). When a record fails and the exception is retryable, `nextRetry` returns the next retry topic and delay for the topic it came from, or null after the last one (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java:276`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:157`). The record (same key, value and timestamp, no fixed partition) is published synchronously to the retry topic with the failure headers (exception class and message; original topic, partition and offset, which are kept from the first failure when the record already came from a retry topic) plus `micronaut-kafka-retry-attempt` and `micronaut-kafka-retry-due-timestamp` = now + delay, waiting at most 5 s (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:800`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:810`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:815`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:868`). After a successful hand-off processing continues with the next record; if publishing fails the consumer seeks back to the record and pauses the partition for 1 s before trying again (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java:279`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java:289`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:84`). Before processing a record from a retry topic, `retryTopicNotDue` reads the due-timestamp header; if it is in the future, the consumer seeks back to the record and pauses the partition until it is due, instead of sleeping (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java:132`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:701`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:714`). When the last retry topic fails, RETRY_TOPIC_ON_ERROR is not one of the in-place retry strategies, so the record is skipped: published to the DLQ if one is configured and passed to the exception handler (`micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/annotation/ErrorStrategyValue.java:102`, `micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java:310`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Retry topics are named <original topic><suffix> from retryTopicSuffixes, one per entry, each with the delay at the same index in retryTopicDelays; the two lists must have the same length and delays must be positive.",
+      "vital": true,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:99", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:105", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:117"]
+    },
+    {
+      "id": "f2",
+      "text": "RETRY_TOPIC_ON_ERROR is rejected for batch listeners and for @Topic patterns (direct topic names are required).",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:74", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:84", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:88"]
+    },
+    {
+      "id": "f3",
+      "text": "The same listener method subscribes to the original topics and all their retry topics.",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:127", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java:954"]
+    },
+    {
+      "id": "f4",
+      "text": "A failed record is republished to the next retry topic with headers micronaut-kafka-retry-attempt and micronaut-kafka-retry-due-timestamp (now plus the delay) besides the original-topic/partition/offset and exception headers.",
+      "vital": true,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:810", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:811", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:863"]
+    },
+    {
+      "id": "f5",
+      "text": "The delay is enforced on consumption: a retry-topic record whose due timestamp is in the future makes the consumer seek back to it and pause that partition until it is due, rather than block the thread.",
+      "vital": true,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:705", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:714", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:715"]
+    },
+    {
+      "id": "f6",
+      "text": "If publishing to the retry topic fails (5 s timeout), the consumer seeks back to the failed record and pauses its partition for 1 second before processing it again.",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java:289", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:84", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:815"]
+    },
+    {
+      "id": "f7",
+      "text": "After the last retry topic fails, the record is skipped: sent to the dead-letter topic if one is configured and given to the exception handler.",
+      "vital": false,
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:157", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java:310"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The retry delay is applied by sleeping the consumer thread before republishing the failed record.",
+      "why_false": "The record is published immediately with a due timestamp; the delay is applied when it is consumed from the retry topic by pausing the partition.",
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:811", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java:715"]
+    },
+    {
+      "id": "d2",
+      "text": "Retry topics can be combined with batch listeners, each failed record of the batch going to the retry topic.",
+      "why_false": "create() throws MessagingSystemException for batch listeners.",
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java:74"]
+    },
+    {
+      "id": "d3",
+      "text": "Retry topics need a separate @KafkaListener method subscribed to them.",
+      "why_false": "The processor expands the listener's own @Topic names with the retry topics.",
+      "evidence": ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java:954"]
+    }
+  ],
+  "repos": ["micronaut-kafka"],
+  "files": [
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/NonBlockingRetryTopics.java"],
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerStateSingle.java"],
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/ConsumerState.java"],
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/processor/KafkaConsumerProcessor.java"],
+    ["micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/annotation/ErrorStrategy.java", "micronaut-kafka/kafka/src/main/java/io/micronaut/configuration/kafka/annotation/ErrorStrategyValue.java"]
+  ]
+}

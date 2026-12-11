@@ -86,6 +86,14 @@ export async function syncRepo(opts: {
   if (cloneOf === `${url}.git`) {
     try {
       const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir });
+      if (branch === "HEAD") {
+        // The clone is of a tag, which is on no branch: the tag is fetched by its own name. The
+        // name follows `refs/tags/`, so git cannot read it as an option.
+        if (!opts.branch) throw new GitError("The clone is on no branch, and the knowledge base names none.");
+        await git(["fetch", "origin", `refs/tags/${opts.branch}`], { cwd: dir, env });
+        await git(["reset", "--hard", "FETCH_HEAD"], { cwd: dir, env });
+        return { sha: await git(["rev-parse", "HEAD"], { cwd: dir }), branch: opts.branch, reused: true };
+      }
       await git(["fetch", "--prune", "origin"], { cwd: dir, env });
       await git(["reset", "--hard", `origin/${branch}`], { cwd: dir, env });
       return { sha: await git(["rev-parse", "HEAD"], { cwd: dir }), branch, reused: true };
@@ -99,9 +107,13 @@ export async function syncRepo(opts: {
   const args = ["clone", "--filter=blob:none", "--single-branch", "--no-tags"];
   if (opts.branch) args.push("--branch", opts.branch);
   await git([...args, `${url}.git`, dir], { env });
+  const head = await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir });
   return {
     sha: await git(["rev-parse", "HEAD"], { cwd: dir }),
-    branch: await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir }),
+    // A tag can be named in place of a branch. Its checkout is on no branch, and git calls that
+    // HEAD: the name the knowledge base was given is what it keeps, or the next job could not
+    // clone it again.
+    branch: head === "HEAD" && opts.branch ? opts.branch : head,
     reused: false,
   };
 }
@@ -130,4 +142,10 @@ export async function diffSummary(dir: string, fromSha: string, toSha: string): 
   } catch {
     return null;
   }
+}
+
+/** The path of every file tracked at the commit a clone is at, from git's own list: no link is followed and no file is read. */
+export async function trackedFiles(dir: string): Promise<string[]> {
+  const out = await git(["ls-tree", "-r", "--name-only", "-z", "HEAD"], { cwd: dir });
+  return out.split("\0").filter(Boolean);
 }

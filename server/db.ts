@@ -13,6 +13,7 @@ import type {
   JobStatus,
   JobType,
   Kb,
+  KbDepth,
   KbKind,
   KbSourceRef,
   KbStatus,
@@ -182,6 +183,7 @@ function ensureColumn(table: string, column: string, definition: string) {
 }
 ensureColumn("kbs", "template", "TEXT");
 ensureColumn("kbs", "context", "TEXT");
+ensureColumn("kbs", "depth", "TEXT");
 ensureColumn("chats", "model", "TEXT");
 ensureColumn("chats", "backend", "TEXT");
 ensureColumn("chat_messages", "model", "TEXT");
@@ -296,6 +298,7 @@ const ARCHIVE = {
     fields: [
       "id", "kind", "title", "description", "status", "repo_url", "provider", "connection_id", "branch", "commit_sha",
       "sources", "focus", "template", "page_count", "created_at", "updated_at", "generated_at", "last_error", "context", "owner_id",
+      "depth",
     ],
     order: "id",
   },
@@ -410,6 +413,15 @@ export const connections = {
   /** The encrypted token; decrypt only at the point of use. */
   tokenEnc: (id: string): string | null =>
     (db.prepare("SELECT token_enc FROM connections WHERE id = ?").get(id) as Row | undefined)?.token_enc ?? null,
+  /** Every encrypted token with what names its connection to a person, for a change of key. */
+  tokens: (): { id: string; label: string; host: string; tokenEnc: string }[] =>
+    (db.prepare("SELECT id, label, host, token_enc FROM connections ORDER BY created_at").all() as Row[]).map((r) => ({
+      id: r.id,
+      label: r.label,
+      host: r.host,
+      tokenEnc: r.token_enc,
+    })),
+  setTokenEnc: (id: string, tokenEnc: string) => void db.prepare("UPDATE connections SET token_enc = ? WHERE id = ?").run(tokenEnc, id),
   findByHost: (host: string): Connection | null => {
     const r = db
       .prepare("SELECT * FROM connections WHERE host = ? ORDER BY created_at DESC LIMIT 1")
@@ -460,6 +472,8 @@ function toKb(r: Row, generatedAtById: Map<string, string | null>, activeJobs: M
     sources,
     context: r.context ?? null,
     focus: r.focus,
+    // A row from before depths existed, or from a backup without them, is an overview: the cheap one.
+    depth: r.depth === "thorough" && r.kind === "repo" ? "thorough" : "overview",
     // Systems composed before templates existed follow the default one.
     template: r.kind === "system" ? (r.template ?? DEFAULT_TEMPLATE) : null,
     pageCount: r.page_count,
@@ -495,6 +509,7 @@ export interface NewKb {
   sources?: KbSourceRef[];
   context?: string | null;
   focus?: string | null;
+  depth?: KbDepth;
   template?: ArchTemplate | null;
   /** The account that adds it. */
   ownerId?: string | null;
@@ -509,6 +524,7 @@ const KB_COLUMNS: Record<string, string> = {
   commitSha: "commit_sha",
   context: "context",
   focus: "focus",
+  depth: "depth",
   template: "template",
   pageCount: "page_count",
   generatedAt: "generated_at",
@@ -542,8 +558,8 @@ export const kbs = {
   create(input: NewKb): Kb {
     const ts = now();
     db.prepare(
-      `INSERT INTO kbs (id, kind, title, description, repo_url, provider, connection_id, branch, sources, context, focus, template, created_at, updated_at, owner_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO kbs (id, kind, title, description, repo_url, provider, connection_id, branch, sources, context, focus, template, created_at, updated_at, owner_id, depth)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.id,
       input.kind,
@@ -560,6 +576,7 @@ export const kbs = {
       ts,
       ts,
       input.ownerId ?? null,
+      input.depth ?? null,
     );
     return kbs.get(input.id)!;
   },
@@ -575,6 +592,7 @@ export const kbs = {
       sources: KbSourceRef[];
       context: string | null;
       focus: string | null;
+      depth: KbDepth;
       template: ArchTemplate | null;
       pageCount: number;
       generatedAt: string | null;

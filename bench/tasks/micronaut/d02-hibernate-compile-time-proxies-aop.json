@@ -1,0 +1,91 @@
+{
+  "id": "d02",
+  "category": "extension-contract",
+  "question": "micronaut-sql's hibernate-jpa module builds Hibernate lazy-loading proxies at compile time with micronaut-core's AOP instead of runtime bytecode generation (`@GenerateProxy`, `IntroducedHibernateProxyFactory`), and it also exposes a `TransactionalSession` through introduction advice. Explain how micronaut-sql uses micronaut-core's AOP contracts (`@Introduction`/`@Around` advice, `MethodInterceptor`, `MethodInvocationContext.getExecutableMethod()`, `ExecutableMethod.invoke`) end to end: how a proxy is enabled and created, how the per-proxy interceptor is installed, how a call on the proxy is dispatched to the lazily loaded entity or answered without loading it, what the core interceptor chain does when no interceptor has been installed yet, and how the TransactionalSession interceptor uses ExecutableMethod.",
+  "openQuestion": "Micronaut's Hibernate JPA integration can build Hibernate lazy-loading proxies at compile time with Micronaut AOP instead of runtime bytecode generation (`@GenerateProxy`, `IntroducedHibernateProxyFactory`), and it also exposes a `TransactionalSession` through introduction advice. Explain how the integration uses the framework's AOP contracts (`@Introduction`/`@Around` advice, `MethodInterceptor`, `MethodInvocationContext.getExecutableMethod()`, `ExecutableMethod.invoke`) end to end: how a proxy is enabled and created, how the per-proxy interceptor is installed, how a call on the proxy is dispatched to the lazily loaded entity or answered without loading it, what the AOP interceptor chain does when no interceptor has been installed yet, and how the TransactionalSession interceptor uses ExecutableMethod.",
+  "reference": "Compile-time proxies are switched on per JPA configuration (`JpaConfiguration.isCompileTimeHibernateProxies`, `micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/JpaConfiguration.java:190`). Then `CompileProxyConfigurer` adds a service initiator that makes Hibernate's `BytecodeProvider` the Micronaut bean (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/CompileProxyConfigurer.java:48`, `:53`), `IntrospectedHibernateBytecodeProvider`, whose enhancer is a no-op and whose `ProxyFactoryFactory` is `IntroducedHibernateProxyFactoryFactory` (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntrospectedHibernateBytecodeProvider.java:57`, `:74`). That factory takes the `BeanContext` from Hibernate's `ManagedBeanRegistry` and creates an `IntroducedHibernateProxyFactory`, falling back to a factory that throws when the context cannot be obtained (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactoryFactory.java:60`, `:65`). An entity opts in with `@GenerateProxy`, which is meta-annotated with core's `@Around` and `@Introduction(interfaces = IntroducedHibernateProxy.class)` and `@Type(IntroducedHibernateProxyAdvice.class)` (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/GenerateProxy.java:36`, `:37`); core's `Introduction.interfaces` is what lets the generated subclass also implement `IntroducedHibernateProxy`, an extension of `HibernateProxy` with a `$registerInterceptor` method (`micronaut-core/aop/src/main/java/io/micronaut/aop/Introduction.java:59`, `micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxy.java:32`). `getProxy` finds the entity's bean definition (throwing \"Cannot find a proxy class, please annotate ... with @GenerateProxy.\" if there is none), creates an `IntroducedHibernateProxyLazyInitializer`, gets a bean instance and calls `$registerInterceptor` with a lambda (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:86`, `:91`, `:93`). The `@Prototype` advice stores the interceptor when it sees `$registerInterceptor`, delegates every later call to it, and before that calls `context.proceed()` (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyAdvice.java:41`, `:45`, `:47`); in core, `proceed()` past the last interceptor invokes the method on the target, or throws `UnimplementedAdviceException` for an abstract method of an introduced type (`micronaut-core/aop/src/main/java/io/micronaut/aop/chain/MethodInterceptorChain.java:143`, `:146`). The lambda answers `getHibernateLazyInitializer` with the lazy initializer and rejects other `HibernateProxy` methods (`writeReplace`) with a HibernateException, returns the identifier without initializing for the id getter while uninitialized, initializes on the id setter, and otherwise takes `context.getExecutableMethod()` and `invoke`s it on `lazyInitializer.getImplementation()` (or on the identifier for methods of a composite id type, checked with `getTargetMethod()`) (`.../IntroducedHibernateProxyFactory.java:95`, `:100`, `:107`, `:118`, `:119`, `:123`; `micronaut-core/core/src/main/java/io/micronaut/core/type/Executable.java:91`, `micronaut-core/aop/src/main/java/io/micronaut/aop/MethodInvocationContext.java:44`). Separately, `TransactionalSession` is an `@EachBean(SessionFactory.class)` interface extending `Session` with the introduction annotation `@TransactionalSessionAdvice` (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSession.java:29`, `micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSessionAdvice.java:32`); its interceptor, bound with core's `@InterceptorBean`, resolves the qualified `SessionFactory`, ignores a no-argument `close()` and invokes every other `ExecutableMethod` on `sessionFactory.getCurrentSession()` (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSessionInterceptor.java:40`, `:59`, `:63`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "@GenerateProxy is meta-annotated with core's @Around and @Introduction(interfaces = IntroducedHibernateProxy.class), with IntroducedHibernateProxyAdvice as the interceptor type, so the compile-time generated subclass of the entity also implements IntroducedHibernateProxy (a HibernateProxy with $registerInterceptor).",
+      "vital": true,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/GenerateProxy.java:36", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/GenerateProxy.java:37", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxy.java:32", "micronaut-core/aop/src/main/java/io/micronaut/aop/Introduction.java:59"]
+    },
+    {
+      "id": "f2",
+      "text": "IntroducedHibernateProxyFactory.getProxy gets the entity's bean from the BeanContext and installs a per-proxy MethodInterceptor by calling $registerInterceptor; the prototype IntroducedHibernateProxyAdvice stores it and delegates all later calls to it.",
+      "vital": true,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:91", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:93", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyAdvice.java:41", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyAdvice.java:47"]
+    },
+    {
+      "id": "f3",
+      "text": "The installed interceptor dispatches ordinary entity calls by taking context.getExecutableMethod() and invoking it on the lazy initializer's implementation (loading the entity), or on the identifier for methods of a composite id type.",
+      "vital": true,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:118", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:121", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:123", "micronaut-core/core/src/main/java/io/micronaut/core/type/Executable.java:91"]
+    },
+    {
+      "id": "f4",
+      "text": "Without loading the entity, the interceptor answers getHibernateLazyInitializer with the lazy initializer, returns the identifier for the id getter while the proxy is uninitialized, and throws a HibernateException for other HibernateProxy methods such as writeReplace (proxies cannot be serialized).",
+      "vital": false,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:96", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:100", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:107"]
+    },
+    {
+      "id": "f5",
+      "text": "Before an interceptor is registered, the advice calls context.proceed(); in core's MethodInterceptorChain, proceeding past the last interceptor invokes the method on the target instance itself (or throws UnimplementedAdviceException for an abstract method of an introduced type).",
+      "vital": false,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyAdvice.java:45", "micronaut-core/aop/src/main/java/io/micronaut/aop/chain/MethodInterceptorChain.java:143", "micronaut-core/aop/src/main/java/io/micronaut/aop/chain/MethodInterceptorChain.java:146"]
+    },
+    {
+      "id": "f6",
+      "text": "Compile-time proxies are used only when the JPA configuration enables compile-time Hibernate proxies: CompileProxyConfigurer then registers the IntrospectedHibernateBytecodeProvider bean as Hibernate's BytecodeProvider, whose ProxyFactoryFactory is IntroducedHibernateProxyFactoryFactory and whose enhancer does nothing.",
+      "vital": false,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/CompileProxyConfigurer.java:48", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/CompileProxyConfigurer.java:53", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntrospectedHibernateBytecodeProvider.java:57", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntrospectedHibernateBytecodeProvider.java:74"]
+    },
+    {
+      "id": "f7",
+      "text": "TransactionalSession is an @EachBean(SessionFactory.class) introduction interface; its interceptor ignores a no-argument close() (returns null) and invokes every other ExecutableMethod on sessionFactory.getCurrentSession().",
+      "vital": false,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSession.java:29", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSessionInterceptor.java:59", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSessionInterceptor.java:63"]
+    },
+    {
+      "id": "f8",
+      "text": "If an entity Hibernate wants to proxy has no bean definition (it is not annotated with @GenerateProxy), getProxy throws a HibernateException telling the user to annotate it with @GenerateProxy.",
+      "vital": false,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:86", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:87"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The compile-time proxy factory falls back to Hibernate's ByteBuddy runtime proxies for entities that are not annotated with @GenerateProxy.",
+      "why_false": "getProxy throws a HibernateException asking for @GenerateProxy when no bean definition exists; the provider's enhancer is a no-op and there is no ByteBuddy fallback.",
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:87", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntrospectedHibernateBytecodeProvider.java:74"]
+    },
+    {
+      "id": "d2",
+      "text": "Calling close() on the injected TransactionalSession closes the current Hibernate session.",
+      "why_false": "The interceptor returns null for a no-argument close() and leaves closing to transaction management.",
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSessionInterceptor.java:59", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSessionInterceptor.java:61"]
+    },
+    {
+      "id": "d3",
+      "text": "The compile-time Hibernate proxies dispatch calls to the loaded entity through Java reflection (java.lang.reflect.Method.invoke).",
+      "why_false": "Dispatch goes through the Micronaut ExecutableMethod from the invocation context and its invoke method, which is generated at compile time.",
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:118", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java:123"]
+    }
+  ],
+  "repos": ["micronaut-sql", "micronaut-core"],
+  "files": [
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/GenerateProxy.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxy.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyAdvice.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactory.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntroducedHibernateProxyFactoryFactory.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/proxy/IntrospectedHibernateBytecodeProvider.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/CompileProxyConfigurer.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/TransactionalSessionInterceptor.java"],
+    ["micronaut-core/aop/src/main/java/io/micronaut/aop/Introduction.java"],
+    ["micronaut-core/aop/src/main/java/io/micronaut/aop/chain/MethodInterceptorChain.java"],
+    ["micronaut-core/core/src/main/java/io/micronaut/core/type/Executable.java"]
+  ]
+}

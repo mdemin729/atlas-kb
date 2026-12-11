@@ -1,0 +1,84 @@
+{
+  "id": "b01",
+  "category": "module-internal",
+  "question": "In micronaut-data's data-connection module, how does a method annotated with @Connectable get a connection? Explain how ConnectableInterceptor chooses which connection-operations bean to use (by return type, data source name and tenant), what it caches and under which key, how the propagation value decides between reusing and opening a connection in AbstractConnectionOperations, and what happens to connection synchronizations and the connection itself when the call completes.",
+  "openQuestion": "In Micronaut Data's connection management (the data-connection module), how does a method annotated with @Connectable get a connection? Explain how ConnectableInterceptor chooses which connection-operations bean to use (by return type, data source name and tenant), what it caches and under which key, how the propagation value decides between reusing and opening a connection in AbstractConnectionOperations, and what happens to connection synchronizations and the connection itself when the call completes.",
+  "reference": "`ConnectableInterceptor` is the around interceptor bound to `@Connectable` and orders itself 10 positions before the transaction phase, so the connection is in place before a transaction starts (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:55`, `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:84`). On each call it first asks the optional `ConnectionDataSourceTenantResolver` for a tenant data source name (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:91`), then looks up a cached `ConnectionInvocation` keyed by tenant data source, the target's class and the executable method, rebuilding it when the cached one came from different annotation metadata (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:102`, `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:105`). Building it, the tenant's data source name wins over the annotation's value (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:148`), and the kind of operations is chosen by the method's result type: a publisher gets `ReactiveStreamsConnectionOperations` (and Reactor's `withConnectionMono`/`withConnectionFlux` when the bean is a `ReactorConnectionOperations`), a completion stage gets `AsyncConnectionOperations`, anything else the synchronous `ConnectionOperations` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:151`, `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:114`). The registry fetches the bean by type, qualified by name when a data source name is given, and turns a missing bean into a `ConfigurationException` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java:56`, `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java:58`). The `ConnectionDefinition` is named `<DeclaringType>.<method>` and takes propagation (default REQUIRED), timeout in seconds and readOnly from the annotation (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:183`). In the synchronous path `AbstractConnectionOperations.execute` gets a connection: it finds an existing `ConnectionStatus` in the `PropagatedContext` that belongs to the same operations instance; REQUIRED reuses it or opens one, MANDATORY throws `NoConnectionException` when there is none, and REQUIRES_NEW always opens a new connection without suspending the existing one (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:95`, `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:128`, `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:146`). It then sets the connection up, wraps the callback with every `ConnectionCustomizer`, and runs it with the status propagated (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:110`). In `finally`, `complete` runs the synchronizations' `executionComplete`, then `beforeClosed`, closes the connection only if this status opened it, and runs `afterClosed` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:154`); `beforeClosed`/`afterClosed` fire only for a new connection, and synchronizations are called in reverse registration order with their exceptions collected (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java:87`, `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java:118`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The interceptor chooses the kind of connection operations by the method's result type: publisher -> ReactiveStreamsConnectionOperations (Reactor-specific Mono/Flux when the bean is ReactorConnectionOperations), CompletionStage -> AsyncConnectionOperations, otherwise synchronous ConnectionOperations.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:151", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:114"]
+    },
+    {
+      "id": "f2",
+      "text": "A data source name from ConnectionDataSourceTenantResolver takes precedence over the @Connectable value, and the operations bean is then looked up by type qualified by that name (unqualified when there is no name).",
+      "vital": true,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:148", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java:56"]
+    },
+    {
+      "id": "f3",
+      "text": "Propagation REQUIRED reuses a connection already in the PropagatedContext for the same operations instance, MANDATORY throws NoConnectionException without one, and REQUIRES_NEW opens a new connection without suspending the existing one.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:128", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:137", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:146"]
+    },
+    {
+      "id": "f4",
+      "text": "The resolved invocation is cached in a ConcurrentHashMap keyed by tenant data source name, target class and executable method, and is rebuilt when the cached entry's annotation metadata differs.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:102", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:105"]
+    },
+    {
+      "id": "f5",
+      "text": "ConnectableInterceptor's order is the TRANSACTION intercept phase position minus 10, so it runs before (outside) the transactional interceptor.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:84"]
+    },
+    {
+      "id": "f6",
+      "text": "A missing connection-operations bean is reported as a ConfigurationException naming the data source.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java:58"]
+    },
+    {
+      "id": "f7",
+      "text": "On completion the connection is closed only if this status opened it (isNew); beforeClosed/afterClosed synchronizations run only for a new connection, while executionComplete runs always, all in reverse registration order.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:163", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java:87", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java:119"]
+    },
+    {
+      "id": "f8",
+      "text": "Registered ConnectionCustomizers wrap the callback (in their sorted order) before it runs with the connection status propagated.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:111", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:69"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "With propagation REQUIRES_NEW the existing connection is suspended and restored after the new one is closed, as with transactions.",
+      "why_false": "getConnection simply opens a new connection; the code even notes that suspending the existing connection is not supported.",
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:145"]
+    },
+    {
+      "id": "d2",
+      "text": "The connection definition is resolved once per method and cached by the executable method alone, so two beans inheriting the same method share one connection manager.",
+      "why_false": "The cache key includes the tenant data source and the target's class, precisely so each bean can declare its own connection manager.",
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:99", "micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:231"]
+    },
+    {
+      "id": "d3",
+      "text": "When there is no connection and the propagation is MANDATORY, a new connection is opened and a warning is logged.",
+      "why_false": "MANDATORY without an existing connection throws NoConnectionException.",
+      "evidence": ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:137"]
+    }
+  ],
+  "repos": ["micronaut-data"],
+  "files": [
+    ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java"],
+    ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java"],
+    ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java"],
+    ["micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java"]
+  ]
+}

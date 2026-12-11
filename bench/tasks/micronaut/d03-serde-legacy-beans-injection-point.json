@@ -1,0 +1,79 @@
+{
+  "id": "d03",
+  "category": "extension-contract",
+  "question": "micronaut-serialization's serde-support keeps a `LegacyBeansFactory` so that application code can still inject `Serde<T>`, `Serializer<T>` and `Deserializer<T>` beans for a concrete T. Explain end to end how it uses micronaut-core's `InjectionPoint` contract: how the factory methods are declared, what they read from the injection point and what each returns, how micronaut-core's bean context supplies the `InjectionPoint` argument, what happens for a field injection point and for a direct lookup with no injection point, and how `DefaultSerdeRegistry` keeps these factory beans out of its own candidate lists.",
+  "openQuestion": "Micronaut Serialization keeps a factory of 'legacy beans' so that application code can still inject `Serde<T>`, `Serializer<T>` and `Deserializer<T>` for a concrete T. Explain end to end how it relies on the framework's `InjectionPoint` contract: how the factory methods are declared, what they read from the injection point and what each returns, how the bean context supplies the `InjectionPoint` argument, what happens for a field injection point and for a direct lookup with no injection point, and how the serde registry keeps these factory beans out of its own candidate lists.",
+  "reference": "`LegacyBeansFactory` is an `@Internal @Factory` (`micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:55`) with three `@Any @Prototype` methods, one each for `Serde<T>`, `Deserializer<T>` and `Serializer<T>`, each taking an `InjectionPoint` and a `BeanProvider<DefaultSerdeRegistry>` (`LegacyBeansFactory.java:59`, `LegacyBeansFactory.java:62`, `LegacyBeansFactory.java:78`, `LegacyBeansFactory.java:91`). Each method acts only when the injection point is an `ArgumentInjectionPoint` (a constructor or method parameter) and takes the first type parameter of the injected argument, i.e. the T of `Serializer<T>` (`LegacyBeansFactory.java:64`, `LegacyBeansFactory.java:65`). `provideDeserializer` and `provideSerializer` then return `DefaultSerdeRegistry.findDeserializer` / `findSerializer` for that type (`LegacyBeansFactory.java:83`, `LegacyBeansFactory.java:96`); `findDeserializer` never returns null and falls back to the runtime object deserializer (`micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java:313`). `provideSerde` returns a new `ObjectArraySerde` for `Object[]` and otherwise only one of the built-in serdes registered by `registerBuiltInSerdes`, via `findInternalSerde`, which returns null for any other type (`LegacyBeansFactory.java:66`, `LegacyBeansFactory.java:70`, `DefaultSerdeRegistry.java:205`, `DefaultSerdeRegistry.java:212`). A field injection point is a `FieldInjectionPoint`, which does not extend `ArgumentInjectionPoint` (`micronaut-core/inject/src/main/java/io/micronaut/inject/FieldInjectionPoint.java:32`), so the methods return null (`LegacyBeansFactory.java:72`). Returning null is allowed only because the methods are annotated `jakarta.annotation.Nullable`: core throws `BeanInstantiationException ... returned null` for a factory result that is null unless the definition has the `AnnotationUtil.NULLABLE` stereotype (`micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java:3812`, `micronaut-core/core/src/main/java/io/micronaut/core/annotation/AnnotationUtil.java:120`). On the core side, an `InjectionPoint` is never an ordinary bean: when the requested type is assignable to `InjectionPoint`, `DefaultBeanContext` calls `provideInjectionPoint` (`DefaultBeanContext.java:4503`), which walks the resolution path, skips the segment of the `InjectionPoint` parameter itself (and an introduction-advice segment), and returns the injection point of the segment that asked for the bean being built (`DefaultBeanContext.java:4760`, `DefaultBeanContext.java:4778`). With no such segment, for example `beanContext.getBean(Serializer.class)` called directly, it throws `BeanContextException(\"Failed to obtain injection point...\")` because the parameter is not nullable (`DefaultBeanContext.java:4795`). The registry obtains `DefaultSerdeRegistry` lazily through `BeanProvider`, and `DefaultSerdeRegistry` skips every `Serializer`/`Deserializer` bean definition whose declaring type is `LegacyBeansFactory` when it collects candidates from the context (`DefaultSerdeRegistry.java:149`, `DefaultSerdeRegistry.java:162`), so the factory methods never become candidates of the registry they delegate to.",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "LegacyBeansFactory declares @Any @Prototype factory methods for Serde<T>, Deserializer<T> and Serializer<T>, each taking an InjectionPoint, and each reads T as the first type parameter of the ArgumentInjectionPoint's argument.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:59", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:62", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:65"]
+    },
+    {
+      "id": "f2",
+      "text": "The Serializer and Deserializer methods delegate to DefaultSerdeRegistry.findSerializer / findDeserializer for T, while the Serde method returns only a built-in serde (findInternalSerde) or an ObjectArraySerde for Object[], and null for any other type.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:70", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:83", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:96", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java:205"]
+    },
+    {
+      "id": "f3",
+      "text": "micronaut-core supplies the InjectionPoint argument specially: for a requested type assignable to InjectionPoint, DefaultBeanContext.provideInjectionPoint returns the injection point of the resolution-path segment that requested the bean being created.",
+      "vital": true,
+      "evidence": ["micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java:4503", "micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java:4760", "micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java:4778"]
+    },
+    {
+      "id": "f4",
+      "text": "A field injection point is not an ArgumentInjectionPoint, so for an injected field the factory methods return null.",
+      "vital": false,
+      "evidence": ["micronaut-core/inject/src/main/java/io/micronaut/inject/FieldInjectionPoint.java:32", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:72"]
+    },
+    {
+      "id": "f5",
+      "text": "A null result is accepted only because the factory methods are annotated jakarta.annotation.Nullable; otherwise core throws a BeanInstantiationException saying the definition returned null.",
+      "vital": false,
+      "evidence": ["micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java:3812", "micronaut-core/core/src/main/java/io/micronaut/core/annotation/AnnotationUtil.java:120", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:62"]
+    },
+    {
+      "id": "f6",
+      "text": "Looking one of these beans up directly, with no enclosing injection point, fails with a BeanContextException 'Failed to obtain injection point', because the InjectionPoint parameter is not nullable.",
+      "vital": false,
+      "evidence": ["micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java:4795"]
+    },
+    {
+      "id": "f7",
+      "text": "DefaultSerdeRegistry skips every Serializer and Deserializer bean definition whose declaring type is LegacyBeansFactory when it collects candidates from the bean context, and the factory reaches the registry lazily through a BeanProvider.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java:149", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java:162", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:63"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Injecting Serde<MyBean> for a @Serdeable application type gives the same serde the registry uses for MyBean.",
+      "why_false": "provideSerde only searches the built-in serdes registered by registerBuiltInSerdes (findInternalSerde) and returns null for any other type; only Serializer<T> and Deserializer<T> go through findSerializer / findDeserializer.",
+      "evidence": ["micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:70", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java:212"]
+    },
+    {
+      "id": "d2",
+      "text": "The factory methods are singletons, so every injection point of Serializer<T> shares one bean instance per type created by the factory.",
+      "why_false": "The methods are @Prototype and run for every injection point; any reuse comes from the registry's own per-type maps, not from the bean scope.",
+      "evidence": ["micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java:60", "micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java:306"]
+    },
+    {
+      "id": "d3",
+      "text": "The bean context resolves the InjectionPoint parameter like any other bean, by looking up a registered InjectionPoint bean definition.",
+      "why_false": "DefaultBeanContext special-cases any type assignable to InjectionPoint and answers it from the current resolution path in provideInjectionPoint.",
+      "evidence": ["micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java:4503"]
+    }
+  ],
+  "repos": ["micronaut-serialization", "micronaut-core"],
+  "files": [
+    ["micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/LegacyBeansFactory.java"],
+    ["micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java"],
+    ["micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java"],
+    ["micronaut-core/inject/src/main/java/io/micronaut/inject/FieldInjectionPoint.java"],
+    ["micronaut-core/core/src/main/java/io/micronaut/core/annotation/AnnotationUtil.java"]
+  ]
+}

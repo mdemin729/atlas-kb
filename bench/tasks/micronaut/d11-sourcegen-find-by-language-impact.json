@@ -1,0 +1,83 @@
+{
+  "id": "d11",
+  "category": "impact",
+  "question": "In micronaut-sourcegen, `SourceGenerators.findByLanguage(VisitorContext.Language)` returns an empty `Optional` when no `SourceGenerator` service is registered for the compiler's language. Suppose it is changed to throw an `IllegalStateException` in that case instead. What changes in the annotation processors of micronaut-serialization (serde-processor) and micronaut-data (data-processor, data-jpa-metamodel-processor) that call it: for which source languages and which annotated classes would a compilation now fail, with what error, where would nothing change and why, and which build declarations decide that?",
+  "openQuestion": "Micronaut's source-generation library picks a source generator for the compiler's language with `SourceGenerators.findByLanguage(VisitorContext.Language)`, which returns an empty `Optional` when no generator is registered for that language. Suppose it is changed to throw an `IllegalStateException` in that case instead. What changes in the annotation processors of Micronaut Serialization (serde-processor) and Micronaut Data (data-processor, data-jpa-metamodel-processor) that call it: for which source languages and which annotated classes would a compilation now fail, with what error, where would nothing change and why, and which build declarations decide that?",
+  "reference": "`findByLanguage` filters the service-loaded generators by `getLanguage()` (`micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java:54`, `SourceGenerators.java:48`). The Java generator module registers JavaPoet for JAVA and GroovyPoet for GROOVY (`micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator:1`, `micronaut-sourcegen/sourcegen-generator-java/src/main/java/io/micronaut/sourcegen/JavaPoetSourceGenerator.java:89`, `micronaut-sourcegen/sourcegen-generator-java/src/main/java/io/micronaut/sourcegen/GroovyPoetSourceGenerator.java:32`); KOTLIN is served only by the separate Kotlin module (`micronaut-sourcegen/sourcegen-generator-kotlin/src/main/kotlin/io/micronaut/sourcegen/KotlinPoetSourceGenerator.kt:55`). Today every caller treats an empty result as 'generate nothing' without an error. micronaut-serialization is not affected: `SerdeSourceGenVisitor.start` sets its generator to null for KOTLIN before asking (`micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java:86`) and asks only for Java and Groovy (`SerdeSourceGenVisitor.java:90`), both of which are always present because serde-processor has an implementation dependency on `sourcegen-generator-java` (`micronaut-serialization/serde-processor/build.gradle.kts:11`). micronaut-data is affected under Kotlin/KSP: data-processor and data-jpa-metamodel-processor depend only on `sourcegen-generator` and `sourcegen-generator-java` (`micronaut-data/data-processor/build.gradle:25`, `micronaut-data/data-jpa-metamodel-processor/build.gradle:31`), so a KSP compilation has no Kotlin generator unless the application adds one. `GenerateJakartaDataMetamodelVisitor` (a visitor of `@GenerateJakartaDataMetamodel`, `micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:75`) builds the metamodel `ClassDef` for a `@MappedEntity` or `@Embeddable` and then calls `findByLanguage` inside its `try` (`GenerateJakartaDataMetamodelVisitor.java:111`, `GenerateJakartaDataMetamodelVisitor.java:119`); today it returns silently (`GenerateJakartaDataMetamodelVisitor.java:120`), after the change the `IllegalStateException` is caught and rethrown as `ProcessingException(\"Failed to generate a @jakarta.data.metamodel.StaticMetamodel: ...\")` on that class, failing the compilation (`GenerateJakartaDataMetamodelVisitor.java:127`, `GenerateJakartaDataMetamodelVisitor.java:129`, `micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/MetamodelTypes.java:201`). Had the new exception been a `ProcessingException`, it would be rethrown unchanged (`GenerateJakartaDataMetamodelVisitor.java:125`). `JpaMetamodelProcessorVisitor` does the same with the message 'Failed to generate a @jakarta.persistence.metamodel.StaticMetamodel' (`micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java:112`, `JpaMetamodelProcessorVisitor.java:122`), but only for classes it visits at all: the option `micronaut.data.jpa.metamodel.enabled` (default true) must not be false and `jakarta.persistence.Entity` must be on the classpath (`JpaMetamodelProcessorVisitor.java:100`, `JpaMetamodelProcessorVisitor.java:148`, `micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/JpaMetamodelProcessor.java:56`). Java and Groovy compilations of all three processors are unchanged. The change also reaches each repository only through its own version catalog: micronaut-data builds against sourcegen 2.2.1 and micronaut-serialization against 2.2.4 (`micronaut-data/gradle/libs.versions.toml:23`, `micronaut-serialization/gradle/libs.versions.toml:32`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "serde-processor is unaffected: SerdeSourceGenVisitor never asks for a Kotlin generator (it sets its generator to null for KOTLIN) and its Java/Groovy generators are always present through its implementation dependency on sourcegen-generator-java.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java:86", "micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java:90", "micronaut-serialization/serde-processor/build.gradle.kts:11"]
+    },
+    {
+      "id": "f2",
+      "text": "In data-processor, GenerateJakartaDataMetamodelVisitor calls findByLanguage inside a try block for each @MappedEntity or @Embeddable it visits, so the new exception becomes a ProcessingException 'Failed to generate a @jakarta.data.metamodel.StaticMetamodel' on that class instead of a silent skip.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:119", "micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:129", "micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/MetamodelTypes.java:201"]
+    },
+    {
+      "id": "f3",
+      "text": "The failures occur for Kotlin (KSP) compilations: data-processor and data-jpa-metamodel-processor bring only sourcegen-generator-java, whose service file registers the JavaPoet (JAVA) and GroovyPoet (GROOVY) generators; the Kotlin generator lives in the separate sourcegen-generator-kotlin module.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-processor/build.gradle:25", "micronaut-data/data-jpa-metamodel-processor/build.gradle:31", "micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator:1", "micronaut-sourcegen/sourcegen-generator-kotlin/src/main/kotlin/io/micronaut/sourcegen/KotlinPoetSourceGenerator.kt:55"]
+    },
+    {
+      "id": "f4",
+      "text": "JpaMetamodelProcessorVisitor fails the same way ('Failed to generate a @jakarta.persistence.metamodel.StaticMetamodel'), but only when the option micronaut.data.jpa.metamodel.enabled is not false and jakarta.persistence.Entity is on the classpath.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java:100", "micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java:112", "micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java:122", "micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/JpaMetamodelProcessor.java:56"]
+    },
+    {
+      "id": "f5",
+      "text": "Today all three callers treat an empty Optional as 'write nothing' and return without an error.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java:95", "micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:120", "micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java:113"]
+    },
+    {
+      "id": "f6",
+      "text": "The Jakarta Data metamodel visitor only runs for classes under @GenerateJakartaDataMetamodel, so only those entities are affected in data-processor.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:75", "micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:111"]
+    },
+    {
+      "id": "f7",
+      "text": "micronaut-data compiles against sourcegen 2.2.1 and micronaut-serialization against 2.2.4, so each picks up such a change only when its own version catalog is raised.",
+      "vital": false,
+      "evidence": ["micronaut-data/gradle/libs.versions.toml:23", "micronaut-serialization/gradle/libs.versions.toml:32"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Kotlin projects using Micronaut Serialization would start failing to compile, because serde-processor would ask for a Kotlin source generator that is not on the KSP classpath.",
+      "why_false": "SerdeSourceGenVisitor.start returns with a null generator for KOTLIN without calling findByLanguage; Kotlin types use the runtime serdes.",
+      "evidence": ["micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java:86"]
+    },
+    {
+      "id": "d2",
+      "text": "data-processor already depends on sourcegen-generator-kotlin, so KSP builds of Micronaut Data would be unaffected.",
+      "why_false": "data-processor declares only sourcegen-generator and sourcegen-generator-java as implementation dependencies.",
+      "evidence": ["micronaut-data/data-processor/build.gradle:24", "micronaut-data/data-processor/build.gradle:25"]
+    },
+    {
+      "id": "d3",
+      "text": "The IllegalStateException would escape the Micronaut Data visitors unchanged, since they rethrow every exception as is.",
+      "why_false": "They rethrow only ProcessingException unchanged; any other exception is wrapped in a ProcessingException naming the static metamodel annotation and the element.",
+      "evidence": ["micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:125", "micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:127"]
+    }
+  ],
+  "repos": ["micronaut-sourcegen", "micronaut-serialization", "micronaut-data"],
+  "files": [
+    ["micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java"],
+    ["micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator"],
+    ["micronaut-sourcegen/sourcegen-generator-kotlin/src/main/kotlin/io/micronaut/sourcegen/KotlinPoetSourceGenerator.kt"],
+    ["micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java"],
+    ["micronaut-serialization/serde-processor/build.gradle.kts"],
+    ["micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java"],
+    ["micronaut-data/data-processor/build.gradle"],
+    ["micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java"],
+    ["micronaut-data/data-jpa-metamodel-processor/build.gradle"]
+  ]
+}

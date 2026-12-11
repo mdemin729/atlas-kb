@@ -49,6 +49,7 @@ async function seed() {
     branch: "main",
     context: "The checkout backend of the shop.",
     focus: "The payment states.",
+    depth: "thorough",
   });
   await publish("orders", "2026-01-02T03:04:05.000Z", {
     "index.md": page("Orders", "The service that takes an order through checkout."),
@@ -250,6 +251,8 @@ test("a backup that cannot be trusted is refused before anything is replaced", a
   // What the user tells the agent goes into every prompt of a knowledge base.
   await refused("context-long", withKb("orders", { context: "x".repeat(601) }), /field "context"/);
   await refused("focus-long", withKb("orders", { focus: "x".repeat(1001) }), /field "focus"/);
+  // The depth decides how much a job reads and costs: it is one of two words.
+  await refused("depth", withKb("orders", { depth: "exhaustive" }), /field "depth"/);
   await refused("scope", everyRecord("chats", { scope: "{}" }), /"chats" \(.+\) cannot be restored: its field "scope"/);
   await refused("scope-elements", everyRecord("chats", { scope: "[{}]" }), /field "scope"/);
   await refused("steps", everyRecord("chat_messages", { steps: "[1]" }), /field "steps"/);

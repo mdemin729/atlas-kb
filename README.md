@@ -28,7 +28,7 @@ npm run build
 npm start
 ```
 
-Then open http://127.0.0.1:4317. For development with hot reload use `npm run dev` (web on :5317, API on :4317).
+Then open http://127.0.0.1:4417. For development with hot reload use `npm run dev` (web on :5317, API on :4417).
 
 `npm test` runs the server tests in under half a minute without calling a model: the rule that decides
 where an agent may read and write, the file tools, the sandbox configuration of each backend, who may call
@@ -143,6 +143,34 @@ never returned to the browser, and handed to git through `GIT_CONFIG_*` environm
 host, so they never land in a clone's config, a URL or a process list. A token goes only to the host its
 connection was added for, whichever connection a knowledge base names.
 
+#### Keys and rotation
+
+The key that encrypts the tokens is 32 random bytes and comes from one of three places:
+
+| Source | Where the key is |
+| --- | --- |
+| `ATLAS_SECRET_KEY` | in the environment, base64 |
+| `ATLAS_SECRET_KEY_FILE` | in a file outside the data directory (a mounted secret, another volume) |
+| neither | in `data/secret.key`, generated on the first run |
+
+The generated key needs no set-up and protects a database that is copied alone, but a copy of the whole
+data directory holds the tokens and their key together; the server says so at start once a token is
+stored. To keep the key elsewhere, or to replace a key:
+
+1. Generate a key: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+2. Make it the key in use (`ATLAS_SECRET_KEY` or `ATLAS_SECRET_KEY_FILE`) and name the key it replaces
+   in `ATLAS_SECRET_KEY_PREVIOUS` (or `ATLAS_SECRET_KEY_PREVIOUS_FILE`). A key in `data/secret.key`
+   needs no naming: while that file is there it still reads what it encrypted.
+3. Restart the server. It reads every token as before and encrypts new ones with the new key.
+4. Run `npm run admin -- rotate-key`. It puts every stored token under the key in use and says how
+   many it rewrote and which connections it could not read.
+5. Remove `ATLAS_SECRET_KEY_PREVIOUS`, and delete `data/secret.key` if the key was moved out of it.
+
+Every stored token names the key it was encrypted with, so a missing key is reported by name instead of
+as a failed clone: at start the server lists the connections whose token it cannot read. Those need the
+earlier key in `ATLAS_SECRET_KEY_PREVIOUS`, or the token entered again in Settings. A backup holds
+neither tokens nor a key, so connections are always entered again after a restore elsewhere.
+
 ### Accounts and roles
 
 A fresh installation has no accounts. While it listens on `127.0.0.1`, whoever reaches it is its single
@@ -177,6 +205,7 @@ Set `ATLAS_SECURE_COOKIES=1` when the app is reached over HTTPS.
 npm run admin -- list             # the accounts
 npm run admin -- reset <name>     # a new temporary password, when one is lost
 npm run admin -- create <name>    # a new administrator, when nobody can sign in
+npm run admin -- rotate-key       # re-encrypt the stored access tokens with the key in use
 ```
 
 ### Behind a reverse proxy, under a path prefix
@@ -287,7 +316,8 @@ data/kbs/
                            repositories that belong to no system
   <kb-id>/
     kb.json                provenance: repository, branch, commit, generation time, or composed-from list;
-                           for a repository also its provided and consumed interfaces
+                           for a repository also its provided and consumed interfaces, and what the
+                           pages cover of its source (see "Depth and coverage")
     index.md               what this is + every page with a one-line summary
     architecture.md        C4-style context and container/component views
     interfaces.md          what the repository provides and consumes (the input for system-level wikis)
@@ -347,7 +377,7 @@ The server exposes the knowledge bases at `/mcp` (MCP over Streamable HTTP, stat
 agent working in some repository can consult them as if they lived on another machine. For Claude Code:
 
 ```bash
-claude mcp add --transport http atlas http://127.0.0.1:4317/mcp
+claude mcp add --transport http atlas http://127.0.0.1:4417/mcp
 ```
 
 While the server listens on loopback, which is the default, the endpoint is open to every program on the
@@ -356,7 +386,7 @@ before moving the server to another address with `ATLAS_HOST`: beyond loopback t
 request until a token exists. A client sends the token as a bearer header:
 
 ```bash
-claude mcp add --transport http atlas http://atlas.internal:4317/mcp --header "Authorization: Bearer $ATLAS_MCP_TOKEN"
+claude mcp add --transport http atlas http://atlas.internal:4417/mcp --header "Authorization: Bearer $ATLAS_MCP_TOKEN"
 ```
 
 Without a token a caller is a guest: once the installation has accounts and guests may not read, the
@@ -415,6 +445,34 @@ larger system composed on top, finds them regardless of the template.
 Repository knowledge bases always have the same structure. They are the input every composition and every
 chat answer reads, so one predictable layout matters more there than a choice of style, and most template
 sections (stakeholders, deployment, quality goals) cannot be derived from a single codebase anyway.
+
+### Depth and coverage
+
+A repository is written at one of two depths, chosen per knowledge base:
+
+| Depth | What is written | Measured on two large repositories (Sonnet) |
+| --- | --- | --- |
+| Overview (the default) | A handful of pages from a survey of the code: 4-6 for a small library, up to about 15. | 8-10 pages, 10-21 files opened, 3 minutes, $0.50-0.70 |
+| Thorough | For a repository that is large by the server's count of its source (at least 200 source files in at least 5 large directories): the agent is given a table of where the source is, there is no ceiling on the number of pages, `architecture.md` ends with a Coverage table, and one more run completes what the count finds: large directories without a page, and pages written with little of their code opened. A small repository is written the same at either depth. | 25-27 pages, 231-381 files opened, about 30 minutes, $13.6-16.1 |
+
+The thorough depth is never a default: it costs twenty to thirty times the usage. It is chosen when one
+repository is added by URL, in Edit (for the next regeneration), or with **Update → Deepen** on the page
+of a large repository. Deepen is a job of its own: it keeps the pages and sends the agent only what the
+count finds missing or unread, and an update from new commits never does that by itself. On
+micronaut-core it took an overview of 10 pages to 16 (six new, five revised) in 17 minutes for $8.46;
+five pages of the largest modules were still short of the files the check asks for, and Deepen stays
+on offer while that is so. A round that runs out of turns publishes what it wrote. Two blind reviews of
+four wikis each (Avalonia, micronaut-core) ranked the thorough wiki first and today's overview last; one
+reviewer found the thorough wiki heavy to read (about 290 KB).
+
+Every repository wiki keeps a summary of what its pages cover in `kb.json`: the large directories of the
+source, which page is about each, and how many of its source files the agent opened. The page of a
+knowledge base shows it as names, never as a share: the parts no page describes, and the pages written
+mostly from file listings (those also carry a note). The numbers say what was looked at, not how
+accurate a page is: across 62 generations the share of files opened mostly restated the size of the
+repository, and in one traced case a file counted as opened was 8,568 lines long and read in part. A wiki
+written before the summary existed gets one on its next update, from the log of its jobs, without a
+model call. The count of files opened is also in the log of every job, for comparing runs.
 
 ### What you can tell the agent
 
@@ -476,7 +534,7 @@ plan limits instead.
 | Follow-up question in the same chat | | 3 s | |
 | Add the interface lists to a wiki written before they existed (no new commits, `claude-opus-5-5`) | frontmatter of `interfaces.md` only | 16-26 s | $0.08-0.12 |
 
-Large repositories will cost more; pick a cheaper model for the knowledge bases in Settings for bulk runs.
+Large repositories cost more, and far more at the thorough depth (see "Depth and coverage"); pick a cheaper model for the knowledge bases in Settings for bulk runs.
 
 The OpenCode backend was run end to end once, on Windows, with a free model from OpenCode's own provider:
 a five-page knowledge base for a one-file library (`jonschlinkert/is-number`) in 73 seconds, with valid

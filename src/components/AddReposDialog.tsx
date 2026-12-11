@@ -6,7 +6,9 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useConnections } from "@/lib/queries";
 import { cn, timeAgo } from "@/lib/utils";
+import type { KbDepth } from "@shared/types";
 import { ContextField, EmphasisField } from "./AgentNotes";
+import { THOROUGH_COST } from "./Coverage";
 import { Badge, Button, Checkbox, Dialog, DialogBody, DialogFooter, Field, Input, Segmented, Spinner, Textarea } from "./ui";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
@@ -102,6 +104,7 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const [branch, setBranch] = useState("");
   const [context, setContext] = useState("");
   const [focus, setFocus] = useState("");
+  const [depth, setDepth] = useState<KbDepth>("overview");
   const [connectionId, setConnectionId] = useState("");
   const [selected, setSelected] = useState<Map<string, string>>(new Map());
 
@@ -118,6 +121,7 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     setBranch("");
     setContext("");
     setFocus("");
+    setDepth("overview");
     setSelected(new Map());
   }, [open]);
 
@@ -128,7 +132,7 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           mode === "url"
             ? // What is said about one repository is not said about several: the fields are shown for one URL only.
               urlList.map((url) =>
-                urlList.length === 1 ? { url, branch: branch || null, context: context.trim() || null, focus: focus.trim() || null } : { url },
+                urlList.length === 1 ? { url, branch: branch || null, context: context.trim() || null, focus: focus.trim() || null, depth } : { url },
               )
             : [...selected.keys()].map((url) => ({ url, connectionId: activeConnection?.id })),
       }),
@@ -188,10 +192,28 @@ export function AddReposDialog({ open, onOpenChange }: { open: boolean; onOpenCh
                 </Field>
                 <ContextField kind="repo" value={context} onChange={setContext} />
                 <EmphasisField kind="repo" value={focus} onChange={setFocus} />
+                <Field
+                  label="Depth"
+                  hint={
+                    depth === "thorough"
+                      ? `For a large repository: a page for every large part, each written after its code was read. ${THOROUGH_COST} A small repository is written the same either way.`
+                      : "A handful of pages from a survey of the code. A large repository can be deepened later from its page."
+                  }
+                >
+                  <Segmented
+                    id="add-depth"
+                    value={depth}
+                    onChange={setDepth}
+                    options={[
+                      { value: "overview", label: "Overview" },
+                      { value: "thorough", label: "Thorough" },
+                    ]}
+                  />
+                </Field>
               </>
             ) : (
               <p className="text-xs leading-relaxed text-muted-foreground">
-                What a repository is and what to emphasise can be said for one repository at a time: here with a single URL, or later with Edit on its page.
+                What a repository is, what to emphasise and how deep to go can be said for one repository at a time: here with a single URL, or later on its page. Several at once are written as overviews.
               </p>
             )}
           </>

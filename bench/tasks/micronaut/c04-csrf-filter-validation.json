@@ -1,0 +1,86 @@
+{
+  "id": "c04",
+  "category": "module-internal",
+  "question": "In micronaut-security, how does CSRF protection work inside the security-csrf module? Cover which requests CsrfFilter checks (methods, paths, content types) and when it runs, how the token is resolved from the request (which resolvers, in what order, and how imperative and body-based resolvers are combined), which CsrfTokenRepository implementations supply the expected token and in which precedence, how RepositoryCsrfTokenValidator and DefaultCsrfTokenGenerator validate and generate the token (what the HMAC is computed over and the token format), how a token is issued at login, and what the client gets when the check fails or a resolver throws.",
+  "openQuestion": "In the Micronaut Security framework's CSRF support (the security-csrf module), how does CSRF protection work? Cover which requests CsrfFilter checks (methods, paths, content types) and when it runs, how the token is resolved from the request (which resolvers, in what order, and how imperative and body-based resolvers are combined), which CsrfTokenRepository implementations supply the expected token and in which precedence, how RepositoryCsrfTokenValidator and DefaultCsrfTokenGenerator validate and generate the token (what the HMAC is computed over and the token format), how a token is issued at login, and what the client gets when the check fails or a resolver throws.",
+  "reference": "`CsrfFilter` is a regex-pattern `@ServerFilter` ordered at `ServerFilterPhase.SECURITY.order() + 100`, i.e. after the `SecurityFilter` (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:62`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:290`). It lets a request through untouched unless three checks all pass (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:90`): the route URI matches `micronaut.security.csrf.filter.regex-pattern` (default `^.*$`), the method is one of POST, PUT, DELETE, PATCH, and the content type is either absent or one of `application/x-www-form-urlencoded` and `multipart/form-data` (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java:44`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java:46`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java:53`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:222`); a JSON request is therefore not checked by default.\n\nThe token comes from resolvers. `HttpHeaderCsrfTokenResolver` (imperative, order -100) reads the `X-CSRF-TOKEN` header (also trying the lower-cased name) (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/HttpHeaderCsrfTokenResolver.java:39`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/HttpHeaderCsrfTokenResolver.java:52`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/CsrfConfigurationProperties.java:36`); `FieldCsrfTokenResolver` is a `FutureCsrfTokenResolver` that parses the form body with `FilterBodyParser` and reads the field `csrfToken` (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FieldCsrfTokenResolver.java:74`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FieldCsrfTokenResolver.java:82`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/CsrfConfigurationProperties.java:42`). If any future resolver exists, the filter adapts the imperative ones, sorts them all by order (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FutureCsrfTokenResolver.java:54`), runs every resolver and validates each token, and lets the request pass if any validation succeeds (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:79`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:136`); otherwise the imperative path takes the first resolver that yields a token (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:255`).\n\n`RepositoryCsrfTokenValidator` walks the `CsrfTokenRepository` beans in order; the first repository that holds a token is authoritative, and the request token must equal it (constant-time) and carry a valid HMAC; no stored token means failure (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:64`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:68`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:74`). `SessionCsrfTokenRepository` (order -100, HTTP session key `csrfToken`) comes before `CookieCsrfTokenRepository` (order 0, cookie `__Host-csrfToken`), so a planted cookie cannot override a session token (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:45`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/repository/CookieCsrfTokenRepository.java:42`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/CsrfConfigurationProperties.java:49`). The HMAC check splits the token at `.` into hmac and random value and recomputes the HMAC (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:78`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/CsrfHmacTokenGenerator.java:34`).\n\n`DefaultCsrfTokenGenerator` makes a token as `hmac + \".\" + randomValue`, the random value being 16 SecureRandom bytes (default) base64url-encoded (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:79`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:85`). The HMAC is HMAC-SHA256 with `micronaut.security.csrf.signature-key` over a length-prefixed, `!`-separated message of the base64 session id (from `SessionIdResolver`), the base64 name of the authenticated user (`Authentication.getName()`) and the random value; without a key the HMAC part is the empty string (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:104`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:111`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:154`). Tokens are issued at login into the session by `CsrfSessionPopulator` or as a cookie by `CsrfLoginCookieProvider`, both bound to the authentication that is logging in (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/CsrfSessionPopulator.java:55`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/repository/CsrfLoginCookieProvider.java:68`).\n\nOn failure the filter returns the response of the `ExceptionHandler` for an `AuthorizationException` built with the current authentication (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:284`). A resolver or validator that throws (for example a malformed form body) counts as a failed validation and only the exception type is logged, except a `ContentLengthExceededException`, which is rethrown so the client gets 413, and an `Error` (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:182`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FieldCsrfTokenResolver.java:98`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "CsrfFilter checks only requests whose path matches the configured regex (default ^.*$), whose method is POST, PUT, DELETE or PATCH, and whose content type is absent or one of application/x-www-form-urlencoded and multipart/form-data; all other requests pass unchecked.",
+      "vital": true,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:90", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:222", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java:46", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java:53"]
+    },
+    {
+      "id": "f2",
+      "text": "RepositoryCsrfTokenValidator consults the CsrfTokenRepository beans in order and the first one holding a token is authoritative: the session repository (order -100) comes before the cookie repository (order 0), and the request token must equal the stored one in constant time and carry a valid HMAC; if no repository holds a token, validation fails.",
+      "vital": true,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:64", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:68", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:45", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/repository/CookieCsrfTokenRepository.java:42"]
+    },
+    {
+      "id": "f3",
+      "text": "A token is the HMAC and a base64url random value (16 bytes by default) joined by a dot; the HMAC is HMAC-SHA256 with the configured signature key over the session id, the authenticated user's name and the random value, and is the empty string when no key is set.",
+      "vital": true,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:79", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:85", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:104", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java:111", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/CsrfHmacTokenGenerator.java:34"]
+    },
+    {
+      "id": "f4",
+      "text": "The token is resolved from the X-CSRF-TOKEN header (HttpHeaderCsrfTokenResolver) or from the csrfToken field of a parsed form body (FieldCsrfTokenResolver, a FutureCsrfTokenResolver); when a future resolver exists, all resolvers are run and the request passes if any resolved token validates.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/HttpHeaderCsrfTokenResolver.java:52", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FieldCsrfTokenResolver.java:82", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:79", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:136", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/CsrfConfigurationProperties.java:36"]
+    },
+    {
+      "id": "f5",
+      "text": "A rejected request is answered by the ExceptionHandler for an AuthorizationException carrying the current authentication; a resolver or validator that throws (for example on a malformed body) counts as a failed validation, except a ContentLengthExceededException, which is propagated so the client gets 413.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:284", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:182", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FieldCsrfTokenResolver.java:98"]
+    },
+    {
+      "id": "f6",
+      "text": "At login the token is issued into the HTTP session under the key csrfToken by CsrfSessionPopulator, or as the __Host-csrfToken cookie by CsrfLoginCookieProvider, generated for the authentication that is logging in.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/CsrfSessionPopulator.java:55", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/repository/CsrfLoginCookieProvider.java:68", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/CsrfConfigurationProperties.java:49"]
+    },
+    {
+      "id": "f7",
+      "text": "CsrfFilter runs at ServerFilterPhase.SECURITY order plus 100, after the SecurityFilter, so the authentication of the request is already known when the token is checked.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:290"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "By default the CSRF filter also checks POST requests with an application/json body.",
+      "why_false": "The default content types are only application/x-www-form-urlencoded and multipart/form-data; a request with any other content type is passed through.",
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java:53", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:222"]
+    },
+    {
+      "id": "d2",
+      "text": "If the token in the HTTP session does not match, the validator tries the CSRF cookie next and accepts the request if the cookie matches.",
+      "why_false": "The first repository holding a token is authoritative and its comparison result is returned immediately; lower-precedence repositories are not consulted.",
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:33", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:68"]
+    },
+    {
+      "id": "d3",
+      "text": "Because the token carries an HMAC, a request whose token has a valid HMAC is accepted even when no token is stored in a session or cookie.",
+      "why_false": "The validator only compares against a stored token; when no repository holds one it returns false.",
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java:74"]
+    }
+  ],
+  "repos": ["micronaut-security"],
+  "files": [
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/CsrfHmacTokenGenerator.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/repository/CookieCsrfTokenRepository.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/HttpHeaderCsrfTokenResolver.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FieldCsrfTokenResolver.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/CsrfSessionPopulator.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/repository/CsrfLoginCookieProvider.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/CsrfConfigurationProperties.java"]
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "id": "e02",
+  "category": "extension-contract",
+  "question": "micronaut-session contributes a session element to the access log of micronaut-core's Netty HTTP server by implementing the LogElement / LogElementBuilder contract of http-server-netty. Explain end to end how this works: how the builder is discovered and why it wins for its format token over core's own builders, which token and parameter it handles and what it prints, when in the response its value is computed, and how it gets hold of the Micronaut request (and so the session) from inside the Netty pipeline.",
+  "openQuestion": "Micronaut's HTTP session support contributes a session element to the Netty server's access log by implementing the access-log LogElement / LogElementBuilder contract. Explain end to end how this works: how the builder is discovered and why it wins for its format token over the server's own builders, which token and parameter it handles and what it prints, when in the response its value is computed, and how it gets hold of the Micronaut request (and so the session) from inside the Netty pipeline.",
+  "reference": "micronaut-session registers `SessionLogElementBuilder` as a Java service for `LogElementBuilder` (`micronaut-session/session/src/main/resources/META-INF/services/io.micronaut.http.server.netty.handler.accesslog.element.LogElementBuilder:1`), not as a bean. `AccessLogFormatParser` loads every `LogElementBuilder` once, in a static initializer, with `SoftServiceLoader` and sorts them with `OrderUtil` (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:98`); for each `%x` / `%{param}x` token it returns the element of the first builder that does not answer null, and warns and prints `-` for an unknown marker (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:256`). The session builder answers token `u` (`micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:39`, `micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElementBuilder.java:31`). Core documents `%u` as the remote user, not implemented (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:61`), and its `NotImplementedElementBuilder` maps `l` and `u` to the constant `-` but has `LOWEST_PRECEDENCE` (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/NotImplementedElementBuilder.java:26`, `micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/NotImplementedElementBuilder.java:30`); the session builder does not override `getOrder`, so it has the default 0 of `Ordered` (`micronaut-core/core/src/main/java/io/micronaut/core/order/Ordered.java:49`) and is asked first. `%u` prints the session id, `%{attr}u` the session attribute `attr`, and `-` when there is no request, no session or no such attribute (`micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:62`, `micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:71`). Its value is computed on the `ON_RESPONSE_HEADERS` event only (`micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:76`), which the parser routes into its response-headers list (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:167`); the element is stateless and `copy()` returns itself (`micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:56`). The request is found through a Netty channel attribute: the element looks up `AttributeKey.valueOf(NettyHttpRequest.class.getSimpleName())`, i.e. the key named `NettyHttpRequest` (`micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:42`), the same name core's `RoutingInBoundHandler` uses for `ACCESS_LOG_REQUEST_ATTRIBUTE` (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/RoutingInBoundHandler.java:107`). Core sets it, with a comment that Micronaut Session needs it, only when logging-handler support is on and the pipeline has an access-log handler (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/RoutingInBoundHandler.java:402`), and clears it with compare-and-set after the response is written so a pipelined next request is not wiped (`micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/RoutingInBoundHandler.java:275`). From that request the element reads the session with `SessionForRequest.find` (`micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:68`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "SessionLogElementBuilder is registered through META-INF/services and loaded by AccessLogFormatParser with SoftServiceLoader, not looked up as a bean.",
+      "vital": true,
+      "evidence": ["micronaut-session/session/src/main/resources/META-INF/services/io.micronaut.http.server.netty.handler.accesslog.element.LogElementBuilder:1", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:99"]
+    },
+    {
+      "id": "f2",
+      "text": "The session builder handles the token u; core's NotImplementedElementBuilder also claims u (printing -) but has LOWEST_PRECEDENCE, so after OrderUtil sorting the session builder (order 0) is asked first and wins.",
+      "vital": true,
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:39", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/NotImplementedElementBuilder.java:26", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/NotImplementedElementBuilder.java:30", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:103", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:257"]
+    },
+    {
+      "id": "f3",
+      "text": "%u prints the session id and %{name}u prints the session attribute name; either prints - when there is no request, session or attribute.",
+      "vital": false,
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:66", "micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:72"]
+    },
+    {
+      "id": "f4",
+      "text": "The session element computes its value on the ON_RESPONSE_HEADERS event.",
+      "vital": false,
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:77", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:167"]
+    },
+    {
+      "id": "f5",
+      "text": "The element finds the Micronaut request through a Netty channel attribute named NettyHttpRequest, the same key name that core's RoutingInBoundHandler uses for ACCESS_LOG_REQUEST_ATTRIBUTE.",
+      "vital": true,
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:42", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/RoutingInBoundHandler.java:107"]
+    },
+    {
+      "id": "f6",
+      "text": "Core only sets that channel attribute when logging-handler support is enabled and the pipeline has an access-log handler, and clears it after the response is written only if it still holds that same request.",
+      "vital": false,
+      "evidence": ["micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/RoutingInBoundHandler.java:402", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/RoutingInBoundHandler.java:275"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "%u in a Micronaut access log format always prints - because the remote user element is not implemented.",
+      "why_false": "That is only core's fallback; with micronaut-session on the classpath its builder, ordered before the LOWEST_PRECEDENCE NotImplementedElementBuilder, turns %u into the session id.",
+      "evidence": ["micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/NotImplementedElementBuilder.java:30", "micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElementBuilder.java:31"]
+    },
+    {
+      "id": "d2",
+      "text": "The session log element builder is a @Singleton bean that the access logger injects from the application context.",
+      "why_false": "It is a plain class registered in META-INF/services and loaded statically through SoftServiceLoader.",
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElementBuilder.java:27", "micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java:99"]
+    },
+    {
+      "id": "d3",
+      "text": "The session element reads the session id from the SESSION cookie in the request headers when the request headers arrive.",
+      "why_false": "It uses the response-headers event and reads the session from the Micronaut request found in the channel attribute, via SessionForRequest.",
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:68", "micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java:77"]
+    }
+  ],
+  "repos": ["micronaut-session", "micronaut-core"],
+  "files": [
+    ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElement.java"],
+    ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionLogElementBuilder.java"],
+    ["micronaut-session/session/src/main/resources/META-INF/services/io.micronaut.http.server.netty.handler.accesslog.element.LogElementBuilder"],
+    ["micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/AccessLogFormatParser.java"],
+    ["micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/handler/accesslog/element/NotImplementedElementBuilder.java"],
+    ["micronaut-core/http-server-netty/src/main/java/io/micronaut/http/server/netty/RoutingInBoundHandler.java"],
+    ["micronaut-core/core/src/main/java/io/micronaut/core/order/Ordered.java"]
+  ]
+}

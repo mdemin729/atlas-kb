@@ -1,0 +1,80 @@
+{
+  "id": "e08",
+  "category": "extension-contract",
+  "question": "micronaut-tracing's OpenTelemetry HTTP module traces server requests with OpenTelemetryServerFilter, an implementation of micronaut-core's HttpServerFilter contract. Explain end to end: which requests the filter is applied to and where it sits in core's server filter order relative to the metrics, session and security filters, how core runs its doFilter, how the span is started and made current for the rest of the request, how the filter decides that the request failed (including how it learns about an exception that core's error handling already turned into a response), and how it avoids starting a second span for the same request.",
+  "openQuestion": "Micronaut's OpenTelemetry HTTP instrumentation traces server requests with an implementation of the HTTP server's HttpServerFilter contract. Explain end to end: which requests the filter is applied to and where it sits in the server filter order relative to the metrics, session and security filters, how the server runs its doFilter, how the span is started and made current for the rest of the request, how the filter decides that the request failed (including how it learns about an exception that the server's error handling already turned into a response), and how it avoids starting a second span for the same request.",
+  "reference": "`OpenTelemetryServerFilter` is `@Filter(SERVER_PATH)` with `SERVER_PATH = \"${tracing.http.server.path:/**}\"`, exists only with a `Tracer` bean, and implements `HttpServerFilter` (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:51`, `micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/AbstractOpenTelemetryFilter.java:34`). Paths matched by the configured exclusions are passed through (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/AbstractOpenTelemetryFilter.java:56`). Its order is `ServerFilterPhase.TRACING.order()` (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:73`), 19000, after `METRICS` (9000) and before `SESSION` (29000) and `SECURITY` (39000) (`micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:39`, `micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:44`, `micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:54`), so the span covers session loading and security checks. Core wraps such a legacy filter in `AroundLegacyFilter`, which calls `doFilter` with a chain that suspends the downstream filters until `proceed` and takes the order from the bean (`micronaut-core/http/src/main/java/io/micronaut/http/filter/AroundLegacyFilter.java:77`, `micronaut-core/http/src/main/java/io/micronaut/http/filter/AroundLegacyFilter.java:100`). In `doFilter` the filter marks the request as applied, asks the OpenTelemetry `Instrumenter` whether to start, starts a context from `Context.current()`, and proceeds inside a `PropagatedContext` scope that carries an `OpenTelemetryPropagationContext`, also written into the Reactor context (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:85`, `micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:94`, `micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:110`). On the response it looks for the `HttpAttributes.EXCEPTION` attribute; if present the span is ended as an error recording that exception, otherwise a status of 400 or more is an error without exception, anything else ends normally; an error signal of the publisher is also an error (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:100`, `micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:103`, `micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:109`). Core puts that attribute on the response when its error handling turns an exception into a response, through `RouteAttributes.setException` (`micronaut-core/router/src/main/java/io/micronaut/web/router/RouteAttributes.java:238`, `micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java:401`, `micronaut-core/http-server/src/main/java/io/micronaut/http/server/RouteExecutor.java:299`). An error sets the span status to ERROR, records the exception if any, ends the span and marks the request as continued (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:114`). A second pass of the filter over the same request is a pass-through when it was applied and not marked continued (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:81`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The filter matches ${tracing.http.server.path:/**} (all paths by default), skips configured exclusions, and is only a bean when a Tracer bean exists.",
+      "vital": false,
+      "evidence": ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:51", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:52", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/AbstractOpenTelemetryFilter.java:34", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:81"]
+    },
+    {
+      "id": "f2",
+      "text": "Its order is ServerFilterPhase.TRACING (19000): after the METRICS phase and before the SESSION and SECURITY phases.",
+      "vital": true,
+      "evidence": ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:73", "micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:44", "micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:49", "micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:54"]
+    },
+    {
+      "id": "f3",
+      "text": "Core runs the filter as a legacy filter through AroundLegacyFilter, calling doFilter with a chain whose proceed resumes the downstream filters.",
+      "vital": false,
+      "evidence": ["micronaut-core/http/src/main/java/io/micronaut/http/filter/AroundLegacyFilter.java:77", "micronaut-core/http/src/main/java/io/micronaut/http/filter/AroundLegacyFilter.java:118"]
+    },
+    {
+      "id": "f4",
+      "text": "The span context is started with the Instrumenter and the rest of the chain runs inside a PropagatedContext carrying an OpenTelemetryPropagationContext, also added to the Reactor context.",
+      "vital": true,
+      "evidence": ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:92", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:95", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:110"]
+    },
+    {
+      "id": "f5",
+      "text": "The filter learns of a handled exception from the HttpAttributes.EXCEPTION attribute that core's error handling sets on the response via RouteAttributes.setException.",
+      "vital": true,
+      "evidence": ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:100", "micronaut-core/router/src/main/java/io/micronaut/web/router/RouteAttributes.java:238", "micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java:401"]
+    },
+    {
+      "id": "f6",
+      "text": "Without an exception attribute, a response status of 400 or above is still recorded as a span error (status ERROR, no exception recorded).",
+      "vital": false,
+      "evidence": ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:103", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:117"]
+    },
+    {
+      "id": "f7",
+      "text": "Request attributes APPLIED and CONTINUE stop the filter from starting a second span for a request it already handled, unless an error marked it as continued.",
+      "vital": false,
+      "evidence": ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:78", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:122"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The tracing server filter runs after the security filter, so requests rejected by security are not traced.",
+      "why_false": "TRACING (19000) is ordered before SECURITY (39000), so the span is already started when security runs.",
+      "evidence": ["micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:44", "micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java:54"]
+    },
+    {
+      "id": "d2",
+      "text": "Only exceptions that propagate out of the filter chain mark the server span as an error; once an ExceptionHandler has produced a response the span ends as successful.",
+      "why_false": "Core stores the handled exception in the response's EXCEPTION attribute and the filter reads it; status 400+ is also treated as an error.",
+      "evidence": ["micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java:401", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:100"]
+    },
+    {
+      "id": "d3",
+      "text": "The OpenTelemetry server filter is a @ServerFilter class with @RequestFilter and @ResponseFilter methods.",
+      "why_false": "It is a legacy @Filter implementing HttpServerFilter.doFilter, run by core through AroundLegacyFilter.",
+      "evidence": ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:53", "micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:77"]
+    }
+  ],
+  "repos": ["micronaut-tracing", "micronaut-core"],
+  "files": [
+    ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java"],
+    ["micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/AbstractOpenTelemetryFilter.java"],
+    ["micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java"],
+    ["micronaut-core/http/src/main/java/io/micronaut/http/filter/AroundLegacyFilter.java"],
+    ["micronaut-core/router/src/main/java/io/micronaut/web/router/RouteAttributes.java"],
+    ["micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java", "micronaut-core/http-server/src/main/java/io/micronaut/http/server/RouteExecutor.java"]
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "id": "s04",
+  "category": "single-how",
+  "question": "micronaut-data's data-tx module has @OracleTransactional.Recoverable. Explain how a synchronous @Transactional method annotated with it is executed when the commit fails at this commit: which component takes over from TransactionalInterceptor, which exceptions trigger recovery and with what defaults, how and when the commit token is captured (and for which transaction), how the commit outcome is resolved for a JDBC DataSource, and what is done for each possible outcome (committed, committed but call incomplete, not committed, unknown). Also say what it cannot be combined with and when no recovery happens at all.",
+  "reference": "`TransactionalInterceptor.interceptSynchronous` hands a method annotated with `@OracleTransactional.Recoverable` to `RecoverableTransactionExecutor.execute` instead of `transactionManager.execute` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalInterceptor.java:225`). The annotation cannot be combined with an Oracle sessionless mode: that throws `TransactionUsageException` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalInterceptor.java:115`). The executor reads `on` (default `java.sql.SQLRecoverableException`), `maxAttempts` (default 1 replay after the first attempt), `backoff` (default 100 ms) and `unknownOutcomePolicy` (default FAIL) (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:215`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:175`). Each attempt runs in a fresh `RecoverableTransactionContext` added to the `PropagatedContext` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:73`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:99`). Recovery is only configured when the status is a new transaction and a `CommitOutcomeResolver` bean named after the data source (or `default`) exists; otherwise the method simply proceeds (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:114`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:190`). The method's result is stored in the context. `DataSourceTransactionManager.doCommit` captures the token right before `connection.commit()`, after synchronizations (`micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java:264`), and the context captures it only for the status it was configured with, so nested transactions cannot capture one (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/recovery/RecoverableTransactionContext.java:70`). For Oracle the resolver is `OracleTransactionRecoveryResolver`, one per DataSource when the Oracle driver is present and its condition holds; it captures the logical transaction id (LTXID) and resolves it with `DBMS_APP_CONT.GET_LTXID_OUTCOME` on a new connection, a recoverable or transient SQL error giving UNKNOWN (`micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java:45`, `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java:76`, `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java:83`, `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java:95`). On a failure the executor first checks whether the exception or any cause is one of `on`; if not, or if no resolver or token was captured, it rethrows (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:133`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:138`). COMMITTED returns the stored result without replay; COMMITTED_CALL_INCOMPLETE logs a warning and also returns the stored result (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:142`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:145`). NOT_COMMITTED, and UNKNOWN only with policy RETRY, replay the whole transactional method after sleeping the backoff, while attempts remain; otherwise the original exception is rethrown (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:155`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:81`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Only synchronous @Transactional methods carrying @OracleTransactional.Recoverable are routed by TransactionalInterceptor to RecoverableTransactionExecutor.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalInterceptor.java:225"]
+    },
+    {
+      "id": "f2",
+      "text": "Defaults: recovery triggers on java.sql.SQLRecoverableException (also when it is a cause), maxAttempts is 1 replay after the first attempt, backoff is 100 ms, and an unknown outcome fails by default.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:215", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:222", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:236", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:207"]
+    },
+    {
+      "id": "f3",
+      "text": "The recovery token is captured by the JDBC transaction manager in doCommit immediately before connection.commit(), and only for the transaction status the recovery context was configured with (the new transaction of the intercepted call).",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java:264", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/recovery/RecoverableTransactionContext.java:71"]
+    },
+    {
+      "id": "f4",
+      "text": "For Oracle the token is the logical transaction id (LTXID), and the outcome is resolved by calling DBMS_APP_CONT.GET_LTXID_OUTCOME on a new connection from the DataSource.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java:57", "micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java:76", "micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java:87"]
+    },
+    {
+      "id": "f5",
+      "text": "If the outcome is COMMITTED (or COMMITTED_CALL_INCOMPLETE, with a warning), the executor returns the result the method produced in the failed attempt instead of replaying or throwing.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:142", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:145"]
+    },
+    {
+      "id": "f6",
+      "text": "NOT_COMMITTED, or UNKNOWN when unknownOutcomePolicy is RETRY, replays the whole transactional method after the backoff while attempts remain; otherwise the original exception is rethrown.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:159", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:83"]
+    },
+    {
+      "id": "f7",
+      "text": "No recovery happens when the call joins an existing transaction or no CommitOutcomeResolver bean is qualified by the data source name (or 'default'); the failure is then rethrown.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:114", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:118", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:138"]
+    },
+    {
+      "id": "f8",
+      "text": "@OracleTransactional.Recoverable combined with an Oracle sessionless transaction mode is rejected with a TransactionUsageException.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalInterceptor.java:115"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "On a recoverable commit failure the method is simply retried up to maxAttempts times, without checking whether the first commit actually succeeded.",
+      "why_false": "The executor first resolves the commit outcome from the captured token; a COMMITTED outcome returns the stored result without replay.",
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:141"]
+    },
+    {
+      "id": "d2",
+      "text": "When the commit outcome cannot be determined, the transaction is replayed by default.",
+      "why_false": "unknownOutcomePolicy defaults to FAIL; UNKNOWN is retried only with the RETRY policy.",
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:236", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java:160"]
+    },
+    {
+      "id": "d3",
+      "text": "The LTXID is captured when the transaction begins.",
+      "why_false": "It is captured in doCommit immediately before the JDBC commit, after synchronizations.",
+      "evidence": ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java:261"]
+    }
+  ],
+  "repos": ["micronaut-data"],
+  "files": [
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/RecoverableTransactionExecutor.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalInterceptor.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/recovery/RecoverableTransactionContext.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java"],
+    ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java"],
+    ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/oracle/OracleTransactionRecoveryResolver.java"]
+  ]
+}

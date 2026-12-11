@@ -1,0 +1,82 @@
+{
+  "id": "d09",
+  "category": "impact",
+  "question": "In micronaut-data's data-tx module, `AbstractPropagatedStatusTransactionOperations.findTransactionStatusInternal()` is currently `public final` and returns the manager's own status type, which for the JDBC `DataSourceTransactionManager` (data-tx-jdbc) is `DefaultTransactionStatus<Connection>`. Suppose micronaut-data makes this method protected (or changes it to return the plain `TransactionStatus`). What breaks in micronaut-sql, in which module, class and methods, which Jdbi or jOOQ operations stop working and why, how the breakage would show up given how micronaut-sql declares its dependency on micronaut-data, and which micronaut-sql integrations with micronaut-data transactions are not affected?",
+  "openQuestion": "In Micronaut Data's transaction support, `AbstractPropagatedStatusTransactionOperations.findTransactionStatusInternal()` is currently `public final` and returns the manager's own status type, which for the JDBC `DataSourceTransactionManager` is `DefaultTransactionStatus<Connection>`. Suppose this method is made protected (or changed to return the plain `TransactionStatus`). What breaks in Micronaut's SQL integrations (Jdbi, jOOQ and the other JDBC libraries), in which module, class and methods, which Jdbi or jOOQ operations stop working and why, how the breakage would show up given how those integrations declare their dependency on Micronaut Data, and which integrations with Micronaut Data transactions are not affected?",
+  "reference": "`findTransactionStatusInternal()` is declared `public final Optional<T>` on `AbstractPropagatedStatusTransactionOperations<T extends TransactionStatus<C>, C>` and finds the status in the `PropagatedContext` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java:70`); the public `findTransactionStatus()` wraps it as `TransactionStatus<C>` (`...AbstractPropagatedStatusTransactionOperations.java:66`). `DataSourceTransactionManager` extends `AbstractDefaultTransactionOperations<Connection>`, which binds `T` to `DefaultTransactionStatus<C>` (`micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java:66`, `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractDefaultTransactionOperations.java:35`). The only caller in micronaut-sql is the jdbi module's `MicronautDataTransactionHandler`, an `@EachBean(DataSourceTransactionManager.class)` Jdbi `TransactionHandler` (`micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:40`) that `JdbiFactory` installs into the `Jdbi` of the same data source (`micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/JdbiFactory.java:65`). Its private `getRequiredTxStatus()` calls `transactionManager.findTransactionStatusInternal()` and throws `IllegalStateException(\"No transaction status found\")` when empty (`...MicronautDataTransactionHandler.java:124`). It is used by `commit` and `rollback` (`:61`, `:66`) and by `savepoint`, `rollbackToSavepoint` and `releaseSavepoint`, which need the `DefaultTransactionStatus` type itself: they reach the JDBC `Connection` through `getConnectionStatus().getConnection()` and store or read the savepoint with `setSavepoint`/`getSavepoint` (`:95`, `:96`, `:97`, `:107`, `:117`; `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/DefaultTransactionStatus.java:94`, `:103`, `:120`). So making the method protected breaks all five methods, and returning plain `TransactionStatus` breaks the three savepoint methods. `begin`, `isInTransaction` (which uses the public `findTransactionStatus()`) and both `inTransaction` variants (which use `execute`) do not use it (`...MicronautDataTransactionHandler.java:56`, `:71`, `:76`, `:89`). The jdbi module has micronaut-data-tx and data-tx-jdbc only as compileOnly dependencies (`micronaut-sql/jdbi/build.gradle:26`, `:28`), so a build of micronaut-sql against the new micronaut-data fails to compile there; an application that pairs the already-built micronaut-sql jar with the new micronaut-data would compile and fail only at run time, on the first Jdbi commit/rollback/savepoint through this handler, with a linkage error (IllegalAccessError or NoSuchMethodError). Not affected: jOOQ's `MicronautTransactionProvider` uses only `getTransaction`, `commit` and `rollback`, and keeps its own status in the `MicronautTransaction` wrapper and in the configuration data under `TX_KEY` (`micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java:61`, `:63`, `:68`, `:77`); `DSLContextFactory` only calls `TransactionStatus.propagate` (`micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/DSLContextFactory.java:76`). The Spring transaction handlers of jdbi and jooq use Spring's `PlatformTransactionManager` (`micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/spring/SpringTransactionHandler.java:52`), and jdbc-sqlite only implements `ConnectionCapabilities` (`micronaut-sql/jdbc-sqlite/src/main/java/io/micronaut/sql/sqlite/SqliteConnectionCapabilities.java:33`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The only user in micronaut-sql is the jdbi module's MicronautDataTransactionHandler, whose private getRequiredTxStatus() calls DataSourceTransactionManager.findTransactionStatusInternal() and throws IllegalStateException when no status is found.",
+      "vital": true,
+      "evidence": ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:123", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:124"]
+    },
+    {
+      "id": "f2",
+      "text": "getRequiredTxStatus is used by commit, rollback, savepoint, rollbackToSavepoint and releaseSavepoint, so those Jdbi operations through the handler break; begin, isInTransaction and inTransaction do not use it.",
+      "vital": true,
+      "evidence": ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:61", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:66", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:95", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:71", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:76"]
+    },
+    {
+      "id": "f3",
+      "text": "The savepoint methods depend on the DefaultTransactionStatus type returned for DataSourceTransactionManager: they get the JDBC Connection via getConnectionStatus().getConnection() and store or read the savepoint via setSavepoint/getSavepoint, so returning plain TransactionStatus would break them.",
+      "vital": true,
+      "evidence": ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:96", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:97", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractDefaultTransactionOperations.java:35", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/DefaultTransactionStatus.java:120"]
+    },
+    {
+      "id": "f4",
+      "text": "findTransactionStatusInternal is declared public final on AbstractPropagatedStatusTransactionOperations, and DataSourceTransactionManager (data-tx-jdbc) inherits it through AbstractDefaultTransactionOperations<Connection>.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java:70", "micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java:66"]
+    },
+    {
+      "id": "f5",
+      "text": "micronaut-sql's jdbi module depends on micronaut-data-tx and data-tx-jdbc only as compileOnly, so the change fails micronaut-sql's own compilation, while an existing micronaut-sql binary would fail only at run time with a linkage error.",
+      "vital": false,
+      "evidence": ["micronaut-sql/jdbi/build.gradle:26", "micronaut-sql/jdbi/build.gradle:28"]
+    },
+    {
+      "id": "f6",
+      "text": "jOOQ's MicronautTransactionProvider is not affected: it uses only getTransaction, commit and rollback, and keeps the status in its own MicronautTransaction and under TX_KEY in the jOOQ configuration data.",
+      "vital": false,
+      "evidence": ["micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java:61", "micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java:63", "micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java:77"]
+    },
+    {
+      "id": "f7",
+      "text": "MicronautDataTransactionHandler is created for each DataSourceTransactionManager bean and JdbiFactory sets it as the TransactionHandler of the Jdbi for the same data source.",
+      "vital": false,
+      "evidence": ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:40", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/JdbiFactory.java:54", "micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/JdbiFactory.java:65"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "jOOQ's MicronautTransactionProvider breaks as well, because it looks up the current transaction with findTransactionStatusInternal() on commit and rollback.",
+      "why_false": "It takes the status from its own MicronautTransaction stored in the jOOQ TransactionContext, not from the transaction manager.",
+      "evidence": ["micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java:76", "micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java:78"]
+    },
+    {
+      "id": "d2",
+      "text": "Jdbi's isInTransaction check breaks, because it uses findTransactionStatusInternal().",
+      "why_false": "isInTransaction calls the public findTransactionStatus() of the TransactionOperations API.",
+      "evidence": ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:71"]
+    },
+    {
+      "id": "d3",
+      "text": "Applications using micronaut-sql's Jdbi integration with Spring transaction management are affected too.",
+      "why_false": "The Spring handler works against Spring's PlatformTransactionManager and does not call micronaut-data's transaction manager.",
+      "evidence": ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/spring/SpringTransactionHandler.java:52"]
+    }
+  ],
+  "repos": ["micronaut-data", "micronaut-sql"],
+  "files": [
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractDefaultTransactionOperations.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/DefaultTransactionStatus.java"],
+    ["micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java"],
+    ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java"],
+    ["micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/JdbiFactory.java"],
+    ["micronaut-sql/jdbi/build.gradle"],
+    ["micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java"]
+  ]
+}

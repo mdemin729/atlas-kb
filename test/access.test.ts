@@ -12,14 +12,14 @@ const ask = (headers: Record<string, string> = {}, method = "GET", url = "/api/s
 
 test("the API answers its own page and a program on the machine, but not another web page", async () => {
   assert.equal((await ask()).status, 200, "a program sends no Origin");
-  assert.equal((await ask({ host: "127.0.0.1:4317", origin: "http://127.0.0.1:4317" })).status, 200, "the built app");
+  assert.equal((await ask({ host: "127.0.0.1:4417", origin: "http://127.0.0.1:4417" })).status, 200, "the built app");
   assert.equal((await ask({ host: "localhost:5317", origin: "http://localhost:5317" })).status, 200, "the page of the dev server, which passes its Host on");
 
-  const foreign = await ask({ host: "127.0.0.1:4317", origin: "https://evil.example" });
+  const foreign = await ask({ host: "127.0.0.1:4417", origin: "https://evil.example" });
   assert.equal(foreign.status, 403);
   assert.deepEqual(await foreign.json(), { error: "Cross-origin requests are not allowed." });
-  assert.equal((await ask({ host: "evil.example:4317" })).status, 403, "a name that was pointed at this machine");
-  assert.equal((await ask({ host: "evil.example:4317", origin: "http://evil.example:4317" })).status, 403, "and its page, which is the same origin to a browser");
+  assert.equal((await ask({ host: "evil.example:4417" })).status, 403, "a name that was pointed at this machine");
+  assert.equal((await ask({ host: "evil.example:4417", origin: "http://evil.example:4417" })).status, 403, "and its page, which is the same origin to a browser");
 });
 
 test("a request from another page changes nothing", async () => {
@@ -27,7 +27,7 @@ test("a request from another page changes nothing", async () => {
   const refused = await app.request("/api/kbs/repos", {
     method: "POST",
     // What a form on a web page can send without the browser asking first.
-    headers: { "Content-Type": "text/plain", host: "127.0.0.1:4317", origin: "https://evil.example" },
+    headers: { "Content-Type": "text/plain", host: "127.0.0.1:4417", origin: "https://evil.example" },
     body: JSON.stringify({ repos: [{ url: "https://git.test/acme/orders" }] }),
   });
   assert.equal(refused.status, 403);
@@ -35,11 +35,11 @@ test("a request from another page changes nothing", async () => {
 });
 
 test("beyond loopback any Host is expected, and another page is still refused", () => {
-  const request = (headers: Record<string, string>) => new Request("http://atlas.internal:4317/api/kbs", { headers });
-  assert.equal(pageRefusal(request({ host: "atlas.internal:4317" }), "0.0.0.0"), null);
-  assert.equal(pageRefusal(request({ host: "atlas.internal:4317", origin: "http://atlas.internal:4317" }), "0.0.0.0"), null);
-  assert.equal(pageRefusal(request({ host: "atlas.internal:4317", origin: "https://evil.example" }), "0.0.0.0")?.status, 403);
-  assert.equal(pageRefusal(request({ host: "atlas.internal:4317" }), "127.0.0.1")?.status, 403);
+  const request = (headers: Record<string, string>) => new Request("http://atlas.internal:4417/api/kbs", { headers });
+  assert.equal(pageRefusal(request({ host: "atlas.internal:4417" }), "0.0.0.0"), null);
+  assert.equal(pageRefusal(request({ host: "atlas.internal:4417", origin: "http://atlas.internal:4417" }), "0.0.0.0"), null);
+  assert.equal(pageRefusal(request({ host: "atlas.internal:4417", origin: "https://evil.example" }), "0.0.0.0")?.status, 403);
+  assert.equal(pageRefusal(request({ host: "atlas.internal:4417" }), "127.0.0.1")?.status, 403);
 });
 
 test("a token goes only to the host its connection was made for", () => {

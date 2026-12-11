@@ -3,7 +3,7 @@ import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/pro
 import path from "node:path";
 import matter from "gray-matter";
 import { templateName } from "../shared/templates.ts";
-import type { Kb, KbPage, KbPageMeta } from "../shared/types.ts";
+import type { Kb, KbCoverage, KbPage, KbPageMeta } from "../shared/types.ts";
 import { KB_DIR } from "./config.ts";
 import { kbs } from "./db.ts";
 import { resolveInside } from "./paths.ts";
@@ -31,16 +31,62 @@ async function walkMarkdown(root: string, dir = root): Promise<string[]> {
   return out;
 }
 
-function parsePage(relPath: string, raw: string): KbPage & { order: number } {
-  let data: Record<string, unknown> = {};
-  let content = raw;
+const unquoted = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2");
+
+/**
+ * How gray-matter is called. It takes the language of the frontmatter from the page itself, from
+ * what follows the opening `---`, and its engine for `js` hands the text to `eval`: a page that
+ * starts with `---js` would run in this process. A page is written by an agent that has read an
+ * untrusted repository, or comes out of a backup, so that engine only refuses. The name covers
+ * `js` and `javascript` in any case; an engine gray-matter does not have (`coffee`) throws already.
+ * Passing options also keeps gray-matter from its cache, which keeps a text it failed on and hands
+ * it back the next time as a page without frontmatter, with no error.
+ */
+const MATTER = {
+  engines: {
+    javascript: () => {
+      throw new Error("Only YAML frontmatter is read.");
+    },
+  },
+};
+
+/**
+ * The frontmatter of a page and the text after it. An agent writes the frontmatter by hand, and a
+ * summary with a colon in it ("Server runtime: the request lifecycle") is not YAML: such a page
+ * would lose its title, its summary and the sources it says it is about. What YAML cannot read is
+ * read line by line instead: a key with its text, taken as it stands, and a key followed by a list
+ * of items. Anything nested is left out; the lists of interfaces.md have a parser of their own
+ * (`readInterfaces`), which reports what it cannot read.
+ */
+export function frontmatter(raw: string): { data: Record<string, unknown>; content: string } {
   try {
-    const parsed = matter(raw);
-    data = parsed.data;
-    content = parsed.content;
+    const parsed = matter(raw, MATTER);
+    return { data: parsed.data, content: parsed.content };
   } catch {
-    // Broken frontmatter must not hide the page: show it as-is.
+    const block = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(raw);
+    if (!block) return { data: {}, content: raw };
+    const data: Record<string, unknown> = {};
+    let list: string[] | null = null;
+    for (const line of block[1].split(/\r?\n/)) {
+      const item = /^\s+-\s+(.*)$/.exec(line);
+      if (item && list) {
+        // An item with a key in it belongs to a list of records, which is not read here.
+        if (!/^[\w-]+:\s/.test(item[1])) list.push(unquoted(item[1]));
+        continue;
+      }
+      const pair = /^([A-Za-z_][\w-]*):(?:\s+(.*))?$/.exec(line);
+      list = null;
+      if (!pair) continue;
+      const value = (pair[2] ?? "").trim();
+      if (value === "") data[pair[1]] = list = [];
+      else data[pair[1]] = /^-?\d+$/.test(value) ? Number(value) : unquoted(value);
+    }
+    return { data, content: raw.slice(block[0].length) };
   }
+}
+
+function parsePage(relPath: string, raw: string): KbPage & { order: number } {
+  const { data, content } = frontmatter(raw);
   const h1 = /^#\s+(.+)$/m.exec(content)?.[1]?.trim();
   const fallbackTitle = path.basename(relPath, ".md").replace(/[-_]/g, " ");
   const isIndex = relPath.toLowerCase() === "index.md";
@@ -105,7 +151,7 @@ export async function prepareStaging(stagingDir: string, seedFromKbId?: string) 
 }
 
 /** Machine-readable provenance next to the pages, so an agent can tell how fresh a wiki is. */
-export async function writeManifest(kb: Kb, pages: KbPageMeta[]) {
+export async function writeManifest(kb: Kb, pages: KbPageMeta[], coverage: KbCoverage | null = null) {
   const interfaces = kb.kind === "repo" ? await readInterfaces(kbDir(kb.id)) : null;
   const manifest = {
     id: kb.id,
@@ -119,6 +165,8 @@ export async function writeManifest(kb: Kb, pages: KbPageMeta[]) {
     template: kb.kind === "system" ? { id: kb.template, name: templateName(kb.template) } : undefined,
     // What the repository provides and consumes, as listed in the frontmatter of interfaces.md.
     interfaces: interfaces?.declared ? { provides: interfaces.provides, consumes: interfaces.consumes } : undefined,
+    // What the pages of a repository cover, by the server's count of its source; see coverage.ts.
+    coverage: coverage ?? undefined,
     pages,
   };
   await writeFile(path.join(kbDir(kb.id), "kb.json"), JSON.stringify(manifest, null, 2));
@@ -302,7 +350,7 @@ export async function readInterfaces(root: string): Promise<InterfacesReport> {
   if (!existsSync(file)) return { exists: false, declared: false, provides: [], consumes: [], problems: [] };
   let data: Record<string, unknown>;
   try {
-    data = matter(await readFile(file, "utf8")).data;
+    data = matter(await readFile(file, "utf8"), MATTER).data;
   } catch (e) {
     const reason = (e as Error).message.split("\n")[0];
     return { exists: true, declared: false, provides: [], consumes: [], problems: [`The frontmatter is not valid YAML: ${reason}`] };

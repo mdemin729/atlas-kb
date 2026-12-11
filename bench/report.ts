@@ -1,4 +1,5 @@
 import { mean, median, paired, sd, tCritical, type Paired } from "./stats.ts";
+import { CROSS_REPO } from "./types.ts";
 import type { ArmId, RunRecord, Score, Task } from "./types.ts";
 
 // Turns the records of a run into a Markdown report: what each arm scored and cost, what the
@@ -143,7 +144,7 @@ export function report(title: string, tasks: Task[], rows: Row[]): string {
     "",
   );
 
-  const crossRepo = (id: string) => ["cross-flow", "impact"].includes(tasks.find((task) => task.id === id)!.category);
+  const crossRepo = (id: string) => CROSS_REPO.includes(tasks.find((task) => task.id === id)!.category);
   for (const { treatment, control, title } of COMPARISONS) {
     const [t, c] = [scores.get(treatment), scores.get(control)];
     if (!t || !c) continue;

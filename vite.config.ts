@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-const apiPort = Number(process.env.ATLAS_PORT ?? 4317);
+const apiPort = Number(process.env.ATLAS_PORT ?? 4417);
 
 export default defineConfig({
   // Served from "/" unless built for a reverse proxy prefix, e.g. VITE_BASE=/atlas/ (see README).

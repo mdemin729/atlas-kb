@@ -1,0 +1,84 @@
+{
+  "id": "s09",
+  "category": "single-how",
+  "question": "In spring-kafka's main module, a record listener in a KafkaMessageListenerContainer throws and no error handler or transaction manager was configured. Explain what handles the failure and how the record is retried: which error handler is used, how many attempts with what delay by default, how redelivery is achieved (and what happens to the other records of the same poll), where the retry state is kept and when it resets, how the delay is applied, which exceptions are not retried, and what happens when retries are exhausted or the recoverer itself fails.",
+  "reference": "Without a configured CommonErrorHandler and without a transaction manager the container creates a `DefaultErrorHandler` (`spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/KafkaMessageListenerContainer.java:1161`), whose default back off is `SeekUtils.DEFAULT_BACK_OFF`, a `FixedBackOff(0, 9)`: no delay and 10 delivery attempts in total (`spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:46`, `:52`; `spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/DefaultErrorHandler.java:52`). For a record listener `handleRemaining` calls `SeekUtils.seekOrRecover` with the failed record and the rest of the poll (`...DefaultErrorHandler.java:157`); `doSeeks` asks the failure tracker whether the first record is recovered and seeks every partition back to the first remaining offset so the records are fetched again by the next poll; if the failed record is not yet recovered a `RecordInRetryException` is thrown (`...SeekUtils.java:97`, `:116`, `:216`). `FailedRecordTracker` keeps the state per consumer thread and topic-partition, keyed by offset; it starts a new back-off execution when the offset changes or, by default, when the root-cause exception type changes (`spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:45`, `:65`, `:244`). While the back off has time left, `DefaultBackOffHandler` sleeps the consumer thread (a stoppable sleep when a container is known) (`...FailedRecordTracker.java:219`, `spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/DefaultBackOffHandler.java:28`). Exceptions classified as not retryable get a no-retry back off; the default list is DeserializationException, MessageConversionException, ConversionException, MethodArgumentResolutionException, NoSuchMethodException and ClassCastException (`spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordProcessor.java:39`, `spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/ExceptionClassifier.java:51`). When the back off is exhausted the recoverer runs; the default one only logs an error `Backoff ... exhausted for <record>`, the record is skipped and, with `ackAfterHandle` true by default, its offset is committed (`...FailedRecordTracker.java:82`, `:223`, `...DefaultErrorHandler.java:44`). `commitRecovered` commits immediately only with AckMode MANUAL_IMMEDIATE (`...SeekUtils.java:219`). If the recoverer throws, the tracked state is reset by default so the whole retry cycle starts again, unless `maxRecoveryFailures` (unlimited by default) is reached, in which case the record is skipped (`...FailedRecordTracker.java:63`, `:67`, `:288`, `:298`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "With no CommonErrorHandler and no transaction manager configured, the container itself creates a DefaultErrorHandler.",
+      "vital": true,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/KafkaMessageListenerContainer.java:1161", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/KafkaMessageListenerContainer.java:1162"]
+    },
+    {
+      "id": "f2",
+      "text": "The default back off is FixedBackOff(0, 9): up to 10 delivery attempts with no delay between them.",
+      "vital": true,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:46", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:52", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/DefaultErrorHandler.java:52"]
+    },
+    {
+      "id": "f3",
+      "text": "Retries are done by seeking the consumer back: the failed record and the remaining records of the poll are re-fetched by the next poll (each partition is sought to its first unprocessed offset), not re-invoked in a loop in memory.",
+      "vital": true,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:116", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:122", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/DefaultErrorHandler.java:157"]
+    },
+    {
+      "id": "f4",
+      "text": "Retry state is held per consumer thread and topic-partition with the failed offset, and restarts when a different offset fails or (by default) the root-cause exception type changes.",
+      "vital": false,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:45", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:244", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:65"]
+    },
+    {
+      "id": "f5",
+      "text": "A back-off delay is applied by sleeping the consumer thread (stoppable sleep) in DefaultBackOffHandler.",
+      "vital": false,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/DefaultBackOffHandler.java:28", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:219"]
+    },
+    {
+      "id": "f6",
+      "text": "DeserializationException, MessageConversionException, ConversionException, MethodArgumentResolutionException, NoSuchMethodException and ClassCastException are not retried by default: they get a no-retry back off and go straight to the recoverer.",
+      "vital": false,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/ExceptionClassifier.java:51", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordProcessor.java:39"]
+    },
+    {
+      "id": "f7",
+      "text": "After exhaustion the default recoverer only logs an error ('Backoff ... exhausted for ...') and the record is skipped; its offset is then committed because ackAfterHandle defaults to true.",
+      "vital": false,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:88", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/DefaultErrorHandler.java:44"]
+    },
+    {
+      "id": "f8",
+      "text": "If the recoverer throws, the record's retry state is reset by default and the full retry cycle starts again; maxRecoveryFailures (unlimited by default) can make it skip the record instead.",
+      "vital": false,
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:63", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:67", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:288", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:316"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Without a configured error handler, a failed record is logged and skipped immediately, with no retries.",
+      "why_false": "The container falls back to DefaultErrorHandler, which retries up to 10 attempts before the logging recoverer runs.",
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/KafkaMessageListenerContainer.java:1162", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:52"]
+    },
+    {
+      "id": "d2",
+      "text": "By default exhausted records are published to a <topic>.DLT dead-letter topic.",
+      "why_false": "The default recoverer only logs; dead-letter publishing needs an explicitly configured DeadLetterPublishingRecoverer.",
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java:81"]
+    },
+    {
+      "id": "d3",
+      "text": "The DefaultErrorHandler retries the failed record in memory and then continues with the rest of the polled batch without re-fetching it.",
+      "why_false": "It seeks the partitions back so that the failed and remaining records are delivered again by the next poll.",
+      "evidence": ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:116", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java:216"]
+    }
+  ],
+  "repos": ["spring-kafka"],
+  "files": [
+    ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/DefaultErrorHandler.java"],
+    ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/SeekUtils.java"],
+    ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordTracker.java"],
+    ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/FailedRecordProcessor.java", "spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/ExceptionClassifier.java"],
+    ["spring-kafka/spring-kafka/src/main/java/org/springframework/kafka/listener/KafkaMessageListenerContainer.java"]
+  ]
+}

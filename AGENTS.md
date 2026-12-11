@@ -10,7 +10,7 @@ only what you would otherwise get wrong.
 | Task | Command |
 | --- | --- |
 | Install | `npm install` |
-| Develop (web on :5317, API on :4317, both reload) | `npm run dev` |
+| Develop (web on :5317, API on :4417, both reload) | `npm run dev` |
 | Type-check web, server and tests | `npm run typecheck` |
 | Run the tests (no model calls, under half a minute) | `npm test` |
 | Run the lock-down test with real models (costs usage) | `npm run test:live` |
@@ -18,8 +18,9 @@ only what you would otherwise get wrong.
 | Back up the installation into a new folder (the server may run) | `npm run backup -- [folder]` |
 | Restore a backup (stop the server first) | `npm run restore -- <folder> [--replace]` |
 | List accounts, reset a password, make an administrator (no server needed) | `npm run admin -- list \| reset <name> \| create <name>` |
+| Re-encrypt the stored access tokens with the key in use | `npm run admin -- rotate-key` |
 | Build the web app into `dist/` | `npm run build` |
-| Serve API plus the built web app on :4317 | `npm start` |
+| Serve API plus the built web app on :4417 | `npm start` |
 
 There is no linter. Verify a change with `npm run typecheck`, `npm test` and by using the app.
 `npm start` serves `dist/`, so rebuild after a UI change; it does not watch server files, so restart it after
@@ -34,7 +35,7 @@ starts the server only when node is started with it), who may call the API and t
 (`test/access.test.ts`, `test/mcp.test.ts`), accounts and what each role may ask of every route
 (`test/auth.test.ts`, `test/roles.test.ts`), whose a chat is and what a guest may do
 (`test/guests.test.ts`), which clones count as code and who is given them in Ask and over MCP
-(`test/code.test.ts`), and backup and restore (`test/backup.test.ts`, where every
+(`test/code.test.ts`), how access tokens are encrypted and their key replaced (`test/crypto.test.ts`), and backup and restore (`test/backup.test.ts`, where every
 case restores a backup into the installation it was made of).
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
@@ -53,6 +54,7 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   implements itself for a backend without tools (`file-tools.ts`); `agents/README.md` is the checklist
   for adding a backend. `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
+  `inventory.ts` counts where the source of a repository is, and `coverage.ts` checks a wiki against that count.
   `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
   relationship graph behind it. `backup.ts` writes and restores backups (`backup-cli.ts` is its command
   line), and `access.ts` decides which browser requests the server answers at all.
@@ -182,6 +184,12 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   reach git only through `GIT_CONFIG_*` environment variables — never in a URL, a command line or a clone's
   config. A token goes only to the host its connection was made for: take the connection of a repository
   from `connections.forHost`, never from `connections.get` with the id a knowledge base or a request names.
+  Where the key comes from is decided only in `server/crypto.ts`. A stored token names the key it was
+  encrypted with (`v1:<key id>:…`; a value without the prefix is from before key ids and must stay
+  readable), so a key is replaced by supplying the earlier one to read and running
+  `npm run admin -- rotate-key`. A key file the environment names is refused inside `data/`, the keys
+  are taken out of `process.env` once read (a backend inherits it), and neither a key nor a stored
+  value goes into a log or an error.
 - **The API is not for other web pages.** A session cookie acts for whoever is signed in, so
   `pageRefusal` in `server/access.ts` (the Origin and Host check, shared with the MCP endpoint) and
   `formRefusal` (a request that changes something is JSON) stand before every `/api` route. Keep a new
@@ -242,6 +250,26 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   never hand it to the agent as what the user said. Neither text may be filled from repository content,
   and an emphasis never shortens `index.md`, `architecture.md` or `interfaces.md`: the prompt says so,
   and `test/jobs.test.ts` checks it.
+- **Depth is a word of Atlas, not of a backend, and the thorough one is never assumed.** `kbs.depth`
+  (`overview` or `thorough`) decides how a repository is written; it is not the model's `effort`, is
+  never mapped to it and does not belong in `PER_BACKEND`. Only a repository that `isLarge` in
+  `server/inventory.ts` is written differently at the thorough depth, and an overview gets the prompt
+  it always had, byte for byte (`test/jobs.test.ts` checks both). The thorough depth costs twenty to
+  thirty times the usage: nothing may make it a default, a bulk add writes overviews, and the UI says
+  what it costs before it starts. An overview becomes thorough by a job of its own (`deepen`), which
+  keeps the pages that are there and is always asked for: nothing that is stored may start it, an
+  update never deepens, and a round that does not finish (it ran out of turns, the provider failed)
+  publishes what was written and leaves the depth as it was.
+- **The coverage summary says what was looked at, and is shown as names.** `server/coverage.ts` checks
+  a thorough wiki against the server's count of the source (`lintCoverage`), and every repository
+  wiki keeps the summary in `kb.json` (`KbCoverage`). Files opened are a record of activity, not of
+  quality, and an update adds nothing to what was counted for the pages it started from (the count
+  has no paths, so the same files opened again could not be told from new ones): never show them as a percentage, never make them a pass criterion beyond the floor in
+  `filesToRead`, and keep them out of the MCP output, which recorded benchmark arms pin. The summary
+  is read back from a file a restore may have put there, so `readCoverage` takes only what has its
+  shape, and a path from it never goes into a prompt: the units a prompt names come from the
+  inventory of the clone. The table of directories in a prompt is repository content: it is fenced as
+  data, and `PLAIN_PATH` keeps out a name that could be taken for anything else.
 - **No database migrations.** Tables are created with `CREATE TABLE IF NOT EXISTS`. A changed column does
   not reach an existing `data/atlas.db`; handle that explicitly (a new column also goes through
   `ensureColumn` in `server/db.ts`) or say that `data/` must be reset. The search index tables in

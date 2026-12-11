@@ -1,0 +1,85 @@
+{
+  "id": "s07",
+  "category": "single-how",
+  "question": "In opentelemetry-collector, extension/extensioncapabilities defines optional interfaces an extension can implement (Dependent, PipelineWatcher, ConfigSnapshotWatcher, ComponentStatusWatcher). How does the service use them? Explain how Dependent determines the order in which extensions are started and shut down and which configuration errors it can produce, at which points of Service.Start and Service.Shutdown the other interfaces are called relative to starting and stopping the pipelines, in which order across extensions, and what happens when one of these calls or an extension's Start fails.",
+  "reference": "When `extensions.New` has created every configured extension it calls `computeOrder`: each extension is a node of a gonum directed graph, every ID returned by `Dependent.Dependencies()` adds an edge from the dependency to the dependent, and `topo.Sort` yields the order. A dependency that is not a configured extension fails with `unable to find extension %s on which extension %s depends`, and a cycle fails with `unable to order extensions by dependencies, cycle found [a -> b]` (`opentelemetry-collector/service/extensions/graph.go:28`, `opentelemetry-collector/service/extensions/graph.go:63`, `opentelemetry-collector/service/extensions/extensions.go:238`). `Start` walks `extensionIDs` in that order, reporting Starting, then OK; the first `Start` error is reported as a permanent error and aborts (`opentelemetry-collector/service/extensions/extensions.go:42`). `Shutdown` walks the same list backwards, collecting errors and continuing (`opentelemetry-collector/service/extensions/extensions.go:71`). `Service.Start` runs: extensions Start, then `NotifyConfigSnapshot` (only if a snapshot was supplied), then `Pipelines.StartAll`, then `NotifyPipelineReady`; `Service.Shutdown` runs `NotifyPipelineNotReady`, then `Pipelines.ShutdownAll`, then extensions Shutdown (`opentelemetry-collector/service/service.go:240`, `opentelemetry-collector/service/service.go:315`). All notifications iterate in the dependency order. `Ready()` errors stop at the first failing extension and make Start fail; `NotReady()` and `NotifyConfigSnapshot` errors are aggregated with multierr (`opentelemetry-collector/service/extensions/extensions.go:98`, `opentelemetry-collector/service/extensions/extensions.go:121`). The snapshot is built in otelcol from the effective and the unexpanded configuration, and every `Effective()` / `Unexpanded()` call returns a fresh clone (`opentelemetry-collector/otelcol/collector.go:234`, `opentelemetry-collector/extension/extensioncapabilities/interfaces.go:64`). `ComponentStatusWatcher.Changed` is called for each watcher by `Host.NotifyComponentStatusChange`, which the service's status reporter calls only after a valid transition of a component's status state machine; a FatalError event is also sent to the collector's async error channel (`opentelemetry-collector/service/internal/graph/host.go:82`, `opentelemetry-collector/service/internal/status/status.go:30`, `opentelemetry-collector/service/service.go:201`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Extension start order is a topological sort of a graph in which each ID from Dependent.Dependencies() is an edge from the dependency to the dependent extension.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector/service/extensions/graph.go:41", "opentelemetry-collector/service/extensions/graph.go:47", "opentelemetry-collector/service/extensions/graph.go:51"]
+    },
+    {
+      "id": "f2",
+      "text": "A dependency on an extension that is not configured fails service creation with 'unable to find extension ... on which extension ... depends', and a dependency cycle fails with an error naming the cycle.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/service/extensions/graph.go:45", "opentelemetry-collector/service/extensions/graph.go:76"]
+    },
+    {
+      "id": "f3",
+      "text": "Extensions are shut down in the reverse of their start order; a failing Start aborts with a permanent-error status, while Shutdown errors are collected and the remaining extensions are still stopped.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector/service/extensions/extensions.go:74", "opentelemetry-collector/service/extensions/extensions.go:55", "opentelemetry-collector/service/extensions/extensions.go:62", "opentelemetry-collector/service/extensions/extensions.go:86"]
+    },
+    {
+      "id": "f4",
+      "text": "Service.Start starts all extensions, then sends the config snapshot to ConfigSnapshotWatchers, then starts all pipelines, and only then calls PipelineWatcher.Ready.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector/service/service.go:240", "opentelemetry-collector/service/service.go:245", "opentelemetry-collector/service/service.go:250", "opentelemetry-collector/service/service.go:254"]
+    },
+    {
+      "id": "f5",
+      "text": "Service.Shutdown calls PipelineWatcher.NotReady before shutting down the pipelines, and shuts down extensions after the pipelines.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/service/service.go:315", "opentelemetry-collector/service/service.go:319", "opentelemetry-collector/service/service.go:323"]
+    },
+    {
+      "id": "f6",
+      "text": "An error from any extension's Ready() stops the notification loop and makes Service.Start fail, whereas NotReady() errors are aggregated.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/service/extensions/extensions.go:102", "opentelemetry-collector/service/extensions/extensions.go:103", "opentelemetry-collector/service/extensions/extensions.go:115", "opentelemetry-collector/service/service.go:254"]
+    },
+    {
+      "id": "f7",
+      "text": "The ConfigSnapshot carries both the effective and the unexpanded configuration, and each accessor returns a clone owned by the caller.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/otelcol/collector.go:234", "opentelemetry-collector/extension/extensioncapabilities/interfaces.go:73", "opentelemetry-collector/extension/extensioncapabilities/interfaces.go:85"]
+    },
+    {
+      "id": "f8",
+      "text": "ComponentStatusWatcher.Changed is invoked only for valid status transitions recorded by the service's per-component state machine; a FatalError event is also pushed to the async error channel.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/service/internal/status/status.go:31", "opentelemetry-collector/service/internal/status/status.go:40", "opentelemetry-collector/service/internal/graph/host.go:83", "opentelemetry-collector/service/internal/graph/host.go:85"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Extensions start in the order they are listed under service::extensions, regardless of declared dependencies.",
+      "why_false": "The order comes from a topological sort of the Dependent graph, not from the configuration list.",
+      "evidence": ["opentelemetry-collector/service/extensions/extensions.go:238", "opentelemetry-collector/service/extensions/graph.go:51"]
+    },
+    {
+      "id": "d2",
+      "text": "PipelineWatcher.Ready is called before the receivers are started, so that an extension can prepare for incoming data.",
+      "why_false": "NotifyPipelineReady is called after Pipelines.StartAll has returned.",
+      "evidence": ["opentelemetry-collector/service/service.go:250", "opentelemetry-collector/service/service.go:254"]
+    },
+    {
+      "id": "d3",
+      "text": "If an extension declares a dependency on an extension that is not configured, the dependency is ignored and the collector starts.",
+      "why_false": "computeOrder returns an error for a missing dependency, so extensions.New fails.",
+      "evidence": ["opentelemetry-collector/service/extensions/graph.go:44", "opentelemetry-collector/service/extensions/extensions.go:239"]
+    }
+  ],
+  "repos": ["opentelemetry-collector"],
+  "files": [
+    ["opentelemetry-collector/extension/extensioncapabilities/interfaces.go"],
+    ["opentelemetry-collector/service/extensions/graph.go"],
+    ["opentelemetry-collector/service/extensions/extensions.go"],
+    ["opentelemetry-collector/service/service.go"],
+    ["opentelemetry-collector/service/internal/graph/host.go"],
+    ["opentelemetry-collector/service/internal/status/status.go"]
+  ]
+}

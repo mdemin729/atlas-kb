@@ -1,0 +1,124 @@
+{
+  "id": "d14",
+  "category": "cross-flow",
+  "question": "Trace a put and a later get on a cache of micronaut-cache's cache-oracle module through micronaut-serialization and micronaut-data. Cover: how the cache key becomes the stored id (what is serialized, with which mapper and settings, and what is hashed), how the value is encoded and decoded (which micronaut-serialization mapper, in which Oracle JSON format), which micronaut-data repository methods carry each step in non-blocking and blocking mode, how micronaut-data turns the @Procedure method used for a blocking put into a JDBC call and reads its result, what a get does with an expired entry and with a hit, and what happens on a duplicate key and on a database failure.",
+  "openQuestion": "Trace a put and a later get on Micronaut's Oracle database-backed cache through the serialization library and the data-access library. Cover: how the cache key becomes the stored id (what is serialized, with which mapper and settings, and what is hashed), how the value is encoded and decoded (which serialization mapper, in which Oracle JSON format), which repository methods carry each step in non-blocking and blocking mode, how the data-access library turns the @Procedure method used for a blocking put into a JDBC call and reads its result, what a get does with an expired entry and with a hit, and what happens on a duplicate key and on a database failure.",
+  "reference": "`OracleCacheFactory` creates one `OracleSyncCache` per `OracleCacheConfiguration` (`@EachBean`), injecting the `OracleCacheEntryRepository`, the stats repository, the blocking executor, an `OracleKeySerializer` and micronaut-serialization's `OracleJdbcJsonBinaryObjectMapper` bean (`micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java:69`). The key serializer uses its own binary mapper over a `SerdeRegistry` cloned with a configuration that forces alphabetical properties and sorted map entries (`OracleCacheFactory.java:57`, `:94`, `:114`); it serializes the key's parameter list (empty for a zero-argument key, the parameters of a `ParametersKey`, else the key itself) and takes SHA-256 of those bytes (`micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java:50`, `:55`). The id is `CacheEntryId(cacheName, keyHash)`, an `@Embeddable` of micronaut-data in the `@MappedEntity` `${micronaut.oracle.cache.prefix:MN}_CACHE_ENTRY` with the key bytes, value bytes, weight and timestamps (`micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/CacheEntryEntity.java:37`). On `put`, a null value deletes the entry; otherwise the value is encoded with `jsonMapper.writeValueAsBytes` (`micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:241`, `:480`), which in micronaut-serialization finds a `Serializer` in the registry and writes through an Oracle binary JSON (OSON) generator (`micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java:247`, `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java:66`). Non-blocking mode calls the `CrudRepository.save` of the `@JdbcRepository(dialect = ORACLE, dataSource = \"${micronaut.oracle.cache.datasource}\")` repository and, on a duplicate key (SQL error code 1 or `ORA-00001`), deletes and saves again (`OracleSyncCache.java:264`, `:271`, `:507`; `micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java:33`). Blocking mode calls `blockingPut`, annotated `@Procedure(\"${micronaut.oracle.cache.prefix:MN}_CACHE_PUT_BLOCKING\")` (`OracleSyncCache.java:254`, `OracleCacheEntryRepository.java:80`): micronaut-data's processor builds `CALL <name>(?,...)` with one extra placeholder for a non-void return (`micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/finders/ProcedureMethodMatcher.java:115`, `:117`, `:120`), and at runtime `DefaultJdbcRepositoryOperations` prepares a `CallableStatement`, binds the parameters, registers the out parameter after the last binding and reads it back (`micronaut-data/data-jdbc/src/main/java/io/micronaut/data/jdbc/operations/DefaultJdbcRepositoryOperations.java:670`, `:681`, `:688`), matching the procedure's last parameter `P_STATUS OUT VARCHAR2` (`micronaut-cache/cache-oracle/src/main/resources/db/migration/oracle-cache/V1__oracle_cache_schema.sql:280`). On `get`, the cache does `findById`; an expired entry is deleted and counts as a miss; on a hit it first updates last-access and expiry through the repository's `update`, then decodes with `jsonMapper.readValue(bytes, requiredType)` (`OracleSyncCache.java:129`, `:139`, `:153`, `:491`), which uses a registry `Deserializer` over a binary JSON parser (`AbstractOracleJdbcJsonObjectMapper.java:146`, `OracleJdbcJsonBinaryObjectMapper.java:61`). A repository failure is rethrown unless fail-open is configured, in which case the cache is bypassed for the retry interval (`OracleSyncCache.java:431`, `:422`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The stored id is (cache name, SHA-256 of the key's arguments serialized as Oracle binary JSON by a mapper whose registry is cloned to sort properties alphabetically and map entries), not the key's toString or hashCode.",
+      "vital": true,
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java:50",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java:57",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java:94",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:240"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "Values are encoded and decoded with micronaut-serialization's OracleJdbcJsonBinaryObjectMapper, which uses Serde serializers/deserializers from the SerdeRegistry over Oracle's binary JSON (OSON) generator and parser.",
+      "vital": true,
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:480",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:491",
+        "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java:247",
+        "micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java:66"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "In blocking mode a put calls the repository's @Procedure method blockingPut; micronaut-data generates 'CALL <procedure>(?,...)' with an extra placeholder for the non-void return, and the JDBC operations register it as an out parameter after the last binding and return its value (the procedure's P_STATUS).",
+      "vital": true,
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java:80",
+        "micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/finders/ProcedureMethodMatcher.java:120",
+        "micronaut-data/data-jdbc/src/main/java/io/micronaut/data/jdbc/operations/DefaultJdbcRepositoryOperations.java:688",
+        "micronaut-cache/cache-oracle/src/main/resources/db/migration/oracle-cache/V1__oracle_cache_schema.sql:280"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "In non-blocking mode a put uses CrudRepository.save on the @JdbcRepository(dialect = ORACLE) repository; on a duplicate-key error (SQL error code 1 or ORA-00001) it deletes the entry and saves again.",
+      "vital": false,
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java:33",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:264",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:271",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:507"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "Putting a null value deletes the entry instead of storing anything.",
+      "vital": false,
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:241",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:243"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "A get reads with findById; an expired entry is deleted and reported as a miss; on a hit the repository's update refreshes last access and expiry before the value is decoded.",
+      "vital": false,
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:129",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:141",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:153"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "A repository failure is rethrown unless fail-open is enabled, in which case the cache marks itself unavailable and bypasses the database for the configured retry interval.",
+      "vital": false,
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:431",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:422",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:440"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Cache values are stored with Java serialization (or the cache's default ObjectSerializer) as BLOBs.",
+      "why_false": "OracleSyncCache encodes values with OracleJdbcJsonBinaryObjectMapper.writeValueAsBytes, i.e. Serde over Oracle binary JSON.",
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java:480"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "The blocking put is a MERGE statement written in a @Query method of the repository.",
+      "why_false": "It is the @Procedure method blockingPut, executed by micronaut-data as a CallableStatement 'CALL ..._CACHE_PUT_BLOCKING(...)'.",
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java:80",
+        "micronaut-data/data-jdbc/src/main/java/io/micronaut/data/jdbc/operations/DefaultJdbcRepositoryOperations.java:681"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "The row id is the cache key's hashCode, so equal keys with different hashCode implementations collide.",
+      "why_false": "The id holds a SHA-256 digest of the serialized key arguments together with the cache name.",
+      "evidence": [
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java:51",
+        "micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/CacheEntryId.java:33"
+      ]
+    }
+  ],
+  "repos": ["micronaut-cache", "micronaut-serialization", "micronaut-data"],
+  "files": [
+    ["micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java"],
+    ["micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java"],
+    ["micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java"],
+    ["micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java"],
+    ["micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/CacheEntryEntity.java"],
+    ["micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/CacheEntryId.java"],
+    ["micronaut-cache/cache-oracle/src/main/resources/db/migration/oracle-cache/V1__oracle_cache_schema.sql"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java"],
+    ["micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/AbstractOracleJdbcJsonObjectMapper.java"],
+    ["micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/finders/ProcedureMethodMatcher.java"],
+    ["micronaut-data/data-jdbc/src/main/java/io/micronaut/data/jdbc/operations/DefaultJdbcRepositoryOperations.java"]
+  ]
+}

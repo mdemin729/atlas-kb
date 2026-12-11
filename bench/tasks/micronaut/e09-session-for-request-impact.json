@@ -1,0 +1,76 @@
+{
+  "id": "e09",
+  "category": "impact",
+  "question": "micronaut-session exposes the session of the current request through SessionForRequest (find, create, findOrCreate) and the request attribute HttpSessionFilter.SESSION_ATTRIBUTE. Suppose micronaut-session changed this: SessionForRequest stored and looked up the session under a different request attribute, or HttpSessionFilter stopped saving sessions that were created during the request. Which code in micronaut-security depends on this, in which modules, what would each piece stop doing at runtime, and which piece would not even notice the SessionForRequest change because it reads the attribute directly?",
+  "openQuestion": "Micronaut's HTTP session support exposes the session of the current request through SessionForRequest (find, create, findOrCreate) and the request attribute HttpSessionFilter.SESSION_ATTRIBUTE. Suppose this changed: SessionForRequest stored and looked up the session under a different request attribute, or HttpSessionFilter stopped saving sessions that were created during the request. Which code in the security framework depends on this, in which modules, what would each piece stop doing at runtime, and which piece would not even notice the SessionForRequest change because it reads the attribute directly?",
+  "reference": "In micronaut-session, `SessionForRequest.create` puts a new store session into the request attribute `HttpSessionFilter.SESSION_ATTRIBUTE` and `find` reads it back (`micronaut-session/session/src/main/java/io/micronaut/session/http/SessionForRequest.java:39`, `micronaut-session/session/src/main/java/io/micronaut/session/http/SessionForRequest.java:51`); the attribute is `micronaut.SESSION` (`micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:64`). HttpSessionFilter loads a stored session into that attribute before the route and, after it, saves and encodes the attribute's session if it is new or modified (`micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:160`, `micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:193`). micronaut-security depends on both in three modules. security-session: `SessionLoginHandler` finds the previous session, creates a new one with `SessionForRequest.create`, copies the old attributes and deletes the old session, then populates it with the authentication (`micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLoginHandler.java:181`); `SessionLogoutHandler` finds the session to invalidate (`micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLogoutHandler.java:98`); `HttpSessionSessionIdResolver` returns the id of the found session (`micronaut-security/security-session/src/main/java/io/micronaut/security/session/HttpSessionSessionIdResolver.java:41`). `SessionAuthenticationFetcher`, however, reads `HttpSessionFilter.SESSION_ATTRIBUTE` directly, not through SessionForRequest (`micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionAuthenticationFetcher.java:48`), and `SessionLogoutHandler` also removes that attribute directly (`micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLogoutHandler.java:125`). So if SessionForRequest used another attribute, the login handler's new session would neither be saved by the filter nor seen by the fetcher: login would \"succeed\" without a session cookie and later requests would be anonymous; logout would find no session to invalidate. security-oauth2: the session-backed `SessionStatePersistence`, `SessionNoncePersistence` and `SessionPkcePersistence` store state, nonce and PKCE verifier in a found-or-created session and read and remove them on the callback (`micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/state/persistence/session/SessionStatePersistence.java:64`, `micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/nonce/persistence/session/SessionNoncePersistence.java:65`, `micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/pkce/persistence/session/SessionPkcePersistence.java:75`); they rely on the filter saving the session created on the authorization redirect, so without that the callback finds no state and the login fails validation. security-csrf: `SessionCsrfTokenRepository` reads the CSRF token from the found session and is only loaded when `SessionForRequest` is on the classpath (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:36`, `micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:60`). Removing or renaming SessionForRequest is a compile break in all of these classes; changing the attribute or the save rule compiles and fails only at runtime.",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "SessionForRequest.create and find use the request attribute HttpSessionFilter.SESSION_ATTRIBUTE, the same attribute HttpSessionFilter loads into and saves from.",
+      "vital": true,
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionForRequest.java:41", "micronaut-session/session/src/main/java/io/micronaut/session/http/SessionForRequest.java:52", "micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:186"]
+    },
+    {
+      "id": "f2",
+      "text": "HttpSessionFilter only saves (and encodes) a session after the route if it is new or modified, which is what persists sessions created through SessionForRequest.create.",
+      "vital": false,
+      "evidence": ["micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:193", "micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:229"]
+    },
+    {
+      "id": "f3",
+      "text": "In security-session, SessionLoginHandler, SessionLogoutHandler and HttpSessionSessionIdResolver go through SessionForRequest.",
+      "vital": true,
+      "evidence": ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLoginHandler.java:182", "micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLogoutHandler.java:98", "micronaut-security/security-session/src/main/java/io/micronaut/security/session/HttpSessionSessionIdResolver.java:41"]
+    },
+    {
+      "id": "f4",
+      "text": "SessionAuthenticationFetcher reads HttpSessionFilter.SESSION_ATTRIBUTE directly rather than through SessionForRequest, so it keeps reading the filter's attribute even if SessionForRequest moved to another one.",
+      "vital": true,
+      "evidence": ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionAuthenticationFetcher.java:48"]
+    },
+    {
+      "id": "f5",
+      "text": "security-oauth2's session-based state, nonce and PKCE persistence store their values in a session found or created through SessionForRequest, relying on the filter to save it.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/state/persistence/session/SessionStatePersistence.java:64", "micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/nonce/persistence/session/SessionNoncePersistence.java:65", "micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/pkce/persistence/session/SessionPkcePersistence.java:75"]
+    },
+    {
+      "id": "f6",
+      "text": "security-csrf's SessionCsrfTokenRepository reads the token through SessionForRequest.find and is conditional on SessionForRequest being on the classpath.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:36", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:60"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Only micronaut-security's security-session module uses micronaut-session; OAuth2 keeps its state in a cookie only.",
+      "why_false": "security-oauth2 has session-backed persistence for state, nonce and PKCE built on SessionForRequest, and security-csrf has a session token repository.",
+      "evidence": ["micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/state/persistence/session/SessionStatePersistence.java:52", "micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:60"]
+    },
+    {
+      "id": "d2",
+      "text": "SessionAuthenticationFetcher obtains the session with SessionForRequest.find, so it would follow any change of attribute made there.",
+      "why_false": "It reads HttpSessionFilter.SESSION_ATTRIBUTE from the request attributes itself.",
+      "evidence": ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionAuthenticationFetcher.java:48"]
+    },
+    {
+      "id": "d3",
+      "text": "SessionLoginHandler saves the new session to the SessionStore itself, so it does not depend on HttpSessionFilter.",
+      "why_false": "It only creates the session in the request attribute (and deletes the previous one); saving and encoding the cookie is left to HttpSessionFilter's response filter.",
+      "evidence": ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLoginHandler.java:182", "micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:194"]
+    }
+  ],
+  "repos": ["micronaut-session", "micronaut-security"],
+  "files": [
+    ["micronaut-session/session/src/main/java/io/micronaut/session/http/SessionForRequest.java"],
+    ["micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java"],
+    ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLoginHandler.java"],
+    ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLogoutHandler.java"],
+    ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionAuthenticationFetcher.java"],
+    ["micronaut-security/security-session/src/main/java/io/micronaut/security/session/HttpSessionSessionIdResolver.java"],
+    ["micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/state/persistence/session/SessionStatePersistence.java", "micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/nonce/persistence/session/SessionNoncePersistence.java", "micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/pkce/persistence/session/SessionPkcePersistence.java"],
+    ["micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java"]
+  ]
+}
