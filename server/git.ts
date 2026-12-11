@@ -131,3 +131,9 @@ export async function diffSummary(dir: string, fromSha: string, toSha: string): 
     return null;
   }
 }
+
+/** The path of every file tracked at the commit a clone is at, from git's own list: no link is followed and no file is read. */
+export async function trackedFiles(dir: string): Promise<string[]> {
+  const out = await git(["ls-tree", "-r", "--name-only", "-z", "HEAD"], { cwd: dir });
+  return out.split("\0").filter(Boolean);
+}

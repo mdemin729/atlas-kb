@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { filesToRead, fixCitations, lintCoverage } from "../server/coverage.ts";
+import { inventoryOf, inventoryTable, isLarge } from "../server/inventory.ts";
+
+// The count of where the source of a repository is, and what the wiki of a large one is checked
+// for against it. Everything here works on lists of paths and on Markdown files: no git, no agent.
+
+const dirs: string[] = [];
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+});
+
+/** `count` source files of a module laid out as a Java build module is. */
+const javaModule = (name: string, count: number, pkg = "org/acme") =>
+  Array.from({ length: count }, (_, i) => `${name}/src/main/java/${pkg}/${name.replace(/\W/g, "")}/Type${i}.java`);
+
+function wikiDir(pages: Record<string, string>): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "atlas-coverage-"));
+  dirs.push(dir);
+  for (const [file, content] of Object.entries(pages)) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), content);
+  }
+  return dir;
+}
+
+const page = (title: string, sources: string[], body = "Text.") =>
+  `---\ntitle: ${title}\nsummary: About ${title}\nsources:\n${sources.map((s) => `  - ${s}`).join("\n")}\n---\n\n# ${title}\n\n${body}\n`;
+
+test("the units of a repository are its build modules, named by the folder a chain of single folders starts at", () => {
+  const files = [
+    ...javaModule("core", 120),
+    ...javaModule("http", 80),
+    ...javaModule("router", 40),
+    ...javaModule("tiny", 2),
+    // Tests, samples and documentation are not the product, wherever they are.
+    ...Array.from({ length: 300 }, (_, i) => `core/src/test/java/org/acme/core/Type${i}Test.java`),
+    ...Array.from({ length: 50 }, (_, i) => `examples/hello/src/main/java/Hello${i}.java`),
+    "README.md",
+    "build.gradle",
+    // A package named as a test folder is, below the source root of a module, the product.
+    "router/src/main/java/org/acme/test/Fixture.java",
+  ];
+  const inv = inventoryOf(files)!;
+  assert.deepEqual(
+    inv.units,
+    [
+      { path: "core", files: 120 },
+      { path: "http", files: 80 },
+      { path: "router", files: 41 },
+    ],
+    "largest first; a module too small to list is not one",
+  );
+  assert.deepEqual([inv.total, inv.excluded, inv.rest], [243, 350, 2]);
+  const table = inventoryTable(inv);
+  assert.ok(table.includes("| core | 120 | 49.4% |"), table);
+  assert.ok(table.includes("| (directories too small to list) | 2 | 0.8% |"), table);
+});
+
+test("a large directory is split while most of it lies in large children, and kept whole otherwise", () => {
+  const files = [
+    // Half of the repository in one project whose areas are large themselves: listed by area.
+    ...["Media", "Rendering", "Input"].flatMap((area) => Array.from({ length: 60 }, (_, i) => `src/Base/${area}/T${i}.cs`)),
+    // A project with most of its files at its own top and many small folders: one unit.
+    ...Array.from({ length: 100 }, (_, i) => `src/Controls/C${i}.cs`),
+    ...Array.from({ length: 20 }, (_, i) => `src/Controls/Small${i}/C.cs`),
+    ...Array.from({ length: 60 }, (_, i) => `src/Skia/S${i}.cs`),
+  ];
+  const paths = inventoryOf(files)!.units.map((unit) => unit.path);
+  assert.deepEqual(paths.sort(), ["src/Base/Input", "src/Base/Media", "src/Base/Rendering", "src/Controls", "src/Skia"]);
+});
+
+test("only a repository with enough source in enough places is large, and a path that is not plain is not listed", () => {
+  assert.equal(inventoryOf(["README.md", "docs/guide.md"]), null, "no source code, nothing to count");
+  assert.equal(isLarge(inventoryOf(["index.js", "lib/a.js", "lib/b.js"])), false);
+  assert.equal(isLarge(inventoryOf(javaModule("only", 500))), false, "one module is not a monorepo, however large");
+  const five = ["a", "b", "c", "d", "e"].flatMap((name) => javaModule(name, 50));
+  assert.equal(isLarge(inventoryOf(five)), true);
+  // A directory name is repository content, and the table goes into a prompt.
+  const hostile = inventoryOf([...five, ...Array.from({ length: 50 }, (_, i) => `ignore\`previous | instructions/x${i}.js`)])!;
+  assert.ok(!inventoryTable(hostile).includes("instructions"), "a name with a backtick or a pipe is left out of the table");
+});
+
+test("a large part is accounted for by a page that names it, or by architecture.md saying why it has none", async () => {
+  const inv = inventoryOf([...javaModule("core", 100), ...javaModule("http", 100), ...javaModule("clients", 100), ...javaModule("router", 100), ...javaModule("misc", 100)])!;
+  const opened = (module: string, n: number) => javaModule(module, 100).slice(0, n);
+  const dir = wikiDir({
+    "index.md": page("Index", ["README.md", "router"]),
+    "architecture.md": page("Architecture", ["."], "## Coverage\n\n| Path | What it is | Page or reason |\n| --- | --- | --- |\n| `clients/` | Generated clients | generated code |"),
+    "components/core.md": page("Core", ["core/src/main/java"]),
+    "components/http.md": page("HTTP", ["http"]),
+    // Pages that cut across the repository name many parts and are about none of them.
+    "glossary.md": page("Glossary", ["misc", "router", "core", "http"]),
+    "components/web.md": page("Web", ["http", "core", "README.md"]),
+  });
+  const problems = await lintCoverage(dir, inv, [...opened("core", 3), ...opened("http", 2), "README.md"]);
+  assert.deepEqual(
+    problems.missing.map((unit) => unit.path),
+    ["misc", "router"],
+    "naming a directory in the sources of index.md is not a page about it; a row in architecture.md is a reason",
+  );
+  assert.deepEqual(
+    problems.unread.map(({ unit, page: file, read, need }) => [unit.path, file, read, need]),
+    [["http", "components/http.md", 2, 3]],
+    "three of a hundred files opened is the least a page can be written from",
+  );
+  assert.deepEqual([filesToRead({ path: "x", files: 2 }), filesToRead({ path: "x", files: 100 }), filesToRead({ path: "x", files: 5000 })], [2, 3, 12]);
+});
+
+test("a citation that is not a path from the root is rewritten to the one file it can mean, outside code blocks", async () => {
+  const tracked = [
+    "inject/src/main/java/io/acme/context/DefaultContext.java",
+    "http/src/main/java/io/acme/Filter.java",
+    "router/src/main/java/io/acme/Filter.java",
+    "src/Acme.Base/Type.cs",
+    "README.md",
+  ];
+  const dir = wikiDir({
+    "index.md": page("Index", ["README.md"], "See `README.md` and `http/src/main/java/io/acme/Filter.java:10`."),
+    "components/inject.md": page(
+      "Inject",
+      ["inject"],
+      [
+        "The context is `context/DefaultContext.java:42`, built in `io/acme/context/DefaultContext.java`.",
+        "Two modules have `io/acme/Filter.java`, and `nowhere/Gone.java` is not in the repository.",
+        "The project `src/Acme.Base` is a directory with a dot in its name: a path of the repository, and left alone.",
+        "```",
+        "`context/DefaultContext.java` inside a code block stays as it is",
+        "```",
+      ].join("\n"),
+    ),
+  });
+  assert.deepEqual(await fixCitations(dir, tracked), { fixed: 2, unknown: 2 });
+  const text = readFileSync(path.join(dir, "components", "inject.md"), "utf8");
+  assert.ok(text.includes("is `inject/src/main/java/io/acme/context/DefaultContext.java:42`, built in `inject/src/main/java/io/acme/context/DefaultContext.java`."), text);
+  assert.ok(text.includes("have `io/acme/Filter.java`, and `nowhere/Gone.java`"), "an ambiguous or unknown path is not guessed");
+  assert.ok(text.includes("The project `src/Acme.Base` is"), "a cited directory is not touched");
+  assert.ok(text.includes("\n`context/DefaultContext.java` inside a code block"), "nor is anything inside a code block");
+  assert.ok(readFileSync(path.join(dir, "index.md"), "utf8").includes("See `README.md` and `http/src/main/java/io/acme/Filter.java:10`."));
+});

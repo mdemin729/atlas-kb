@@ -50,6 +50,48 @@ export interface KbSourceRef {
   commitSha: string | null;
 }
 
+/**
+ * How thoroughly the wiki of a repository is written. `overview` is a handful of pages from a
+ * survey of the code. `thorough` applies to a repository that is large by the server's count of
+ * its source: a page for every large part, each written after its code was read. It takes many
+ * times the usage, so it is chosen, never assumed.
+ */
+export type KbDepth = "overview" | "thorough";
+export const KB_DEPTHS: KbDepth[] = ["overview", "thorough"];
+
+/** One large directory of the source of a repository, and what the wiki has about it. */
+export interface KbCoverageUnit {
+  path: string;
+  /** Source files in it, tests and the like left out. */
+  files: number;
+  /** How many of them the agent opened while writing the wiki. */
+  read: number;
+  /** The page that is about it, if one names it in its sources. */
+  page: string | null;
+  /** Without a page, whether architecture.md names it (where the reason it has none is given). */
+  mentioned: boolean;
+  /** The page was written with so little of the code opened that it can say little more than a listing. */
+  fromListing: boolean;
+}
+
+/**
+ * What the wiki of a repository covers, by the server's count of where the source is. It says what
+ * was looked at, not how good the pages are: a part can be read and still be described wrongly.
+ */
+export interface KbCoverage {
+  /** The commit the count of the source is of. */
+  commit: string;
+  /** The depth the pages were last written at. */
+  depth: KbDepth;
+  /** The repository is large enough for the thorough depth to apply. */
+  large: boolean;
+  sourceFiles: number;
+  /** Source files the agent opened over the jobs that wrote the pages as they are. */
+  filesRead: number;
+  /** Largest first. Empty for a repository too small to have any. */
+  units: KbCoverageUnit[];
+}
+
 export interface Kb {
   id: string;
   kind: KbKind;
@@ -73,6 +115,8 @@ export interface Kb {
   context: string | null;
   /** What the user wants the agent to pay special attention to when it writes the pages. */
   focus: string | null;
+  /** How thoroughly a repository is written up; `overview` for a system, which has no depth of its own. */
+  depth: KbDepth;
   /** Architecture description template a system KB follows; null for repository KBs. */
   template: ArchTemplate | null;
   pageCount: number;
@@ -89,6 +133,8 @@ export interface KbDetail extends Kb {
   pages: KbPageMeta[];
   /** System KBs that include this KB as a source. */
   usedBy: { id: string; title: string }[];
+  /** What the wiki of a repository covers; null for a system and for a wiki written before this was kept. */
+  coverage: KbCoverage | null;
 }
 
 export interface KbPage {

@@ -24,6 +24,7 @@ import { decrypt, encrypt, keyNotes } from "./crypto.ts";
 import { chats, connections, getSettings, jobs, kbs, LastAdminError, saveSettings, users } from "./db.ts";
 import { gitVersion } from "./git.ts";
 import { cancel, enqueue, recordAgentOfOldJobs, resumeInterrupted, subscribe } from "./jobs.ts";
+import { readCoverage } from "./coverage.ts";
 import { kbDir, listPages, readPage, removeKbFiles, writeCatalog } from "./kb.ts";
 import { handleMcp } from "./mcp.ts";
 import { rateLimiter } from "./limits.ts";
@@ -438,6 +439,8 @@ app.get("/api/kbs", may("kb.read"), (c) => c.json(kbs.list().map((kb) => shown(c
 // so they are bounded.
 const contextInput = z.string().trim().max(600);
 const focusInput = z.string().trim().max(1000);
+/** How thoroughly a repository is written up; the thorough depth costs many times the usage, so it is never a default. */
+const depthInput = z.enum(["overview", "thorough"]);
 
 /** Adds one or many repositories; each gets a knowledge base and a generation job in the queue. */
 app.post("/api/kbs/repos", may("kb.manage"), async (c) => {
@@ -451,6 +454,7 @@ app.post("/api/kbs/repos", may("kb.manage"), async (c) => {
             branch: z.string().trim().nullish(),
             context: contextInput.nullish(),
             focus: focusInput.nullish(),
+            depth: depthInput.optional(),
           }),
         )
         .min(1)
@@ -484,6 +488,7 @@ app.post("/api/kbs/repos", may("kb.manage"), async (c) => {
       branch: item.branch || null,
       context: item.context || null,
       focus: item.focus || null,
+      depth: item.depth,
       ownerId: accountOf(c),
     });
     enqueue(kb, "generate", accountOf(c));
@@ -550,7 +555,12 @@ app.post("/api/kbs/systems", may("kb.manage"), async (c) => {
 app.get("/api/kbs/:id", may("kb.read"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
-  const detail: KbDetail = { ...kb, pages: await listPages(kbDir(kb.id)), usedBy: kbs.usedBy(kb.id) };
+  const detail: KbDetail = {
+    ...kb,
+    pages: await listPages(kbDir(kb.id)),
+    usedBy: kbs.usedBy(kb.id),
+    coverage: kb.kind === "repo" && kb.pageCount > 0 ? await readCoverage(kbDir(kb.id)) : null,
+  };
   return c.json(shown(c, detail));
 });
 
@@ -566,13 +576,16 @@ app.post("/api/kbs/:id/refresh", may("kb.manage"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   // A system can change what it is composed from and which template it follows; either way it is recomposed.
-  const { mode, sourceIds, template, focus, context } = z
+  const { mode, sourceIds, template, focus, context, depth } = z
     .object({
       mode: z.enum(["update", "regenerate"]).default("update"),
       sourceIds: sourceIdsInput.optional(),
       template: z.enum(TEMPLATE_IDS).optional(),
       focus: focusInput.optional(),
       context: contextInput.optional(),
+      // For a repository: the depth its pages are written at from this job on. An update of an
+      // overview that is asked to be thorough deepens the pages that are there.
+      depth: depthInput.optional(),
     })
     .parse(await c.req.json().catch(() => ({})));
   requireAgent("kb");
@@ -590,7 +603,8 @@ app.post("/api/kbs/:id/refresh", may("kb.manage"), async (c) => {
   }
   // `enqueue` hands back a job that is already there, which would look like a new one to the caller.
   if (kb.activeJobId) throw new HttpError(409, "A job is already running for this knowledge base.");
-  return c.json(enqueue(kb, mode === "update" ? "update" : "generate", accountOf(c)));
+  if (depth && depth !== kb.depth) kbs.update(kb.id, { depth });
+  return c.json(enqueue(kbs.get(kb.id)!, mode === "update" ? "update" : "generate", accountOf(c)));
 });
 
 /**
@@ -600,10 +614,13 @@ app.post("/api/kbs/:id/refresh", may("kb.manage"), async (c) => {
 app.patch("/api/kbs/:id", may("kb.manage"), async (c) => {
   const kb = kbs.get(c.req.param("id"));
   if (!kb) throw new HttpError(404, "Knowledge base not found");
-  const { context, focus } = z.object({ context: contextInput.optional(), focus: focusInput.optional() }).parse(await c.req.json().catch(() => ({})));
+  const { context, focus, depth } = z
+    .object({ context: contextInput.optional(), focus: focusInput.optional(), depth: depthInput.optional() })
+    .parse(await c.req.json().catch(() => ({})));
   kbs.update(kb.id, {
     ...(context !== undefined ? { context: context || null } : {}),
     ...(focus !== undefined ? { focus: focus || null } : {}),
+    ...(depth && kb.kind === "repo" ? { depth } : {}),
   });
   return c.json(kbs.get(kb.id));
 });

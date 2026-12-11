@@ -224,6 +224,7 @@ test("a generation clones the repository, runs the agent in the clone and publis
     "The wiki is written.",
     "Interface lists are valid: 1 provided, 1 consumed",
     "All Mermaid diagrams passed the syntax check",
+    "Source files opened: 0 of 1",
     "Publishing the knowledge base",
     "Pages in the knowledge base: 3",
     "Done",
@@ -690,4 +691,215 @@ test("after a restart a queued job stays queued and an interrupted one starts ag
   resumeInterrupted();
   assert.equal((await ended(twice)).status, "succeeded");
   assert.equal(script.length, 0, "every scripted run was used");
+});
+
+// ------------------------------------------------------ large repositories
+
+/** The files of a repository with `modules` build modules of `each` source files. */
+const monorepo = (modules: string[], each: number) =>
+  Object.fromEntries([
+    ["README.md", "# Monorepo\n"],
+    ...modules.flatMap((name) => Array.from({ length: each }, (_, i) => [`${name}/src/main/java/org/acme/${name}/Type${i}.java`, `class Type${i} {}\n`])),
+  ]);
+const FIVE = ["core", "http", "router", "data", "cli"];
+
+const modulePage = (name: string, body = "Text.") => `---\ntitle: ${name}\nsummary: The ${name} module\nsources:\n  - ${name}\n---\n\n# ${name}\n\n${body}\n`;
+
+/** Opens `n` files of a module, as the agent would before writing about it. */
+function open(run: AgentRun, name: string, n: number) {
+  for (let i = 0; i < n; i++) run.onEvent({ type: "tool", tool: "Read", path: path.join(run.cwd, name, "src", "main", "java", "org", "acme", name, `Type${i}.java`), pattern: null });
+}
+
+const thoroughKb = (id: string) => kbs.create({ id, kind: "repo", title: id, repoUrl: `https://git.test/acme/${id}`, provider: "git", depth: "thorough" });
+
+/** The coverage summary next to the published pages. */
+const coverage = (id: string) => JSON.parse(readFileSync(path.join(KB_DIR, id, "kb.json"), "utf8")).coverage;
+const unit = (id: string, name: string) => coverage(id).units.find((u: { path: string }) => u.path === name);
+
+const coverageLog = (job: Job) => log(job).filter((line) => /Large repository|Coverage|accounted|Cited|Source files opened|deepened/.test(line));
+
+test("a small repository is written with the prompt it always had, whatever depth is asked for", async () => {
+  const remote = makeRemote("small");
+  remote.commit({ "README.md": "# small\n", "src/app.js": "export const routes = ['/orders'];\n" }, "First commit");
+  script.push(wiki());
+  const job = await ended(enqueue(thoroughKb("small"), "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  const run = calls.at(-1)!;
+  assert.match(run.prompt, /a large service or monorepo up to about 15/);
+  assert.doesNotMatch(run.prompt, /Where the source code is|Coverage|When the wiki is complete/);
+  assert.deepEqual(coverageLog(job), ["Source files opened: 0 of 1"]);
+  assert.deepEqual(coverage("small"), { commit: kb("small").commitSha, depth: "overview", large: false, sourceFiles: 1, filesRead: 0, units: [] });
+});
+
+test("a large repository is an overview unless the thorough depth is asked for, and its summary says what the pages leave out", async () => {
+  const remote = makeRemote("wide");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push((run) => {
+    open(run, "core", 5);
+    wiki()(run);
+    write(run, "components/core.md", modulePage("core"));
+    write(run, "components/http.md", modulePage("http"));
+  });
+  const job = await ended(enqueue(repoKb("wide"), "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.equal(kb("wide").depth, "overview");
+  const run = calls.at(-1)!;
+  assert.match(run.prompt, /a large service or monorepo up to about 15/, "the prompt of an overview is the one a small repository gets");
+  assert.doesNotMatch(run.prompt, /Where the source code is|When the wiki is complete/);
+  assert.deepEqual(coverageLog(job), ["Source files opened: 5 of 250"], "no coverage round: nothing was asked to be thorough");
+  const summary = coverage("wide");
+  assert.deepEqual(
+    (({ depth, large, sourceFiles, filesRead }) => ({ depth, large, sourceFiles, filesRead }))(summary),
+    { depth: "overview", large: true, sourceFiles: 250, filesRead: 5 },
+  );
+  assert.deepEqual(unit("wide", "core"), { path: "core", files: 50, read: 5, page: "components/core.md", mentioned: false, fromListing: false });
+  assert.deepEqual(unit("wide", "http"), { path: "http", files: 50, read: 0, page: "components/http.md", mentioned: false, fromListing: true });
+  assert.deepEqual(unit("wide", "data"), { path: "data", files: 50, read: 0, page: null, mentioned: false, fromListing: false });
+});
+
+test("a large repository at the thorough depth is written to the count of its source, and what the wiki leaves out goes back to the agent once", async () => {
+  const remote = makeRemote("platform");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push(
+    (run) => {
+      // Two modules read and written, one written from its listing, two forgotten.
+      open(run, "core", 5);
+      open(run, "http", 5);
+      wiki()(run);
+      write(run, "architecture.md", page("Architecture", "How it is built", "## Coverage\n\n| Path | What it is | Page or reason |\n| --- | --- | --- |\n| `cli` | Command line | build tooling |"));
+      write(run, "components/core.md", modulePage("core", "See `org/acme/core/Type1.java:1`."));
+      write(run, "components/http.md", modulePage("http"));
+      write(run, "components/router.md", modulePage("router"));
+      return { text: "Wrote the wiki.", numTurns: 100, costUsd: 3 };
+    },
+    (run) => {
+      open(run, "router", 3);
+      open(run, "data", 3);
+      write(run, "components/router.md", modulePage("router", "Routes are matched in order."), "Edit");
+      write(run, "components/data.md", modulePage("data"));
+      return { text: "Completed two pages.", numTurns: 40, costUsd: 1 };
+    },
+  );
+  const job = await ended(enqueue(thoroughKb("platform"), "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+
+  const [first, repair] = calls.slice(-2);
+  assert.equal(first.maxTurns, 400);
+  assert.match(first.prompt, /This one is large/);
+  assert.doesNotMatch(first.prompt, /up to about 15/);
+  assert.match(first.prompt, /## Where the source code is[\s\S]*\| core \| 50 \| 20\.0% \|[\s\S]*## How to work/, "the table of its directories is in the prompt");
+  assert.match(first.prompt, /## When the wiki is complete/);
+
+  assert.deepEqual([repair.maxTurns, repair.cwd, repair.writeDir], [300, first.cwd, first.writeDir], "the repair reads the clone and writes into the same staging folder");
+  assert.match(repair.prompt, /- data \(50 source files\)/, "a large directory without a page is named");
+  assert.doesNotMatch(repair.prompt, /- cli \(/, "one that architecture.md gives a reason for is not");
+  assert.match(repair.prompt, /- components\/router\.md, about router \(50 source files; 0 opened\)/, "and so is a page written without its code");
+  assert.doesNotMatch(repair.prompt, /components\/(core|http)\.md/);
+
+  assert.deepEqual(coverageLog(job), [
+    "Large repository: 250 source files, 5 directories large enough to be accounted for",
+    "Coverage check: 1 large directory without a page, 1 page written with little of the code opened; the agent is completing them",
+    "Every large directory of the source is accounted for, and its page was written from the code",
+    "Cited paths: 1 rewritten from the repository root, 0 name no file of this commit",
+    "Source files opened: 16 of 250 (11 files of any kind before the coverage check, 17 after)",
+  ]);
+  assert.deepEqual([job.numTurns, job.costUsd], [140, 4], "what the repair consumed is part of the job");
+  assert.equal(kb("platform").pageCount, 7);
+  assert.match(readFileSync(path.join(KB_DIR, "platform", "components", "core.md"), "utf8"), /See `core\/src\/main\/java\/org\/acme\/core\/Type1\.java:1`\./);
+  assert.deepEqual([coverage("platform").depth, coverage("platform").filesRead], ["thorough", 16]);
+  assert.deepEqual(unit("platform", "cli"), { path: "cli", files: 50, read: 0, page: null, mentioned: true, fromListing: false });
+  assert.deepEqual(unit("platform", "router"), { path: "router", files: 50, read: 3, page: "components/router.md", mentioned: false, fromListing: false });
+});
+
+test("a thorough wiki that still leaves parts out after the repair is published, and its log says what is missing", async () => {
+  const remote = makeRemote("sprawl");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push(wiki(), () => ({ text: "Could not do more." }));
+  const job = await ended(enqueue(thoroughKb("sprawl"), "generate"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.ok(log(job).includes("Coverage after the check: 5 large directories without a page, 0 pages written with little of the code opened"));
+  assert.equal(kb("sprawl").pageCount, 3);
+});
+
+test("an overview is deepened where it is: the pages stay, and only what the count finds goes to the agent", async () => {
+  const remote = makeRemote("grown");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push((run) => {
+    open(run, "core", 5);
+    wiki()(run);
+    write(run, "components/core.md", modulePage("core", "The core, as first written."));
+    write(run, "components/http.md", modulePage("http"));
+  });
+  assert.equal((await ended(enqueue(repoKb("grown"), "generate"))).status, "succeeded");
+  const stamp = kb("grown").generatedAt;
+
+  // Asked to be thorough, with no new commit: one run, and it is the one that deepens.
+  kbs.update("grown", { depth: "thorough" });
+  script.push((run) => {
+    assert.ok(existsSync(path.join(run.writeDir!, "components", "core.md")), "the run starts from the published pages");
+    open(run, "http", 3);
+    open(run, "router", 3);
+    write(run, "components/http.md", modulePage("http", "Read from the code now."), "Edit");
+    write(run, "components/router.md", modulePage("router"));
+    return { text: "Deepened.", costUsd: 2 };
+  });
+  const before = calls.length;
+  const job = await ended(enqueue(kb("grown"), "update"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.equal(calls.length - before, 1, "no run that writes the wiki again");
+  const run = calls.at(-1)!;
+  assert.equal(run.maxTurns, 300);
+  assert.match(run.prompt, /- components\/http\.md, about http \(50 source files; 0 opened\)/);
+  assert.match(run.prompt, /- router \(50 source files\)/);
+  assert.doesNotMatch(run.prompt, /components\/core\.md/, "a page whose code was read when it was written is left alone");
+  assert.deepEqual(coverageLog(job), [
+    "No new commits; the knowledge base is deepened as it is",
+    "Large repository: 250 source files, 5 directories large enough to be accounted for",
+    "Coverage check: 3 large directories without a page, 1 page written with little of the code opened; the agent is completing them",
+    "Coverage after the check: 2 large directories without a page, 0 pages written with little of the code opened",
+    "Source files opened: 6 of 250",
+  ]);
+  assert.match(readFileSync(path.join(KB_DIR, "grown", "components", "core.md"), "utf8"), /The core, as first written\./);
+  assert.deepEqual([coverage("grown").depth, coverage("grown").filesRead, unit("grown", "core").read], ["thorough", 11, 5], "what was read for the pages that stayed still counts");
+  assert.notEqual(kb("grown").generatedAt, stamp, "the pages changed, so the systems built on them are stale");
+  assert.deepEqual([job.costUsd, job.summary], [2, "Deepened."]);
+
+  // Deepened once: the next update without a commit has nothing to do, and one with a commit is an update.
+  const idle = await ended(enqueue(kb("grown"), "update"));
+  assert.ok(log(idle).includes("No new commits since the knowledge base was generated"));
+  remote.commit({ "core/src/main/java/org/acme/core/Type0.java": "class Type0 { int changed; }\n" }, "Change a type");
+  script.push(() => ({ text: "Nothing to change." }));
+  const update = await ended(enqueue(kb("grown"), "update"));
+  assert.equal(update.status, "succeeded", update.error ?? "");
+  assert.match(calls.at(-1)!.prompt, /Update an existing knowledge base[\s\S]*This one is large/);
+  assert.ok(!log(update).some((line) => /Coverage/.test(line)), "an update of a thorough wiki touches the pages a change concerns: no coverage round");
+  assert.equal(coverage("grown").depth, "thorough");
+});
+
+test("a wiki from before the coverage summary was kept gets one on its next update, from the log of the jobs that wrote it", async () => {
+  const remote = makeRemote("legacy-large");
+  remote.commit(monorepo(FIVE, 50), "First commit");
+  script.push((run) => {
+    open(run, "core", 5);
+    wiki()(run);
+    write(run, "components/core.md", modulePage("core"));
+  });
+  assert.equal((await ended(enqueue(repoKb("legacy-large"), "generate"))).status, "succeeded");
+  // As an older version left it: a manifest without the summary.
+  const manifest = path.join(KB_DIR, "legacy-large", "kb.json");
+  const { coverage: _dropped, ...old } = JSON.parse(readFileSync(manifest, "utf8"));
+  writeFileSync(manifest, JSON.stringify(old));
+  const stamp = kb("legacy-large").generatedAt;
+
+  const before = calls.length;
+  const job = await ended(enqueue(kb("legacy-large"), "update"));
+  assert.equal(job.status, "succeeded", job.error ?? "");
+  assert.equal(calls.length, before, "no model is asked");
+  assert.ok(log(job).includes("The summary of what the pages cover was written; the pages are unchanged"));
+  assert.deepEqual(
+    (({ depth, large, filesRead }) => ({ depth, large, filesRead }))(coverage("legacy-large")),
+    { depth: "overview", large: true, filesRead: 5 },
+  );
+  assert.deepEqual(unit("legacy-large", "core"), { path: "core", files: 50, read: 5, page: "components/core.md", mentioned: false, fromListing: false });
+  assert.equal(kb("legacy-large").generatedAt, stamp, "the pages did not change, so nothing built on them is stale");
 });
