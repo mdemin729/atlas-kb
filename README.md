@@ -28,7 +28,7 @@ npm run build
 npm start
 ```
 
-Then open http://127.0.0.1:4317. For development with hot reload use `npm run dev` (web on :5317, API on :4317).
+Then open http://127.0.0.1:4417. For development with hot reload use `npm run dev` (web on :5317, API on :4417).
 
 `npm test` runs the server tests in under half a minute without calling a model: the rule that decides
 where an agent may read and write, the file tools, the sandbox configuration of each backend, who may call
@@ -356,7 +356,7 @@ The server exposes the knowledge bases at `/mcp` (MCP over Streamable HTTP, stat
 agent working in some repository can consult them as if they lived on another machine. For Claude Code:
 
 ```bash
-claude mcp add --transport http atlas http://127.0.0.1:4317/mcp
+claude mcp add --transport http atlas http://127.0.0.1:4417/mcp
 ```
 
 While the server listens on loopback, which is the default, the endpoint is open to every program on the
@@ -365,7 +365,7 @@ before moving the server to another address with `ATLAS_HOST`: beyond loopback t
 request until a token exists. A client sends the token as a bearer header:
 
 ```bash
-claude mcp add --transport http atlas http://atlas.internal:4317/mcp --header "Authorization: Bearer $ATLAS_MCP_TOKEN"
+claude mcp add --transport http atlas http://atlas.internal:4417/mcp --header "Authorization: Bearer $ATLAS_MCP_TOKEN"
 ```
 
 Without a token a caller is a guest: once the installation has accounts and guests may not read, the

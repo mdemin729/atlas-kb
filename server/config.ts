@@ -18,7 +18,7 @@ export const STAGING_DIR = path.join(DATA_DIR, "staging");
 export const DB_PATH = path.join(DATA_DIR, "atlas.db");
 export const KEY_PATH = path.join(DATA_DIR, "secret.key");
 
-export const PORT = Number(process.env.ATLAS_PORT ?? 4317);
+export const PORT = Number(process.env.ATLAS_PORT ?? 4417);
 export const HOST = process.env.ATLAS_HOST ?? "127.0.0.1";
 
 /**

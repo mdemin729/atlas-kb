@@ -12,9 +12,9 @@ const network: McpAccess = { host: "0.0.0.0" };
 const networkWithToken: McpAccess = { host: "0.0.0.0", token: TOKEN };
 
 function request(headers: Record<string, string> = {}, body?: unknown, method = "POST"): Request {
-  return new Request("http://127.0.0.1:4317/mcp", {
+  return new Request("http://127.0.0.1:4417/mcp", {
     method,
-    headers: { host: "127.0.0.1:4317", "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
+    headers: { host: "127.0.0.1:4417", "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
@@ -23,11 +23,11 @@ const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
 test("on loopback without a token the endpoint is open, but not to a web page", () => {
   assert.equal(mcpRefusal(request(), local), null);
-  assert.equal(mcpRefusal(request({ host: "localhost:4317" }), local), null);
-  assert.equal(mcpRefusal(request({ host: "[::1]:4317" }), { host: "::1" }), null);
-  assert.equal(mcpRefusal(request({ origin: "http://127.0.0.1:4317" }), local), null, "the app's own page is the same origin");
+  assert.equal(mcpRefusal(request({ host: "localhost:4417" }), local), null);
+  assert.equal(mcpRefusal(request({ host: "[::1]:4417" }), { host: "::1" }), null);
+  assert.equal(mcpRefusal(request({ origin: "http://127.0.0.1:4417" }), local), null, "the app's own page is the same origin");
   assert.deepEqual(mcpRefusal(request({ origin: "https://evil.example" }), local), { status: 403, message: "Cross-origin requests are not allowed." });
-  assert.equal(mcpRefusal(request({ host: "evil.example:4317" }), local)?.status, 403, "a name that was pointed at this machine");
+  assert.equal(mcpRefusal(request({ host: "evil.example:4417" }), local)?.status, 403, "a name that was pointed at this machine");
 });
 
 test("with a token every caller must present it", () => {
@@ -45,13 +45,13 @@ test("with a token every caller must present it", () => {
 });
 
 test("beyond loopback the endpoint is closed until a token is set", () => {
-  const closed = mcpRefusal(request({ host: "atlas.internal:4317" }), network);
+  const closed = mcpRefusal(request({ host: "atlas.internal:4417" }), network);
   assert.equal(closed?.status, 403);
   assert.match(closed?.message ?? "", /ATLAS_MCP_TOKEN/);
   assert.equal(mcpRefusal(request(), network)?.status, 403, "also for a caller on the machine itself");
-  assert.equal(mcpRefusal(request({ host: "atlas.internal:4317" }), networkWithToken)?.status, 401);
-  assert.equal(mcpRefusal(request({ host: "atlas.internal:4317", ...bearer(TOKEN) }), networkWithToken), null, "any Host is expected there");
-  assert.equal(mcpRefusal(request({ host: "atlas.internal:4317", origin: "https://evil.example", ...bearer(TOKEN) }), networkWithToken)?.status, 403);
+  assert.equal(mcpRefusal(request({ host: "atlas.internal:4417" }), networkWithToken)?.status, 401);
+  assert.equal(mcpRefusal(request({ host: "atlas.internal:4417", ...bearer(TOKEN) }), networkWithToken), null, "any Host is expected there");
+  assert.equal(mcpRefusal(request({ host: "atlas.internal:4417", origin: "https://evil.example", ...bearer(TOKEN) }), networkWithToken)?.status, 403);
 });
 
 test("a refused request gets an error an MCP client can show, and an accepted one reaches the server", async () => {
