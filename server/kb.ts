@@ -3,7 +3,7 @@ import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/pro
 import path from "node:path";
 import matter from "gray-matter";
 import { templateName } from "../shared/templates.ts";
-import type { Kb, KbPage, KbPageMeta } from "../shared/types.ts";
+import type { Kb, KbCoverage, KbPage, KbPageMeta } from "../shared/types.ts";
 import { KB_DIR } from "./config.ts";
 import { kbs } from "./db.ts";
 import { resolveInside } from "./paths.ts";
@@ -105,7 +105,7 @@ export async function prepareStaging(stagingDir: string, seedFromKbId?: string) 
 }
 
 /** Machine-readable provenance next to the pages, so an agent can tell how fresh a wiki is. */
-export async function writeManifest(kb: Kb, pages: KbPageMeta[]) {
+export async function writeManifest(kb: Kb, pages: KbPageMeta[], coverage: KbCoverage | null = null) {
   const interfaces = kb.kind === "repo" ? await readInterfaces(kbDir(kb.id)) : null;
   const manifest = {
     id: kb.id,
@@ -119,6 +119,8 @@ export async function writeManifest(kb: Kb, pages: KbPageMeta[]) {
     template: kb.kind === "system" ? { id: kb.template, name: templateName(kb.template) } : undefined,
     // What the repository provides and consumes, as listed in the frontmatter of interfaces.md.
     interfaces: interfaces?.declared ? { provides: interfaces.provides, consumes: interfaces.consumes } : undefined,
+    // What the pages of a repository cover, by the server's count of its source; see coverage.ts.
+    coverage: coverage ?? undefined,
     pages,
   };
   await writeFile(path.join(kbDir(kb.id), "kb.json"), JSON.stringify(manifest, null, 2));

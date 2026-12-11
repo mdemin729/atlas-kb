@@ -295,7 +295,8 @@ data/kbs/
                            repositories that belong to no system
   <kb-id>/
     kb.json                provenance: repository, branch, commit, generation time, or composed-from list;
-                           for a repository also its provided and consumed interfaces
+                           for a repository also its provided and consumed interfaces, and what the
+                           pages cover of its source (see "Depth and coverage")
     index.md               what this is + every page with a one-line summary
     architecture.md        C4-style context and container/component views
     interfaces.md          what the repository provides and consumes (the input for system-level wikis)
@@ -424,6 +425,30 @@ Repository knowledge bases always have the same structure. They are the input ev
 chat answer reads, so one predictable layout matters more there than a choice of style, and most template
 sections (stakeholders, deployment, quality goals) cannot be derived from a single codebase anyway.
 
+### Depth and coverage
+
+A repository is written at one of two depths, chosen per knowledge base:
+
+| Depth | What is written | Measured on two large repositories (Sonnet) |
+| --- | --- | --- |
+| Overview (the default) | A handful of pages from a survey of the code: 4-6 for a small library, up to about 15. | 8-10 pages, 10-21 files opened, 3 minutes, $0.50-0.70 |
+| Thorough | For a repository that is large by the server's count of its source (at least 200 source files in at least 5 large directories): the agent is given a table of where the source is, there is no ceiling on the number of pages, `architecture.md` ends with a Coverage table, and one more run completes what the count finds: large directories without a page, and pages written with little of their code opened. A small repository is written the same at either depth. | 25-27 pages, 231-381 files opened, about 30 minutes, $13.6-16.1 |
+
+The thorough depth is never a default: it costs twenty to thirty times the usage. It is chosen when one
+repository is added by URL, or later with **Update → Deepen** on the page of a large repository, which
+keeps the pages and sends the agent only what the count finds missing or unread. Two blind reviews of
+four wikis each (Avalonia, micronaut-core) ranked the thorough wiki first and today's overview last; one
+reviewer found the thorough wiki heavy to read (about 290 KB).
+
+Every repository wiki keeps a summary of what its pages cover in `kb.json`: the large directories of the
+source, which page is about each, and how many of its source files the agent opened. The page of a
+knowledge base shows it as names, never as a share: the parts no page describes, and the pages written
+mostly from file listings (those also carry a note). The numbers say what was looked at, not how
+accurate a page is: across 62 generations the share of files opened mostly restated the size of the
+repository, and in one traced case a file counted as opened was 8,568 lines long and read in part. A wiki
+written before the summary existed gets one on its next update, from the log of its jobs, without a
+model call. The count of files opened is also in the log of every job, for comparing runs.
+
 ### What you can tell the agent
 
 Every knowledge base, of a repository or of a system, takes two optional texts of yours:
@@ -484,7 +509,7 @@ plan limits instead.
 | Follow-up question in the same chat | | 3 s | |
 | Add the interface lists to a wiki written before they existed (no new commits, `claude-opus-5-5`) | frontmatter of `interfaces.md` only | 16-26 s | $0.08-0.12 |
 
-Large repositories will cost more; pick a cheaper model for the knowledge bases in Settings for bulk runs.
+Large repositories cost more, and far more at the thorough depth (see "Depth and coverage"); pick a cheaper model for the knowledge bases in Settings for bulk runs.
 
 The OpenCode backend was run end to end once, on Windows, with a free model from OpenCode's own provider:
 a five-page knowledge base for a one-file library (`jonschlinkert/is-number`) in 73 seconds, with valid

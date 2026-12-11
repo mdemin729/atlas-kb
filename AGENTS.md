@@ -54,6 +54,7 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   implements itself for a backend without tools (`file-tools.ts`); `agents/README.md` is the checklist
   for adding a backend. `prompts.ts` defines
   what a knowledge base is, `jobs.ts` orchestrates generate / update / compose, `chat.ts` answers questions.
+  `inventory.ts` counts where the source of a repository is, and `coverage.ts` checks a wiki against that count.
   `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
   relationship graph behind it. `backup.ts` writes and restores backups (`backup-cli.ts` is its command
   line), and `access.ts` decides which browser requests the server answers at all.
@@ -249,6 +250,23 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   never hand it to the agent as what the user said. Neither text may be filled from repository content,
   and an emphasis never shortens `index.md`, `architecture.md` or `interfaces.md`: the prompt says so,
   and `test/jobs.test.ts` checks it.
+- **Depth is a word of Atlas, not of a backend, and the thorough one is never assumed.** `kbs.depth`
+  (`overview` or `thorough`) decides how a repository is written; it is not the model's `effort`, is
+  never mapped to it and does not belong in `PER_BACKEND`. Only a repository that `isLarge` in
+  `server/inventory.ts` is written differently at the thorough depth, and an overview gets the prompt
+  it always had, byte for byte (`test/jobs.test.ts` checks both). The thorough depth costs twenty to
+  thirty times the usage: nothing may make it a default, a bulk add writes overviews, and the UI says
+  what it costs before it starts. An overview becomes thorough by an update that deepens the pages
+  that are there (`deepen` in `runRepoJob`), not by a regeneration.
+- **The coverage summary says what was looked at, and is shown as names.** `server/coverage.ts` checks
+  a thorough wiki against the server's count of the source (`lintCoverage`), and every repository
+  wiki keeps the summary in `kb.json` (`KbCoverage`). Files opened are a record of activity, not of
+  quality: never show them as a percentage, never make them a pass criterion beyond the floor in
+  `filesToRead`, and keep them out of the MCP output, which recorded benchmark arms pin. The summary
+  is read back from a file a restore may have put there, so `readCoverage` takes only what has its
+  shape, and a path from it never goes into a prompt: the units a prompt names come from the
+  inventory of the clone. The table of directories in a prompt is repository content: it is fenced as
+  data, and `PLAIN_PATH` keeps out a name that could be taken for anything else.
 - **No database migrations.** Tables are created with `CREATE TABLE IF NOT EXISTS`. A changed column does
   not reach an existing `data/atlas.db`; handle that explicitly (a new column also goes through
   `ensureColumn` in `server/db.ts`) or say that `data/` must be reset. The search index tables in

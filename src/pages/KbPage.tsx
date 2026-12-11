@@ -9,6 +9,7 @@ import {
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
+  Layers,
   MessagesSquare,
   RefreshCw,
   RotateCcw,
@@ -20,8 +21,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import { templateName } from "@shared/templates";
-import type { KbDetail, KbPageMeta } from "@shared/types";
+import type { KbDepth, KbDetail, KbPageMeta } from "@shared/types";
 import { ComposeDialog } from "@/components/ComposeDialog";
+import { CoverageSummary, ListingNotice, THOROUGH_COST } from "@/components/Coverage";
 import { JobProgress } from "@/components/JobProgress";
 import { useCan } from "@/lib/access";
 import { RepoNotesDialog } from "@/components/RepoNotesDialog";
@@ -124,7 +126,7 @@ function Header({ kb }: { kb: KbDetail }) {
   const manages = useCan("kb.manage");
   const asks = useCan("ask");
   const refresh = useMutation({
-    mutationFn: (mode: "update" | "regenerate") => api.refreshKb(kb.id, mode),
+    mutationFn: (job: { mode: "update" | "regenerate"; depth?: KbDepth }) => api.refreshKb(kb.id, job.mode, job.depth),
     onSuccess: invalidate,
     onError: (e) => toast.error("Could not start the job", { description: (e as Error).message }),
   });
@@ -144,6 +146,9 @@ function Header({ kb }: { kb: KbDetail }) {
       navigate(`/chat/${chat.id}`);
     },
   });
+
+  /** A large repository whose pages were written as an overview can be deepened where it is. */
+  const deepens = !system && !!kb.coverage?.large && kb.coverage.depth !== "thorough";
 
   const commitUrl = kb.repoUrl && kb.commitSha ? `${kb.repoUrl}${kb.provider === "gitlab" ? "/-/commit/" : "/commit/"}${kb.commitSha}` : null;
 
@@ -188,6 +193,7 @@ function Header({ kb }: { kb: KbDetail }) {
             )}
             {kb.generatedAt && <span>generated {timeAgo(kb.generatedAt)}</span>}
             {kb.pageCount > 0 && <span>{kb.pageCount} pages</span>}
+            <CoverageSummary kb={kb} />
           </div>
           {(system ? kb.sources.length > 0 : kb.usedBy.length > 0) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
@@ -217,7 +223,7 @@ function Header({ kb }: { kb: KbDetail }) {
                   <SlidersHorizontal /> Edit
                 </Button>
               </Tooltip>
-              <Button variant="outline" size="sm" disabled={busy} loading={refresh.isPending} onClick={() => refresh.mutate("regenerate")}>
+              <Button variant="outline" size="sm" disabled={busy} loading={refresh.isPending} onClick={() => refresh.mutate({ mode: "regenerate" })}>
                 <RefreshCw /> Recompose
               </Button>
             </>
@@ -235,23 +241,40 @@ function Header({ kb }: { kb: KbDetail }) {
               <PopoverContent align="end" className="w-80">
                 {[
                   {
-                    mode: "update" as const,
+                    key: "update",
+                    job: { mode: "update" as const },
                     icon: RefreshCw,
                     title: "Update from new commits",
                     text: "Fetch the repository and let the agent revise only the pages affected by what changed.",
                   },
+                  // Offered for a large repository whose pages are an overview: the expensive step is asked for, never assumed.
+                  ...(deepens
+                    ? [
+                        {
+                          key: "deepen",
+                          job: { mode: "update" as const, depth: "thorough" as const },
+                          icon: Layers,
+                          title: "Deepen",
+                          text: `Keep the pages and let the agent read the code of every large part: it writes the pages that are missing and revises the ones written from file listings. ${THOROUGH_COST}`,
+                        },
+                      ]
+                    : []),
                   {
-                    mode: "regenerate" as const,
+                    key: "regenerate",
+                    job: { mode: "regenerate" as const },
                     icon: RotateCcw,
                     title: "Regenerate from scratch",
-                    text: "Discard the current pages and write the whole knowledge base again.",
+                    text:
+                      kb.depth === "thorough" && kb.coverage?.large
+                        ? `Discard the current pages and write the whole knowledge base again, as a thorough wiki. ${THOROUGH_COST}`
+                        : "Discard the current pages and write the whole knowledge base again.",
                   },
                 ].map((item) => (
                   <button
-                    key={item.mode}
+                    key={item.key}
                     onClick={() => {
                       setMenuOpen(false);
-                      refresh.mutate(item.mode);
+                      refresh.mutate(item.job);
                     }}
                     className="flex w-full gap-3 rounded-lg p-2.5 text-left transition-colors hover:bg-accent"
                   >
@@ -448,6 +471,7 @@ export function KbPage() {
                   </EmptyState>
                 ) : (
                   <motion.div key={pagePath} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22 }}>
+                    <ListingNotice kb={kb} page={pagePath} />
                     <Markdown base={base} sourceRepo={sourceRepo}>
                       {page.data.content}
                     </Markdown>
