@@ -34,6 +34,23 @@ async function walkMarkdown(root: string, dir = root): Promise<string[]> {
 const unquoted = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2");
 
 /**
+ * How gray-matter is called. It takes the language of the frontmatter from the page itself, from
+ * what follows the opening `---`, and its engine for `js` hands the text to `eval`: a page that
+ * starts with `---js` would run in this process. A page is written by an agent that has read an
+ * untrusted repository, or comes out of a backup, so that engine only refuses. The name covers
+ * `js` and `javascript` in any case; an engine gray-matter does not have (`coffee`) throws already.
+ * Passing options also keeps gray-matter from its cache, which keeps a text it failed on and hands
+ * it back the next time as a page without frontmatter, with no error.
+ */
+const MATTER = {
+  engines: {
+    javascript: () => {
+      throw new Error("Only YAML frontmatter is read.");
+    },
+  },
+};
+
+/**
  * The frontmatter of a page and the text after it. An agent writes the frontmatter by hand, and a
  * summary with a colon in it ("Server runtime: the request lifecycle") is not YAML: such a page
  * would lose its title, its summary and the sources it says it is about. What YAML cannot read is
@@ -43,9 +60,7 @@ const unquoted = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2")
  */
 export function frontmatter(raw: string): { data: Record<string, unknown>; content: string } {
   try {
-    // With options gray-matter does not use its cache, which keeps a text it failed on and hands it
-    // back the next time as a page without frontmatter, with no error.
-    const parsed = matter(raw, {});
+    const parsed = matter(raw, MATTER);
     return { data: parsed.data, content: parsed.content };
   } catch {
     const block = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(raw);
@@ -335,7 +350,7 @@ export async function readInterfaces(root: string): Promise<InterfacesReport> {
   if (!existsSync(file)) return { exists: false, declared: false, provides: [], consumes: [], problems: [] };
   let data: Record<string, unknown>;
   try {
-    data = matter(await readFile(file, "utf8"), {}).data;
+    data = matter(await readFile(file, "utf8"), MATTER).data;
   } catch (e) {
     const reason = (e as Error).message.split("\n")[0];
     return { exists: true, declared: false, provides: [], consumes: [], problems: [`The frontmatter is not valid YAML: ${reason}`] };

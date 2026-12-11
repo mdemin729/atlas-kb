@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { filesToRead, fixCitations, lintCoverage } from "../server/coverage.ts";
 import { inventoryOf, inventoryTable, isLarge } from "../server/inventory.ts";
-import { frontmatter, listPages } from "../server/kb.ts";
+import { frontmatter, listPages, readInterfaces } from "../server/kb.ts";
 
 // The count of where the source of a repository is, and what the wiki of a large one is checked
 // for against it. Everything here works on lists of paths and on Markdown files: no git, no agent.
@@ -171,6 +171,24 @@ test("a citation that is not a path from the root is rewritten to the one file i
   assert.ok(text.includes("put it in `resources/application.yml`:"), "a short path is a shorthand only under what the page is about");
   assert.ok(text.includes("\n`context/DefaultContext.java` inside a code block"), "nor is anything inside a code block");
   assert.ok(readFileSync(path.join(dir, "index.md"), "utf8").includes("See `README.md` and `http/src/main/java/io/acme/Filter.java:10`."));
+});
+
+test("frontmatter that names JavaScript as its language is never run", async () => {
+  // gray-matter takes the language from the page and has an engine that evaluates it.
+  const marks = globalThis as unknown as Record<string, unknown>;
+  for (const [n, opening] of ["---js", "---JS", "--- javascript", "---javascript"].entries()) {
+    const key = `atlasFrontmatterRan${n}`;
+    const raw = `${opening}\n{ title: (globalThis.${key} = "ran") }\n---\n\n# Page\n`;
+    assert.deepEqual(frontmatter(raw), { data: {}, content: raw }, `${opening} is a page without frontmatter`);
+    assert.equal(marks[key], undefined, `${opening} was evaluated`);
+
+    const dir = wikiDir({ "index.md": raw, "interfaces.md": raw });
+    assert.deepEqual((await listPages(dir)).map((p) => p.title), ["Page", "Page"]);
+    const report = await readInterfaces(dir);
+    assert.equal(report.declared, false);
+    assert.equal(report.problems.length, 1);
+    assert.equal(marks[key], undefined, `${opening} was evaluated when the pages were read`);
+  }
 });
 
 test("a page whose frontmatter is not YAML keeps its title, its summary and its sources", async () => {
