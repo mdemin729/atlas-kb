@@ -1,0 +1,74 @@
+{
+  "id": "e10",
+  "category": "impact",
+  "question": "micronaut-aws's function-aws-api-proxy runs Micronaut applications on AWS Lambda behind API Gateway (payload v1 and v2) and an Application Load Balancer by building on micronaut-servlet's servlet-core module. Suppose micronaut-servlet changed ServletHttpHandler so that exchange(REQ, RES) could return before the response is written, for example because the default of ServletHttpRequest.isAsyncSupported() became true, or changed the abstract createExchange or the constructor. Which classes in micronaut-aws would break, where, and why? Say what each Lambda entry point does with the value exchange returns, how the API Gateway request objects take part in the servlet contract, and which path of ServletHttpHandler they take today.",
+  "openQuestion": "Micronaut's AWS Lambda support for API Gateway (payload v1 and v2) and Application Load Balancer events is built on the servlet abstraction layer of Micronaut (ServletHttpHandler, ServletExchange, ServletHttpRequest). Suppose ServletHttpHandler changed so that exchange(REQ, RES) could return before the response is written, for example because the default of ServletHttpRequest.isAsyncSupported() became true, or changed the abstract createExchange or the constructor. Which Lambda classes would break, where, and why? Say what each Lambda entry point does with the value exchange returns, how the API Gateway request objects take part in the servlet contract, and which path of ServletHttpHandler they take today.",
+  "reference": "Three handlers extend `ServletHttpHandler`: `ApiGatewayProxyEventHandler` (v1), `APIGatewayV2HTTPEventHandler` (v2) and `ApplicationLoadBalancerHandler` (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyEventHandler.java:37`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload2/APIGatewayV2HTTPEventHandler.java:37`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/alb/ApplicationLoadBalancerHandler.java:33`). Each calls the protected constructor `(ApplicationContext, ConversionService)`, which takes the body handler registry, core's `StaticResourceResolver` and `RouteExecutor` from the context (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:136`), and implements the abstract `createExchange(REQ, RES)` (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:707`) by building a request object around the Lambda event and a response object around a new response event (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyEventHandler.java:44`). The request base class `ApiGatewayServletRequest` is at once a `MutableServletHttpRequest` and the `ServletExchange`, returning itself as the request (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java:79`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java:165`); the responses extend `AbstractServletHttpResponse`, a `ServletHttpResponse` (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/AbstractServletHttpResponse.java:46`). The Lambda `RequestHandler`s create the handler and return `httpHandler.exchange(input, new ...ResponseEvent()).getResponse().getNativeResponse()` (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyRequestEventFunction.java:59`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload2/APIGatewayV2HTTPEventFunction.java:59`, `micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/alb/ApplicationLoadBalancerFunction.java:60`): they read the response event the moment `exchange` returns. That is correct today because `exchange` calls `service`, which takes the blocking path unless the request says it supports async (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:194`, `micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:411`); the API Gateway request does not override `isAsyncSupported`, whose default is false (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java:79`), and `serviceBlocking` waits for the route result with `get()` and transfers the response before returning (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:508`, `micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:518`). If async became the default, `exchange` would return before the body and status are written and the Lambda would return an incomplete or empty response event; nothing would fail to compile. A changed `createExchange` or constructor signature would instead be a compile error in the three handlers, and `ApiGatewayBinderRegistry`, which `@Replaces` core's request binder registry by extending servlet's `ServletBinderRegistry`, would break with a changed `ServletBinderRegistry` constructor (`micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayBinderRegistry.java:33`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The v1, v2 and ALB Lambda handlers all extend ServletHttpHandler and implement its abstract createExchange(REQ, RES).",
+      "vital": true,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyEventHandler.java:37", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload2/APIGatewayV2HTTPEventHandler.java:44", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/alb/ApplicationLoadBalancerHandler.java:39", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:707"]
+    },
+    {
+      "id": "f2",
+      "text": "Each Lambda function class returns exchange(...).getResponse().getNativeResponse() immediately, so it relies on exchange having completed the response.",
+      "vital": true,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyRequestEventFunction.java:59", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload2/APIGatewayV2HTTPEventFunction.java:59", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/alb/ApplicationLoadBalancerFunction.java:60"]
+    },
+    {
+      "id": "f3",
+      "text": "Today the Lambda requests take ServletHttpHandler's blocking path, because they do not override isAsyncSupported() and its default is false; serviceBlocking waits for the result and transfers the response before returning.",
+      "vital": true,
+      "evidence": ["micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:411", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java:79", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:508", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:518"]
+    },
+    {
+      "id": "f4",
+      "text": "ApiGatewayServletRequest implements both the servlet request and ServletExchange interfaces and returns itself from getRequest().",
+      "vital": false,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java:79", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java:166"]
+    },
+    {
+      "id": "f5",
+      "text": "The handlers call ServletHttpHandler's protected (ApplicationContext, ConversionService) constructor, which pulls core beans such as StaticResourceResolver and RouteExecutor from the context.",
+      "vital": false,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyEventHandler.java:40", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:136", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:139"]
+    },
+    {
+      "id": "f6",
+      "text": "ApiGatewayBinderRegistry extends servlet's ServletBinderRegistry and replaces core's DefaultRequestBinderRegistry, so it also depends on servlet-core's binder contract.",
+      "vital": false,
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayBinderRegistry.java:33", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayBinderRegistry.java:34"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The Lambda handlers run requests on ServletHttpHandler's asynchronous path and wait on a future of their own before reading the response.",
+      "why_false": "They take the blocking path (isAsyncSupported defaults to false and is not overridden) and read the response directly after exchange returns.",
+      "evidence": ["micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java:79", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyRequestEventFunction.java:59"]
+    },
+    {
+      "id": "d2",
+      "text": "micronaut-aws's API Gateway support translates events into a Netty request and runs it through micronaut-core's Netty server pipeline, so servlet changes do not affect it.",
+      "why_false": "The handlers subclass micronaut-servlet's ServletHttpHandler and the request classes implement servlet-core interfaces.",
+      "evidence": ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyEventHandler.java:37", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java:79"]
+    },
+    {
+      "id": "d3",
+      "text": "Switching the default of isAsyncSupported to true would make the Lambda handlers fail to compile.",
+      "why_false": "It is a default method they do not override; the effect is behavioural: exchange would return before the response is complete.",
+      "evidence": ["micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java:79", "micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java:411"]
+    }
+  ],
+  "repos": ["micronaut-aws", "micronaut-servlet"],
+  "files": [
+    ["micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java"],
+    ["micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpRequest.java"],
+    ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyEventHandler.java", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload2/APIGatewayV2HTTPEventHandler.java", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/alb/ApplicationLoadBalancerHandler.java"],
+    ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload1/ApiGatewayProxyRequestEventFunction.java", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/payload2/APIGatewayV2HTTPEventFunction.java", "micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/alb/ApplicationLoadBalancerFunction.java"],
+    ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayServletRequest.java"],
+    ["micronaut-aws/function-aws-api-proxy/src/main/java/io/micronaut/function/aws/proxy/ApiGatewayBinderRegistry.java"]
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "id": "d13",
+  "category": "cross-flow",
+  "question": "A blocking (non-reactive) bean method annotated `@Cacheable(\"books\")` with one `String` parameter is called, and micronaut-redis's redis-lettuce-cache is configured with `redis.caches.books` (no pool). Trace the call from micronaut-cache's cache-core interceptor to Redis and back: how the interceptor is attached and chooses its synchronous path, how the key is generated, how the cache named \"books\" is found and which class backs it, how the key and the value are serialized, which Redis commands are sent on a hit and on a miss (including expiry settings and a null result), and what happens when Redis throws an exception.",
+  "openQuestion": "A blocking (non-reactive) bean method annotated `@Cacheable(\"books\")` with one `String` parameter is called, and the application uses Micronaut's Lettuce Redis cache with `redis.caches.books` configured (no pool). Trace the call from the cache interceptor to Redis and back: how the interceptor is attached and chooses its synchronous path, how the key is generated, how the cache named \"books\" is found and which class backs it, how the key and the value are serialized, which Redis commands are sent on a hit and on a miss (including expiry settings and a null result), and what happens when Redis throws an exception.",
+  "reference": "`@Cacheable` is meta-annotated `@CacheAnnotation`, an `@Around` advice annotation (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/annotation/Cacheable.java:43`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/annotation/CacheAnnotation.java:37`) bound to `CacheInterceptor` via `@InterceptorBean(CacheAnnotation.class)` (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:73`). The interceptor asks micronaut-core's `InterceptedMethod.of` for the result type; for a plain return type it is `SYNCHRONOUS` and `interceptSync` runs (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:126`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:163`, `micronaut-core/aop/src/main/java/io/micronaut/aop/InterceptedMethod.java:58`). The key comes from `DefaultCacheKeyGenerator`, which returns the single non-array parameter itself (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/DefaultCacheKeyGenerator.java:43`). Without `atomic`, each cache name is looked up with `cacheManager.getCache(name)` and `get(key, returnArgument)` is called (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:416`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:418`). `DefaultCacheManager` is built from all `SyncCache` beans keyed by `getName()`, rejecting duplicates; an unknown name goes to a `DynamicCacheManager` or fails with `ConfigurationException` \"No cache configured for name\" (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheManager.java:68`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheManager.java:103`). The Redis cache bean exists per `redis.caches.<name>` entry: `RedisCacheConfiguration` is `@EachProperty(\"redis.caches\")` and `RedisCache` is `@EachBean(RedisCacheConfiguration.class)`, active unless `redis.pool.enabled` is true, in which case `RedisConnectionPoolCache` is used; its name is the configured cache name (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCacheConfiguration.java:31`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:52`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:54`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:96`). `AbstractRedisCache.get` serializes the key with micronaut-cache's `DefaultStringKeySerializer` unless a key serializer is configured, producing `<namespace:>books:<key>` bytes (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:134`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:604`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:74`); values use micronaut-core's `JdkSerializer` unless a value serializer is configured (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:113`). `RedisCache.getValue` sends GET, plus PEXPIRE when `expire-after-access` is set, and deserializes the bytes (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:193`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:195`). On a miss the method runs and `syncPut` stores the result, or invalidates the key (DEL) when the result is null (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:437`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:802`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:158`); the put is SET, or PSETEX when an expire-after-write policy is set, or DEL when the value serializes to nothing (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:367`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:369`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:372`). Reads and writes are retried only when `read-retries` / `insert-retries` are set, which requires Micronaut Retry (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:124`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:515`). A `RuntimeException` from the cache goes to `CacheErrorHandler.handleLoadError` / `handlePutError`; the default `DefaultCacheErrorHandler` keeps the interface defaults, which return true, so the exception is rethrown to the caller instead of falling back to the method (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:428`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:807`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/CacheErrorHandler.java:76`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheErrorHandler.java:29`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "For a method with a plain (non-reactive, non-CompletionStage) return type, CacheInterceptor takes the SYNCHRONOUS branch determined by micronaut-core's InterceptedMethod and runs interceptSync, which calls SyncCache.get(key, type) on each cache name in turn.",
+      "vital": false,
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:126", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:163", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:418"]
+    },
+    {
+      "id": "f2",
+      "text": "The cache is found by name in DefaultCacheManager, which maps every SyncCache bean by getName(); the Redis caches are one RedisCache bean per redis.caches.<name> entry (@EachProperty / @EachBean), replaced by RedisConnectionPoolCache when redis.pool.enabled is true.",
+      "vital": true,
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheManager.java:68", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCacheConfiguration.java:31", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:52", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:54"]
+    },
+    {
+      "id": "f3",
+      "text": "With a single String parameter the default key generator uses the parameter itself as the key, and the Redis cache's default key serializer (DefaultStringKeySerializer from micronaut-cache) writes it as <prefix>:<value>, where the prefix is the cache name, preceded by a namespace if one is configured.",
+      "vital": true,
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/DefaultCacheKeyGenerator.java:43", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:604", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:74"]
+    },
+    {
+      "id": "f4",
+      "text": "Values are serialized by default with micronaut-core's JdkSerializer (Java serialization), unless a value-serializer is configured.",
+      "vital": false,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:113", "micronaut-core/core/src/main/java/io/micronaut/core/serialize/JdkSerializer.java:62"]
+    },
+    {
+      "id": "f5",
+      "text": "A lookup is a Redis GET (followed by PEXPIRE when expire-after-access is configured); on a miss the method runs and its result is stored with SET, or PSETEX when an expire-after-write policy is configured.",
+      "vital": true,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:193", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:195", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:367", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:369"]
+    },
+    {
+      "id": "f6",
+      "text": "When the method returns null, the interceptor invalidates the key instead of storing it, which in RedisCache is a DEL.",
+      "vital": false,
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:802", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:158"]
+    },
+    {
+      "id": "f7",
+      "text": "A RuntimeException from the Redis cache during the lookup or the put is passed to CacheErrorHandler; the default handler returns true, so the exception is rethrown to the caller rather than ignored.",
+      "vital": false,
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:428", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:807", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/CacheErrorHandler.java:76", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheErrorHandler.java:29"]
+    },
+    {
+      "id": "f8",
+      "text": "Redis reads and writes are retried only when read-retries or insert-retries are configured above zero, which then requires Micronaut Retry's RetryOperationsFactory.",
+      "vital": false,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:122", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:126", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:515"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "If Redis is unreachable, the cache error is logged and the method is simply invoked as if the cache missed.",
+      "why_false": "The default CacheErrorHandler returns true from handleLoadError and handlePutError, so the interceptor rethrows the exception.",
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/CacheErrorHandler.java:76", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java:429"]
+    },
+    {
+      "id": "d2",
+      "text": "Values are stored in Redis as JSON produced by the application's JSON mapper.",
+      "why_false": "The default value serializer is micronaut-core's JdkSerializer, Java object serialization.",
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:113"]
+    },
+    {
+      "id": "d3",
+      "text": "A @Cacheable method whose cache name has no redis.caches entry gets a Redis cache created on the fly with default settings.",
+      "why_false": "Redis caches exist only per configured RedisCacheConfiguration; DefaultCacheManager throws ConfigurationException for an unknown name unless a DynamicCacheManager bean supplies one.",
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheManager.java:103", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:52"]
+    }
+  ],
+  "repos": ["micronaut-cache", "micronaut-redis", "micronaut-core"],
+  "files": [
+    ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java"],
+    ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheManager.java"],
+    ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/DefaultCacheKeyGenerator.java"],
+    ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java"],
+    ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/CacheErrorHandler.java"],
+    ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java"],
+    ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java"],
+    ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCacheConfiguration.java"],
+    ["micronaut-core/aop/src/main/java/io/micronaut/aop/InterceptedMethod.java"],
+    ["micronaut-core/core/src/main/java/io/micronaut/core/serialize/JdkSerializer.java"]
+  ]
+}

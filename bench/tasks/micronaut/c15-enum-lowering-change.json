@@ -1,0 +1,83 @@
+{
+  "id": "c15",
+  "category": "where-change",
+  "question": "In micronaut-sourcegen, suppose you want to change how an EnumDef is turned into bytecode, for example to change the members synthesized for a generated enum (the constant fields, $VALUES, $values(), values(), valueOf, or the constructors). Which files in which modules must change, starting from sourcegen-bytecode-writer-core, and what else is affected: the ASM writer (sourcegen-bytecode-writer), the JDK ClassFile writer (sourcegen-bytecode-writer-jdk), the generators built on them, the source backends, and the tests? Say why each location is involved and which constraints the change must respect.",
+  "openQuestion": "In Micronaut's source generation library, suppose you want to change how a model enum (EnumDef) is turned into bytecode, for example to change the members synthesized for a generated enum (the constant fields, $VALUES, $values(), values(), valueOf, or the constructors). Which files in which modules must change, starting from the backend-neutral bytecode core module (sourcegen-bytecode-writer-core), and what else is affected: the ASM bytecode writer, the JDK ClassFile writer, the generators built on them, the source backends, and the tests? Say why each location is involved and which constraints the change must respect.",
+  "reference": "The lowering lives in one place: `EnumGenUtils.toClassDef` in sourcegen-bytecode-writer-core builds a final `ClassDef` extending `Enum<E>`, adds one `public static final` field per constant initialized with `new E(name, ordinal, args...)`, wraps declared constructors as private constructors taking `(String, int, ...)` that call `Enum(String,int)` and then a private `$constructorN` method (or adds a default one), and synthesizes `$values()`, `$VALUES`, `values()` (a clone of `$VALUES`) and `valueOf(String)` via `Enum.valueOf` (`micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:59`, `micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:78`, `micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:108`, `micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:152`). The same file decides which lowered classes and fields get the enum flag: `isEnum` (superclass is `java.lang.Enum`) and `isEnumField` (initializer is a `NewInstance` of the enum itself) (`micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:178`, `micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:192`), so a change to how constants are initialized must keep these predicates in step, or the constants lose `ACC_ENUM`. Both bytecode writers consume it: the ASM `ByteCodeWriter` writes an `EnumDef` as `writeClass(..., EnumGenUtils.toClassDef(enumDef), ...)` through the `io.micronaut.sourcegen.bytecode.EnumGenUtils` compatibility facade that only delegates to the core class (`micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java:154`, `micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/EnumGenUtils.java:40`), and the JDK `JdkClassFileWriter` lowers it the same way (`micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:107`). Each writer sets the flags itself from the predicates: ASM at `micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java:242` and `micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java:673`, JDK at `micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:477` and `micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:667`. Inner-class flags of an enum come from two separate places that must agree: core `ModifierUtils.objectFlags` (used by the JDK writer's `innerClassFlags`) and the ASM writer's own `getModifiersFlag(ObjectDef)` (`micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/ModifierUtils.java:115`, `micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/ModifierUtils.java:157`, `micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java:806`). The core module depends only on sourcegen-model and must stay free of any bytecode library: it defines the JVMS flag values itself, and both writers expose it as `api` (`micronaut-sourcegen/sourcegen-bytecode-writer-core/build.gradle.kts:12`, `micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/ModifierUtils.java:31`, `micronaut-sourcegen/sourcegen-bytecode-writer/build.gradle.kts:13`, `micronaut-sourcegen/sourcegen-bytecode-writer-jdk/build.gradle.kts:19`); the JDK side even excludes ASM (`micronaut-sourcegen/sourcegen-generator-bytecode-jdk/build.gradle.kts:21`). Not affected: the generators (`sourcegen-generator-bytecode`, `sourcegen-generator-bytecode-jdk`) only call the writers, and the Java source backend renders an `EnumDef` as a native Java enum with `TypeSpec.enumBuilder` (`micronaut-sourcegen/sourcegen-generator-java/src/main/java/io/micronaut/sourcegen/JavaPoetSourceGenerator.java:167`); that is also what the JDK writer produces when the direct ClassFile path does not support a definition and it falls back to compiling Java source of the original definition, so the core lowering is bypassed there (`micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:108`, `micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/ByteCodeWriter.java:204`). Tests: the shared `ByteCodeWriterTck.writesEnums` checks `isEnum()`, the `Enum` superclass, finality, constants, ordinals and `valueOf` for every backend, since both writers' tests depend on sourcegen-bytecode-writer-tck (`micronaut-sourcegen/sourcegen-bytecode-writer-tck/src/main/java/io/micronaut/sourcegen/bytecode/tck/ByteCodeWriterTck.java:993`, `micronaut-sourcegen/sourcegen-bytecode-writer/build.gradle.kts:23`, `micronaut-sourcegen/sourcegen-bytecode-writer-jdk/build.gradle.kts:27`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The enum lowering (EnumDef to a final ClassDef extending Enum<E> with constant fields, $values(), $VALUES, values(), valueOf and wrapped constructors) is implemented once, in EnumGenUtils.toClassDef of sourcegen-bytecode-writer-core; that is the file to change.",
+      "vital": true,
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:59", "micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:69", "micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:108", "micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:138"]
+    },
+    {
+      "id": "f2",
+      "text": "Both bytecode writers use that lowering: the ASM ByteCodeWriter (via the delegating io.micronaut.sourcegen.bytecode.EnumGenUtils facade) and the JDK JdkClassFileWriter, so a change in the core applies to both backends.",
+      "vital": true,
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java:154", "micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/EnumGenUtils.java:40", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:107"]
+    },
+    {
+      "id": "f3",
+      "text": "ACC_ENUM on the lowered class and on constant fields is decided by EnumGenUtils.isEnum (superclass is java.lang.Enum) and isEnumField (initializer is a NewInstance of the enum type), which each writer applies itself; a change to how constants are initialized must keep isEnumField in step.",
+      "vital": true,
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:180", "micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java:193", "micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java:242", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:667"]
+    },
+    {
+      "id": "f4",
+      "text": "Flags for an enum written as a member type are computed twice: by core ModifierUtils.objectFlags (used by innerClassFlags in the JDK writer) and by the ASM writer's own getModifiersFlag(ObjectDef); a flag change must be made in both.",
+      "vital": false,
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/ModifierUtils.java:115", "micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/ModifierUtils.java:157", "micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java:806", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:225"]
+    },
+    {
+      "id": "f5",
+      "text": "sourcegen-bytecode-writer-core depends only on sourcegen-model and uses no bytecode library (it defines the JVMS flag constants itself), because both the ASM writer and the ASM-free JDK writer consume it as an api dependency.",
+      "vital": false,
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer-core/build.gradle.kts:12", "micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/ModifierUtils.java:31", "micronaut-sourcegen/sourcegen-bytecode-writer/build.gradle.kts:13", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/build.gradle.kts:19"]
+    },
+    {
+      "id": "f6",
+      "text": "Source backends are not affected: JavaPoetSourceGenerator writes an EnumDef as a native Java enum, and the JDK writer's source-compiling fallback (used when the direct ClassFile path does not support a definition) also bypasses the core lowering.",
+      "vital": false,
+      "evidence": ["micronaut-sourcegen/sourcegen-generator-java/src/main/java/io/micronaut/sourcegen/JavaPoetSourceGenerator.java:167", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:108", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/ByteCodeWriter.java:204"]
+    },
+    {
+      "id": "f7",
+      "text": "The shared ByteCodeWriterTck.writesEnums test (isEnum, Enum superclass, final, constants, ordinal, valueOf) runs against both writers, whose tests depend on sourcegen-bytecode-writer-tck.",
+      "vital": false,
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer-tck/src/main/java/io/micronaut/sourcegen/bytecode/tck/ByteCodeWriterTck.java:993", "micronaut-sourcegen/sourcegen-bytecode-writer/build.gradle.kts:23", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/build.gradle.kts:27"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The ASM backend has its own enum lowering in sourcegen-bytecode-writer's EnumGenUtils, so the change must be duplicated there and in the core.",
+      "why_false": "io.micronaut.sourcegen.bytecode.EnumGenUtils is a compatibility facade whose methods only delegate to the core EnumGenUtils.",
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/EnumGenUtils.java:40", "micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/EnumGenUtils.java:51"]
+    },
+    {
+      "id": "d2",
+      "text": "The JDK ClassFile writer emits enums natively through the ClassFile API without the model-level lowering, so it is unaffected by a change in sourcegen-bytecode-writer-core.",
+      "why_false": "JdkClassFileWriter.write replaces an EnumDef with EnumGenUtils.toClassDef(enumDef) before writing it, the same way the ASM backend does.",
+      "evidence": ["micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:106", "micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java:107"]
+    },
+    {
+      "id": "d3",
+      "text": "The change also requires editing JavaPoetSourceGenerator, because the Java source backend reuses the lowered enum class from the bytecode core.",
+      "why_false": "The Java source backend builds a native enum with TypeSpec.enumBuilder and does not depend on sourcegen-bytecode-writer-core.",
+      "evidence": ["micronaut-sourcegen/sourcegen-generator-java/src/main/java/io/micronaut/sourcegen/JavaPoetSourceGenerator.java:167", "micronaut-sourcegen/sourcegen-generator-java/build.gradle.kts:6"]
+    }
+  ],
+  "repos": ["micronaut-sourcegen"],
+  "files": [
+    ["micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/EnumGenUtils.java"],
+    ["micronaut-sourcegen/sourcegen-bytecode-writer-core/src/main/java/io/micronaut/sourcegen/bytecode/core/ModifierUtils.java"],
+    ["micronaut-sourcegen/sourcegen-bytecode-writer-core/build.gradle.kts"],
+    ["micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/ByteCodeWriter.java"],
+    ["micronaut-sourcegen/sourcegen-bytecode-writer/src/main/java/io/micronaut/sourcegen/bytecode/EnumGenUtils.java"],
+    ["micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/JdkClassFileWriter.java"],
+    ["micronaut-sourcegen/sourcegen-bytecode-writer-jdk/src/main/java/io/micronaut/sourcegen/bytecode/jdk/ByteCodeWriter.java"],
+    ["micronaut-sourcegen/sourcegen-bytecode-writer-tck/src/main/java/io/micronaut/sourcegen/bytecode/tck/ByteCodeWriterTck.java"],
+    ["micronaut-sourcegen/sourcegen-generator-java/src/main/java/io/micronaut/sourcegen/JavaPoetSourceGenerator.java"]
+  ]
+}

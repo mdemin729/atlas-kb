@@ -1,0 +1,85 @@
+{
+  "id": "s11",
+  "category": "cross-flow",
+  "question": "How does the health check v2 extension of opentelemetry-collector-contrib (extension/healthcheckv2extension, implemented in internal/healthcheck) learn component health from the opentelemetry-collector service? Trace a component status event from where the core service records it to the contrib extension's aggregator: which core code validates and forwards status changes and what it drops, which extensioncapabilities interfaces the contrib extension implements and when the service calls them, how the extension avoids the aggregate status flapping while components start, what happens to events that arrive after the extension has shut down, and what a FatalError event additionally causes in the core.",
+  "reference": "The service creates a `status.Reporter` whose change callback is `Host.NotifyComponentStatusChange`; invalid transitions are passed to a callback that ignores them unless they are `ErrStatusNotReady` (`opentelemetry-collector/service/service.go:201`). The reporter keeps one state machine per component instance under a mutex and only calls the change callback after a valid transition (None→Starting, Starting→OK/errors/Stopping, PermanentError only→Stopping, FatalError and Stopped are terminal) (`opentelemetry-collector/service/internal/status/status.go:47`, `opentelemetry-collector/service/internal/status/status.go:129`, `opentelemetry-collector/service/internal/status/status.go:153`). `Host.NotifyComponentStatusChange` hands the event to every extension that implements `ComponentStatusWatcher` (via `Changed`) and, for FatalError, also sends the error to the async error channel that shuts the collector down (`opentelemetry-collector/service/internal/graph/host.go:82`, `opentelemetry-collector/service/extensions/extensions.go:135`). The v2 factory simply builds `healthcheck.NewHealthCheckExtension` with the shared config (`opentelemetry-collector-contrib/extension/healthcheckv2extension/factory.go:34`). That extension implements `Changed`, `ConfigSnapshotWatcher` and `PipelineWatcher` (`opentelemetry-collector-contrib/internal/healthcheck/extension.go:38`). It builds a `status.Aggregator` whose error priority is permanent unless only recoverable errors are requested, and starts its event loop goroutine in the constructor so that `Changed` (which sends on an unbuffered channel) does not block the reporter before the extension starts (`opentelemetry-collector-contrib/internal/healthcheck/extension.go:50`, `opentelemetry-collector-contrib/internal/healthcheck/extension.go:89`). Until `Ready()` closes `readyCh`, the loop records only Starting events and queues all others; on Ready it replays the queue and from then on records events as they arrive (`opentelemetry-collector-contrib/internal/healthcheck/extension.go:171`). The service calls `Ready` only after all pipelines have started, and `NotReady` before pipelines stop; the contrib `NotReady` does nothing (`opentelemetry-collector/service/service.go:250`, `opentelemetry-collector/service/service.go:315`, `opentelemetry-collector-contrib/internal/healthcheck/extension.go:167`). On shutdown the extension reports its own Stopped status, closes the event channel and the aggregator; a late `Changed` would panic on the closed channel, which is recovered and logged as `discarding event received after shutdown` (`opentelemetry-collector-contrib/internal/healthcheck/extension.go:112`, `opentelemetry-collector-contrib/internal/healthcheck/extension.go:137`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The core service's status reporter keeps a state machine per component instance and notifies watchers only on valid transitions; invalid transitions are dropped (only ErrStatusNotReady is logged).",
+      "vital": true,
+      "evidence": ["opentelemetry-collector/service/internal/status/status.go:31", "opentelemetry-collector/service/internal/status/status.go:40", "opentelemetry-collector/service/internal/status/status.go:136", "opentelemetry-collector/service/service.go:202"]
+    },
+    {
+      "id": "f2",
+      "text": "Valid status changes reach every extension implementing ComponentStatusWatcher through Host.NotifyComponentStatusChange calling Changed; a FatalError event is additionally sent to the collector's async error channel.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector/service/internal/graph/host.go:83", "opentelemetry-collector/service/internal/graph/host.go:85", "opentelemetry-collector/service/extensions/extensions.go:139"]
+    },
+    {
+      "id": "f3",
+      "text": "Before Ready() is called, the contrib extension records only StatusStarting events and queues every other event; when Ready() closes readyCh it replays the queue and then records events as they arrive.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector-contrib/internal/healthcheck/extension.go:184", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:185", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:190", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:162", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:199"]
+    },
+    {
+      "id": "f4",
+      "text": "The service calls PipelineWatcher.Ready only after all pipelines have been started; the contrib extension's NotReady is a no-op.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector/service/service.go:250", "opentelemetry-collector/service/service.go:254", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:167"]
+    },
+    {
+      "id": "f5",
+      "text": "Changed sends on an unbuffered channel read by an event-loop goroutine that is started in the constructor, so status events are consumed even before the extension's Start.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/internal/healthcheck/extension.go:85", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:91", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:146"]
+    },
+    {
+      "id": "f6",
+      "text": "After Shutdown the event channel is closed; a late Changed call panics on it, and the panic is recovered and logged as discarding the event.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/internal/healthcheck/extension.go:118", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:138", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:141"]
+    },
+    {
+      "id": "f7",
+      "text": "The aggregator ranks permanent errors highest by default and switches to recoverable-error priority only when include_recoverable is set and include_permanent is not.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/internal/healthcheck/extension.go:50", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:54", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:57"]
+    },
+    {
+      "id": "f8",
+      "text": "healthcheckv2extension has no logic of its own: its Config is an alias of the internal/healthcheck Config and its factory returns healthcheck.NewHealthCheckExtension.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/extension/healthcheckv2extension/config.go:9", "opentelemetry-collector-contrib/extension/healthcheckv2extension/factory.go:34"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The health check extension periodically polls the host for each component's current status.",
+      "why_false": "It is push-based: the service calls Changed for each valid transition and the extension records it.",
+      "evidence": ["opentelemetry-collector/service/extensions/extensions.go:139", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:146"]
+    },
+    {
+      "id": "d2",
+      "text": "During startup the extension records every status event immediately, so the aggregate status can move between Starting and OK as each component starts.",
+      "why_false": "Non-Starting events are queued until Ready() to prevent exactly that flapping.",
+      "evidence": ["opentelemetry-collector-contrib/internal/healthcheck/extension.go:172", "opentelemetry-collector-contrib/internal/healthcheck/extension.go:185"]
+    },
+    {
+      "id": "d3",
+      "text": "A component that reported a PermanentError and later reports OK is shown as healthy again by the health check extension.",
+      "why_false": "PermanentError may only transition to Stopping in the core state machine, so the OK event is never forwarded to watchers.",
+      "evidence": ["opentelemetry-collector/service/internal/status/status.go:76", "opentelemetry-collector/service/internal/status/status.go:77", "opentelemetry-collector/service/internal/status/status.go:31"]
+    }
+  ],
+  "repos": ["opentelemetry-collector", "opentelemetry-collector-contrib"],
+  "files": [
+    ["opentelemetry-collector/service/internal/status/status.go"],
+    ["opentelemetry-collector/service/internal/graph/host.go"],
+    ["opentelemetry-collector/service/extensions/extensions.go"],
+    ["opentelemetry-collector/service/service.go"],
+    ["opentelemetry-collector-contrib/internal/healthcheck/extension.go"],
+    ["opentelemetry-collector-contrib/extension/healthcheckv2extension/factory.go"]
+  ]
+}

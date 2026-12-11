@@ -1,0 +1,73 @@
+{
+  "id": "f09",
+  "category": "lookup",
+  "question": "In micronaut-test, module test-netty-leak: at what granularity does the Netty leak presence detection check for unreleased resources under JUnit and under Spock, how does Netty come to use Micronaut's detector, how long does it wait for open resources before closing the scope, and what exactly happens when a Netty resource is allocated on a thread that has no test scope?",
+  "openQuestion": "In Micronaut's test framework support for detecting Netty buffer leaks in tests: at what granularity does the Netty leak presence detection check for unreleased resources under JUnit and under Spock, how does Netty come to use Micronaut's detector, how long does it wait for open resources before closing the scope, and what exactly happens when a Netty resource is allocated on a thread that has no test scope?",
+  "reference": "Both extensions call `WithTransferableScope.init()` in a static initializer, which sets the system property `io.netty.customResourceLeakDetector` to `io.micronaut.test.leak.WithTransferableScope`, a subclass of Netty's `LeakPresenceDetector` (`micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:42`, `micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java:51`, `micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/SpockLeakPresenceExtension.java:24`). The extensions are registered as services, a JUnit `Extension` and a Spock `IGlobalExtension` (`micronaut-test/test-netty-leak/src/main/resources/META-INF/services/org.junit.jupiter.api.extension.Extension:1`, `micronaut-test/test-netty-leak/src/main/resources/META-INF/services/org.spockframework.runtime.extension.IGlobalExtension:1`). Detection is per test class (spec), not per test method: under JUnit a `ResourceScope` named after the class is created in `beforeAll`, set into the thread-local scope before each test and closed in `afterAll` (`JupiterLeakPresenceExtension.java:60`, `JupiterLeakPresenceExtension.java:81`, `JupiterLeakPresenceExtension.java:101`); under Spock it is created in the shared initializer and closed after `cleanupSpec` (`SpockLeakPresenceExtension.java:30`, `SpockLeakPresenceExtension.java:37`). The scope is held in an `InheritableThreadLocal`, so threads such as event loops started by the test inherit it (`WithTransferableScope.java:29`). Before closing, `closeWithGracePeriod` polls every 100 ms while the scope still has open resources, for at most 5 seconds, then closes the scope, which is where Netty's detector reports what is still open (`WithTransferableScope.java:48`, `WithTransferableScope.java:49`, `WithTransferableScope.java:52`). A resource allocated on a thread without a scope makes `currentScope()` throw `OutOfMemoryError(\"Resource created outside test?\")`, because Netty treats OOM specially (`WithTransferableScope.java:58`, `WithTransferableScope.java:60`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Leak presence is checked per test class (Spock: per specification): the scope is created before all tests and closed after all of them, not after each test method.",
+      "vital": true,
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java:60", "micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java:101", "micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/SpockLeakPresenceExtension.java:37"]
+    },
+    {
+      "id": "f2",
+      "text": "Before closing the scope, the extension waits while resources are still open, polling every 100 ms, for at most 5 seconds.",
+      "vital": true,
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:48", "micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:49"]
+    },
+    {
+      "id": "f3",
+      "text": "A Netty resource created on a thread with no test scope throws OutOfMemoryError with the message 'Resource created outside test?'.",
+      "vital": true,
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:58", "micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:60"]
+    },
+    {
+      "id": "f4",
+      "text": "Netty is made to use the detector by setting the io.netty.customResourceLeakDetector system property to WithTransferableScope in the extensions' static initializers.",
+      "vital": false,
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:42", "micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java:51"]
+    },
+    {
+      "id": "f5",
+      "text": "The scope is stored in an InheritableThreadLocal, so threads created during a test (such as event loops) belong to that test class's scope.",
+      "vital": false,
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:29"]
+    },
+    {
+      "id": "f6",
+      "text": "The JUnit and Spock extensions are registered through META-INF/services files rather than by annotation on the test.",
+      "vital": false,
+      "evidence": ["micronaut-test/test-netty-leak/src/main/resources/META-INF/services/org.junit.jupiter.api.extension.Extension:1", "micronaut-test/test-netty-leak/src/main/resources/META-INF/services/org.spockframework.runtime.extension.IGlobalExtension:1"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Leaks are detected after each test method, so a buffer kept between methods of the same class is reported as a leak.",
+      "why_false": "The scope spans the whole class; it is only closed in afterAll (JUnit) or after cleanupSpec (Spock).",
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java:97", "micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/SpockLeakPresenceExtension.java:33"]
+    },
+    {
+      "id": "d2",
+      "text": "The detection relies on Netty's sampling ResourceLeakDetector with the PARANOID level and reports leaks when buffers are garbage collected.",
+      "why_false": "It plugs in a LeakPresenceDetector subclass through io.netty.customResourceLeakDetector and checks open resources when the scope closes; the sampling interval argument is ignored.",
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:28", "micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:33"]
+    },
+    {
+      "id": "d3",
+      "text": "The scope is closed immediately when the last test finishes, so resources released asynchronously by a shutting-down event loop are reported as leaks.",
+      "why_false": "closeWithGracePeriod waits up to 5 seconds for open resources to be released before closing.",
+      "evidence": ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:46"]
+    }
+  ],
+  "repos": ["micronaut-test"],
+  "files": [
+    ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java"],
+    ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java"],
+    ["micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/SpockLeakPresenceExtension.java"],
+    ["micronaut-test/test-netty-leak/src/main/resources/META-INF/services/org.junit.jupiter.api.extension.Extension"],
+    ["micronaut-test/test-netty-leak/src/main/resources/META-INF/services/org.spockframework.runtime.extension.IGlobalExtension"]
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "id": "f15",
+  "category": "extension-contract",
+  "question": "How does `@MicronautTest(transactional = ..., rollback = ..., transactionMode = ...)` from micronaut-test end up wrapping each test in a transaction that is rolled back, when the transaction support lives in micronaut-data's `data-tx` module? Trace the contract end to end: which properties micronaut-test puts into the test application context and how `transactional` is decided (including `micronaut.test.transactional-default`), how micronaut-test discovers listeners and interceptors, what bean `data-tx` provides, under which conditions it exists and for which transaction managers, how it runs the test method in `SEPARATE_TRANSACTIONS` versus `SINGLE_TRANSACTION` mode and when it rolls back or commits, and how `data-tx` depends on micronaut-test at build time.",
+  "openQuestion": "How does `@MicronautTest(transactional = ..., rollback = ..., transactionMode = ...)` from Micronaut's test framework end up wrapping each test in a transaction that is rolled back, when the transaction support lives in Micronaut Data's transaction module (`data-tx`)? Trace the contract end to end: which properties the test framework puts into the test application context and how `transactional` is decided (including `micronaut.test.transactional-default`), how it discovers listeners and interceptors, what bean the transaction module provides, under which conditions it exists and for which transaction managers, how it runs the test method in `SEPARATE_TRANSACTIONS` versus `SINGLE_TRANSACTION` mode and when it rolls back or commits, and how the transaction module depends on the test framework at build time.",
+  "reference": "micronaut-test defines the property names `micronaut.test.rollback`, `micronaut.test.transactional`, `micronaut.test.transaction-mode` and `micronaut.test.transactional-default` (`micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:83`, `AbstractMicronautExtension.java:84`, `AbstractMicronautExtension.java:85`, `AbstractMicronautExtension.java:86`). When it builds the test context it puts the annotation's `rollback` and `transactionMode` into the test property source (`AbstractMicronautExtension.java:328`, `AbstractMicronautExtension.java:329`); `transactional` is the annotation value unless already set, but if `transactional-default` is false it is false unless the test's `@MicronautTest` declares `transactional` explicitly, which is checked on the compiled bean definition (`AbstractMicronautExtension.java:400`, `AbstractMicronautExtension.java:402`, `AbstractMicronautExtension.java:407`, `AbstractMicronautExtension.java:563`). The JUnit 5 annotation defaults are `rollback = true`, `transactional = true`, `SEPARATE_TRANSACTIONS` (`micronaut-test/test-junit5/src/main/java/io/micronaut/test/extensions/junit5/annotation/MicronautTest.java:78`, `MicronautTest.java:84`, `MicronautTest.java:102`). After starting the context, the extension takes every `TestExecutionListener` and `TestMethodInterceptor` bean (`AbstractMicronautExtension.java:581`, `AbstractMicronautExtension.java:582`). micronaut-data's `data-tx` compiles against `micronaut-test-core` only as `compileOnly` (`micronaut-data/data-tx/build.gradle:21`) and provides `DefaultTestTransactionExecutionListener`, implementing both interfaces, one per `TransactionOperations` bean (`@EachBean`), only when micronaut-test is on the classpath and `micronaut.test.transactional` is true (default true), replacing the Spring listener (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:48`, `DefaultTestTransactionExecutionListener.java:49`, `DefaultTestTransactionExecutionListener.java:50`, `DefaultTestTransactionExecutionListener.java:51`). It reads `rollback` (default true) and `transaction-mode` (default `SEPARATE_TRANSACTIONS`) from the same properties, and refuses `SINGLE_TRANSACTION` for a manager that is only a synchronous view of a reactive one (`DefaultTestTransactionExecutionListener.java:71`, `DefaultTestTransactionExecutionListener.java:72`, `DefaultTestTransactionExecutionListener.java:75`). In `SEPARATE_TRANSACTIONS` mode with a framework that supports test method interceptors (JUnit 5 and Spock both pass `true` to `TestContext`: `micronaut-test/test-junit5/src/main/java/io/micronaut/test/extensions/junit5/MicronautJunit5Extension.java:473`), the test method runs inside `transactionManager.execute` with a transaction named after the test, marked rollback-only when `rollback` is true; setup and cleanup methods get their own transactions, which commit (`DefaultTestTransactionExecutionListener.java:96`, `DefaultTestTransactionExecutionListener.java:102`, `DefaultTestTransactionExecutionListener.java:137`, `DefaultTestTransactionExecutionListener.java:164`). In `SINGLE_TRANSACTION` mode the listener opens one transaction through `SynchronousTransactionManager.getTransaction` in `beforeTestExecution`, propagates it to setup, test and cleanup, and rolls back or commits it when the nested counter returns to zero (`DefaultTestTransactionExecutionListener.java:210`, `DefaultTestTransactionExecutionListener.java:218`, `DefaultTestTransactionExecutionListener.java:114`, `DefaultTestTransactionExecutionListener.java:232`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "micronaut-test passes the annotation's rollback, transactionMode and transactional values to the application context as micronaut.test.rollback, micronaut.test.transaction-mode and micronaut.test.transactional properties; that is the whole interface to data-tx.",
+      "vital": true,
+      "evidence": ["micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:328", "micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:329", "micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:407", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:71"]
+    },
+    {
+      "id": "f2",
+      "text": "data-tx's DefaultTestTransactionExecutionListener is a bean per TransactionOperations (@EachBean), present only when TestExecutionListener is on the classpath and micronaut.test.transactional is true; micronaut-test picks it up as a TestExecutionListener and TestMethodInterceptor bean.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:48", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:50", "micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:581"]
+    },
+    {
+      "id": "f3",
+      "text": "In SEPARATE_TRANSACTIONS mode (the default), each test method runs inside transactionManager.execute in a transaction named after the test, set rollback-only when rollback is true (the default).",
+      "vital": true,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:96", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:103", "micronaut-test/test-junit5/src/main/java/io/micronaut/test/extensions/junit5/annotation/MicronautTest.java:78"]
+    },
+    {
+      "id": "f4",
+      "text": "With micronaut.test.transactional-default set to false, tests are not transactional unless their @MicronautTest explicitly declares transactional.",
+      "vital": false,
+      "evidence": ["micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:400", "micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:404", "micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:569"]
+    },
+    {
+      "id": "f5",
+      "text": "In SINGLE_TRANSACTION mode one transaction from SynchronousTransactionManager.getTransaction covers setup, test and cleanup and is rolled back or committed at the end; this mode is rejected for a transaction manager that is only a synchronous view of a reactive one.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:218", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:232", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:76"]
+    },
+    {
+      "id": "f6",
+      "text": "In SEPARATE_TRANSACTIONS mode, setup (before-each) code runs in its own transaction, which is committed, not rolled back.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:137", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:164"]
+    },
+    {
+      "id": "f7",
+      "text": "data-tx depends on micronaut-test-core only as compileOnly, so the listener exists only when the application's tests bring micronaut-test.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx/build.gradle:21", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:49"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "micronaut-test itself opens and rolls back the transaction around each test, using a transaction manager it looks up in the context.",
+      "why_false": "micronaut-test only sets properties and calls listener and interceptor beans; the transaction is opened by data-tx's DefaultTestTransactionExecutionListener.",
+      "evidence": ["micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java:581", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:96"]
+    },
+    {
+      "id": "d2",
+      "text": "By default the setup method and the test method share one transaction, so data created in setup is rolled back with the test.",
+      "why_false": "The default mode is SEPARATE_TRANSACTIONS, where setup runs in its own transaction that commits; only SINGLE_TRANSACTION shares one.",
+      "evidence": ["micronaut-test/test-junit5/src/main/java/io/micronaut/test/extensions/junit5/annotation/MicronautTest.java:102", "micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:137"]
+    },
+    {
+      "id": "d3",
+      "text": "With several transaction managers (for example two data sources), only the primary one is wrapped around the test.",
+      "why_false": "The listener is @EachBean(TransactionOperations.class), so one listener, and one transaction, is created per transaction manager.",
+      "evidence": ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java:48"]
+    }
+  ],
+  "repos": ["micronaut-test", "micronaut-data"],
+  "files": [
+    ["micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java"],
+    ["micronaut-test/test-junit5/src/main/java/io/micronaut/test/extensions/junit5/annotation/MicronautTest.java"],
+    ["micronaut-test/test-junit5/src/main/java/io/micronaut/test/extensions/junit5/MicronautJunit5Extension.java"],
+    ["micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java"],
+    ["micronaut-data/data-tx/build.gradle"]
+  ]
+}

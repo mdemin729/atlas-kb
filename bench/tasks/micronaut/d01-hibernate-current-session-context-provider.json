@@ -1,0 +1,81 @@
+{
+  "id": "d01",
+  "category": "extension-contract",
+  "question": "micronaut-sql's hibernate-jpa module defines the SPI `HibernateCurrentSessionContextClassProvider`, and micronaut-data implements and relies on it. Trace the contract end to end across micronaut-sql and micronaut-data: which bean in micronaut-sql consumes the SPI and under what condition it exists, which Hibernate setting it fills and how that value reaches the StandardServiceRegistryBuilder (including how it relates to a value the user configured under the JPA properties), what is used when no provider bean exists, which micronaut-data module implements the SPI and with what class, and how the default session context class finds the current Session.",
+  "openQuestion": "In Micronaut's Hibernate JPA integration there is an SPI, `HibernateCurrentSessionContextClassProvider`, through which another module chooses Hibernate's current-session context class. Trace the contract end to end: which bean consumes the SPI and under what condition it exists, which Hibernate setting it fills and how that value reaches the StandardServiceRegistryBuilder (including how it relates to a value the user configured under the JPA properties), what is used when no provider bean exists, which module implements the SPI and with what class, and how the default session context class finds the current Session.",
+  "reference": "The SPI is a one-method interface in micronaut-sql returning a `CurrentSessionContext` class, documented as the value of `AvailableSettings.CURRENT_SESSION_CONTEXT_CLASS` (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/HibernateCurrentSessionContextClassProvider.java:26`). It is consumed by the internal prototype bean `CurrentSessionContextClassSettingSupplier`, which exists only when micronaut-data's `MicronautSessionContext` is on the classpath (`@Requires(classes = MicronautSessionContext.class)`, `micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/settings/internal/CurrentSessionContextClassSettingSupplier.java:37`); micronaut-sql only has micronaut-data-tx-hibernate as compileOnly (`micronaut-sql/hibernate-jpa/build.gradle:12`). The supplier gets a `BeanProvider<HibernateCurrentSessionContextClassProvider>`, calls `find(null)`, uses the provider's class name if a bean exists and otherwise `MicronautSessionContext`'s name, and returns a single entry for `hibernate.current_session_context_class` (`.../CurrentSessionContextClassSettingSupplier.java:50`, `:53`). `SettingsConfigurer`, one of the `StandardServiceRegistryBuilderConfigurer`s the Hibernate factory runs for each JPA configuration (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/AbstractHibernateFactory.java:67`), starts from the user's `JpaConfiguration.getProperties()`, then `putAll`s every `SettingsSupplier`'s map and applies the result to the builder, so the supplied value overrides a user-set current_session_context_class (`micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/SettingsConfigurer.java:47`, `:51`, `:54`). On the micronaut-data side, data-spring-jpa implements the SPI as the singleton `SpringHibernateCurrentSessionContextClassProvider` returning Spring's `SpringSessionContext` (`micronaut-data/data-spring-jpa/src/main/java/io/micronaut/data/spring/jpa/hibernate/SpringHibernateCurrentSessionContextClassProvider.java:32`, `:39`); that module depends on micronaut-sql's hibernate-jpa as `api` (`micronaut-data/data-spring-jpa/build.gradle:14`) and also replaces the Hibernate connection operations with ones reading Spring's `TransactionSynchronizationManager` (`micronaut-data/data-spring-jpa/src/main/java/io/micronaut/data/spring/jpa/hibernate/SpringHibernateConnectionOperations.java:42`). The default, data-tx-hibernate's `MicronautSessionContext`, takes a `ConnectionOperationsProviderService` from the SessionFactory's service registry and returns the session of `ConnectionOperations.findConnectionStatus()`, throwing `HibernateException(\"Could not obtain transaction-synchronized Session for current thread\")` when there is none (`micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/MicronautSessionContext.java:52`, `:61`). That service is registered by micronaut-data's own `BeanContextServiceConfigurer`, another implementation of micronaut-sql's `StandardServiceRegistryBuilderConfigurer`, with the `ConnectionOperations<Session>` provider named after the JPA configuration (`micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/BeanContextServiceConfigurer.java:44`, `:51`). micronaut-data's `HibernateJpaOperations.getCurrentEntityManager()` is `sessionFactory.getCurrentSession()`, which goes through whichever class was configured (`micronaut-data/data-hibernate-jpa/src/main/java/io/micronaut/data/hibernate/operations/HibernateJpaOperations.java:739`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "CurrentSessionContextClassSettingSupplier in micronaut-sql looks up an optional HibernateCurrentSessionContextClassProvider bean and supplies hibernate.current_session_context_class with its class name, or with MicronautSessionContext's class name when no provider bean exists.",
+      "vital": true,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/settings/internal/CurrentSessionContextClassSettingSupplier.java:50", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/settings/internal/CurrentSessionContextClassSettingSupplier.java:52", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/settings/internal/CurrentSessionContextClassSettingSupplier.java:53"]
+    },
+    {
+      "id": "f2",
+      "text": "micronaut-data's data-spring-jpa module implements the SPI with the singleton SpringHibernateCurrentSessionContextClassProvider, which returns Spring's SpringSessionContext.",
+      "vital": true,
+      "evidence": ["micronaut-data/data-spring-jpa/src/main/java/io/micronaut/data/spring/jpa/hibernate/SpringHibernateCurrentSessionContextClassProvider.java:32", "micronaut-data/data-spring-jpa/src/main/java/io/micronaut/data/spring/jpa/hibernate/SpringHibernateCurrentSessionContextClassProvider.java:39"]
+    },
+    {
+      "id": "f3",
+      "text": "The supplier bean exists only when micronaut-data's MicronautSessionContext class is on the classpath; micronaut-sql's hibernate-jpa has micronaut-data-tx-hibernate only as a compileOnly dependency.",
+      "vital": false,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/settings/internal/CurrentSessionContextClassSettingSupplier.java:37", "micronaut-sql/hibernate-jpa/build.gradle:12"]
+    },
+    {
+      "id": "f4",
+      "text": "SettingsConfigurer starts from the JPA configuration's properties and then puts every SettingsSupplier's entries over them before applying them to the StandardServiceRegistryBuilder, so the supplied current_session_context_class overrides one set in the JPA properties.",
+      "vital": true,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/SettingsConfigurer.java:47", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/SettingsConfigurer.java:51", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/SettingsConfigurer.java:54"]
+    },
+    {
+      "id": "f5",
+      "text": "MicronautSessionContext returns the Session of ConnectionOperations.findConnectionStatus() and throws a HibernateException when there is no current connection status.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/MicronautSessionContext.java:59", "micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/MicronautSessionContext.java:61"]
+    },
+    {
+      "id": "f6",
+      "text": "MicronautSessionContext gets the ConnectionOperations provider from a ConnectionOperationsProviderService in Hibernate's service registry, which micronaut-data's BeanContextServiceConfigurer (an implementation of micronaut-sql's StandardServiceRegistryBuilderConfigurer) adds, qualified by the JPA configuration name.",
+      "vital": false,
+      "evidence": ["micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/MicronautSessionContext.java:52", "micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/BeanContextServiceConfigurer.java:49", "micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/BeanContextServiceConfigurer.java:51"]
+    },
+    {
+      "id": "f7",
+      "text": "The Hibernate factory in micronaut-sql runs every StandardServiceRegistryBuilderConfigurer bean on the builder for each JPA configuration before building the service registry.",
+      "vital": false,
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/AbstractHibernateFactory.java:67", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/AbstractHibernateFactory.java:70"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "When no HibernateCurrentSessionContextClassProvider bean exists, Hibernate's own default (thread or JTA session context) is used.",
+      "why_false": "The supplier falls back to micronaut-data's MicronautSessionContext class name.",
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/settings/internal/CurrentSessionContextClassSettingSupplier.java:52"]
+    },
+    {
+      "id": "d2",
+      "text": "A hibernate.current_session_context_class value set in the JPA configuration's properties takes precedence over the value the provider supplies.",
+      "why_false": "SettingsConfigurer copies the JPA properties first and then putAll's each supplier's map over them, so the supplier's value wins.",
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/SettingsConfigurer.java:47", "micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/SettingsConfigurer.java:51"]
+    },
+    {
+      "id": "d3",
+      "text": "The SPI is defined in micronaut-data and implemented by micronaut-sql's hibernate-jpa module.",
+      "why_false": "The interface lives in micronaut-sql's hibernate-jpa; the implementation is micronaut-data's data-spring-jpa.",
+      "evidence": ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/HibernateCurrentSessionContextClassProvider.java:26", "micronaut-data/data-spring-jpa/src/main/java/io/micronaut/data/spring/jpa/hibernate/SpringHibernateCurrentSessionContextClassProvider.java:32"]
+    }
+  ],
+  "repos": ["micronaut-sql", "micronaut-data"],
+  "files": [
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/HibernateCurrentSessionContextClassProvider.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/settings/internal/CurrentSessionContextClassSettingSupplier.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/serviceregistry/builder/configures/internal/SettingsConfigurer.java"],
+    ["micronaut-sql/hibernate-jpa/src/main/java/io/micronaut/configuration/hibernate/jpa/conf/AbstractHibernateFactory.java"],
+    ["micronaut-data/data-spring-jpa/src/main/java/io/micronaut/data/spring/jpa/hibernate/SpringHibernateCurrentSessionContextClassProvider.java"],
+    ["micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/MicronautSessionContext.java"],
+    ["micronaut-data/data-tx-hibernate/src/main/java/io/micronaut/transaction/hibernate/BeanContextServiceConfigurer.java"]
+  ]
+}

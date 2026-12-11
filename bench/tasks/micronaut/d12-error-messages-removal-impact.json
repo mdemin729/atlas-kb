@@ -1,0 +1,113 @@
+{
+  "id": "d12",
+  "category": "impact",
+  "question": "Suppose micronaut-core removes the method ErrorContext.Builder.errorMessages(List<String>) from its http-server module (callers would have to add each message with errorMessage(String) or error(Error)). What breaks in micronaut-validation, in which class and on which code path, and what does not? Cover: how micronaut-validation depends on http-server at build time, which validation classes use http-server types at all, what an existing micronaut-validation jar would do at runtime against the changed core (is the bean still created; which requests fail), and what response the affected code produces today.",
+  "openQuestion": "Suppose the Micronaut framework core removes the method ErrorContext.Builder.errorMessages(List<String>) from its HTTP server module (callers would have to add each message with errorMessage(String) or error(Error)). What breaks in Micronaut's bean validation library, in which class and on which code path, and what does not? Cover: how the validation library depends on the HTTP server module at build time, which validation classes use HTTP server types at all, what an existing validation jar would do at runtime against the changed core (is the bean still created; which requests fail), and what response the affected code produces today.",
+  "reference": "`errorMessages(List<String>)` is declared on `ErrorContext.Builder` (`micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/ErrorContext.java:120`) and implemented in `DefaultErrorContext.Builder` by calling `errorMessage` per string, each becoming an `Error` with that message (`micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorContext.java:114`, `:103`). In micronaut-validation the only caller is `ConstraintExceptionHandler.handle` (`micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:75`), so the `validation` module stops compiling there. The module has http-server only as `compileOnly` (`micronaut-validation/validation/build.gradle:9`), and only two classes touch it: `ConstraintExceptionHandler` and `HttpInterpolatorLocaleResolver`, which uses `HttpLocaleResolver` and `ServerRequestContext` and is unaffected (`micronaut-validation/validation/src/main/java/io/micronaut/validation/validator/messages/HttpInterpolatorLocaleResolver.java:28`, `:40`). The validator itself does not use the method. `ConstraintExceptionHandler` is a `@Singleton` `ExceptionHandler<ConstraintViolationException, HttpResponse<?>>` guarded only by `@Requires(classes = {ConstraintViolationException.class, ExceptionHandler.class})` and injected with an `ErrorResponseProcessor<?>` (`ConstraintExceptionHandler.java:46`-`:48`, `:60`), so against a changed core an old jar still creates the bean; the failure (a `NoSuchMethodError`) happens only when a `ConstraintViolationException` with violations is handled, because an exception with no violations goes through `errorMessage(...)` with the exception message or the 400 reason phrase (`ConstraintExceptionHandler.java:70`-`:72`). Today that path starts from `HttpResponse.badRequest()`, sets the exception as cause, turns each violation into a message with `buildMessage` (property path without method or constructor nodes, then `: ` and the violation message, if `isPrependPropertyPath()`), sorts the messages and passes the context to the `ErrorResponseProcessor` (`ConstraintExceptionHandler.java:68`, `:78`-`:79`, `:95`, `:103`), whose default renders a JSON or HTML body and returns no body for HEAD (`micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorResponseProcessor.java:53`, `:61`). Inside micronaut-core the method has one other caller, `DevErrorPage` (`micronaut-core/dev/src/main/java/io/micronaut/dev/http/DevErrorPage.java:72`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The only caller of errorMessages in micronaut-validation is ConstraintExceptionHandler.handle, on the branch where the ConstraintViolationException has violations; that line no longer compiles.",
+      "vital": true,
+      "evidence": [
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:75",
+        "micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/ErrorContext.java:120"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "The branch for an exception without violations uses errorMessage(String) (the exception message, or the 400 reason phrase when it is null) and is not affected.",
+      "vital": true,
+      "evidence": [
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:70",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:72"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "micronaut-validation depends on micronaut-http-server only as compileOnly, so applications without the HTTP server are not affected at all.",
+      "vital": false,
+      "evidence": [
+        "micronaut-validation/validation/build.gradle:9"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "ConstraintExceptionHandler is a @Singleton guarded only by @Requires(classes = {ConstraintViolationException.class, ExceptionHandler.class}), so an old validation jar against the changed core still creates the bean and fails with NoSuchMethodError only when handling an exception that has violations.",
+      "vital": true,
+      "evidence": [
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:46",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:47",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:75"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "The other validation class that uses http-server types, HttpInterpolatorLocaleResolver (HttpLocaleResolver and ServerRequestContext), does not use ErrorContext and is unaffected.",
+      "vital": false,
+      "evidence": [
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/validator/messages/HttpInterpolatorLocaleResolver.java:28",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/validator/messages/HttpInterpolatorLocaleResolver.java:40"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "Today the affected path answers 400 Bad Request with one error per violation: the messages are built by buildMessage (property path, skipping method and constructor nodes, when prependPropertyPath is on), sorted, and rendered by the injected ErrorResponseProcessor.",
+      "vital": false,
+      "evidence": [
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:68",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:79",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:103",
+        "micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorContext.java:116"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "A drop-in replacement is to call errorMessage(String) for each built message, which is exactly what DefaultErrorContext's errorMessages does today.",
+      "vital": false,
+      "evidence": [
+        "micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorContext.java:114",
+        "micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorContext.java:102"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The change breaks validation for every application using micronaut-validation, including non-HTTP ones, because the validator reports violations through ErrorContext.",
+      "why_false": "The validator does not use ErrorContext; http-server is compileOnly and only the HTTP exception handler calls errorMessages.",
+      "evidence": [
+        "micronaut-validation/validation/build.gradle:9",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:75"
+      ]
+    },
+    {
+      "id": "d2",
+      "text": "With an old validation jar, the application fails at startup because ConstraintExceptionHandler cannot be loaded.",
+      "why_false": "The class and its constructor only reference types that still exist; the missing method is linked lazily and fails only on the violations branch of handle.",
+      "evidence": [
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:60",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:75"
+      ]
+    },
+    {
+      "id": "d3",
+      "text": "ConstraintExceptionHandler builds its own JsonError body, so it does not depend on micronaut-core's error response processing.",
+      "why_false": "It builds an ErrorContext and delegates the body to the injected ErrorResponseProcessor.",
+      "evidence": [
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:69",
+        "micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:75"
+      ]
+    }
+  ],
+  "repos": ["micronaut-core", "micronaut-validation"],
+  "files": [
+    ["micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java"],
+    ["micronaut-validation/validation/build.gradle"],
+    ["micronaut-validation/validation/src/main/java/io/micronaut/validation/validator/messages/HttpInterpolatorLocaleResolver.java"],
+    ["micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/ErrorContext.java"],
+    ["micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorContext.java"],
+    ["micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorResponseProcessor.java"],
+    ["micronaut-core/dev/src/main/java/io/micronaut/dev/http/DevErrorPage.java"]
+  ]
+}

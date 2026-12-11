@@ -1,0 +1,89 @@
+{
+  "id": "c01",
+  "category": "module-internal",
+  "question": "In micronaut-serialization's serde-protobuf module, how is the field layout of a message resolved and used? Explain how ProtoSchema assigns field numbers to the properties of a @Serdeable type (explicit @ProtoField numbers versus derived ones, which numbers are refused, what happens on a clash), how the expected wire type and tags of each property are decided, how schemas are cached, and how ProtobufEncoder and the decoding path (ProtoMessageNormalizer, ProtobufDecoder) use that schema: what is written for null and default values, and what happens to unknown fields, wire-type mismatches and duplicate occurrences when reading.",
+  "openQuestion": "In Micronaut Serialization's Protocol Buffers support (the serde-protobuf module), how is the field layout of a message resolved and used? Explain how ProtoSchema assigns field numbers to the properties of a @Serdeable type (explicit @ProtoField numbers versus derived ones, which numbers are refused, what happens on a clash), how the expected wire type and tags of each property are decided, how schemas are cached, and how ProtobufEncoder and the decoding path (ProtoMessageNormalizer, ProtobufDecoder) use that schema: what is written for null and default values, and what happens to unknown fields, wire-type mismatches and duplicate occurrences when reading.",
+  "reference": "`ProtoSchema.resolve` takes the bean introspection of the type (a type without one is refused), skips properties marked ignored and names each property by its serde name (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:249`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:256`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:259`). `assignNumbers` first claims every explicit `@ProtoField` number, then gives each remaining property the number `i + 1`, where `i` is its index among all (non-ignored) properties, explicitly numbered ones included; a duplicate explicit number, or a derived number that an explicit one already holds, is a `SerdeException` that asks for an explicit number (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:309`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:320`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:334`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:338`). Every number must lie in 1..536870911 and outside 19000..19999 (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:348`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:352`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/annotation/ProtoField.java:61`). Each property becomes a `ProtoProperty` record with its four tags precomputed (`number << 3 | wireType`) and its expected wire type: with an explicit `ProtoType` it follows the int/long kind (fixed32, fixed64 or varint); otherwise float is FIXED32, double FIXED64, integral types and boolean VARINT, and everything else LENGTH_DELIMITED (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:290`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/wire/ProtoWire.java:70`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:458`). Types whose serde is not predictable from the Java type are marked opaque, so the payload's own wire type is trusted for them (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:441`). Schemas are cached in a `ClassValue` keyed by raw class holding a map per `Argument` (so each parameterization has its own schema); a resolution failure is cached too and rethrown chained (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:65`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:120`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:133`). Key indexes are translated to properties through names that `ProtobufKeysProvider` contributes to every `Keys` set; it is registered as a `KeysProvider` service and its absence is an error (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:197`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:239`, `micronaut-serialization/serde-protobuf/src/main/resources/META-INF/services/io.micronaut.serde.KeysProvider:1`). The encoder writes tags lazily: `encodeKey` only records the pending property, `encodeNull` drops it so nothing is written, and a scalar default (0, false, empty string or bytes) is omitted unless the property has explicit presence, i.e. is nullable or an Optional (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufEncoder.java:219`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufEncoder.java:388`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufEncoder.java:450`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:378`). When reading, every message is first rewritten by `ProtoMessageNormalizer` against the schema: fields with unknown numbers are skipped, a field whose wire type disagrees with a non-opaque property is dropped as if unknown, a scalar seen twice keeps the last value, embedded messages seen twice are merged, and repeated values (packed or not, even mixed) are concatenated; the result is emitted once per field in field-number order (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:71`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:83`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:90`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:127`). `ProtobufDecoder` then maps each tag's field number to a slot by binary search over the sorted numbers and turns the slot into the serde key index (`micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:161`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufDecoder.java:448`, `micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufDecoder.java:236`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Explicit @ProtoField numbers are claimed first; every other property gets the number (its index among the message's non-ignored properties) + 1, counting the explicitly numbered properties too, not the next number after the highest explicit one.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:313", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:334"]
+    },
+    {
+      "id": "f2",
+      "text": "Two properties with the same explicit number, or a derived number that collides with an explicit one, make schema resolution fail with a SerdeException; numbers outside 1..536870911 or within the reserved 19000..19999 range are refused as well.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:322", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:338", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:348", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:352"]
+    },
+    {
+      "id": "f3",
+      "text": "With the DEFAULT ProtoType, a property's expected wire type comes from its Java type: float FIXED32, double FIXED64, integral types and boolean VARINT, everything else (strings, bytes, messages, BigDecimal) LENGTH_DELIMITED; an explicit ProtoType chooses varint, fixed32 or fixed64 through its int/long kind.",
+      "vital": true,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:458", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:469", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoProperty.java:112"]
+    },
+    {
+      "id": "f4",
+      "text": "Schemas are cached per raw class in a ClassValue holding a map keyed by the full Argument, so different parameterizations of a generic message get separate schemas; a failed resolution is cached and rethrown as a new SerdeException chaining the first one.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:65", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:120", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:133"]
+    },
+    {
+      "id": "f5",
+      "text": "The encoder writes nothing for a null value (encodeNull discards the pending property) and omits scalar defaults such as 0, false or an empty string unless the property has explicit presence, which a nullable or Optional property has.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufEncoder.java:388", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufEncoder.java:450", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:378"]
+    },
+    {
+      "id": "f6",
+      "text": "Before decoding, each message is normalized: unknown field numbers are skipped, a field whose wire type disagrees with a non-opaque property is dropped like an unknown field, a non-repeated scalar seen twice keeps the last occurrence, duplicate embedded messages are merged, and repeated values are concatenated.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:71", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:83", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:90", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:96"]
+    },
+    {
+      "id": "f7",
+      "text": "Tags for all four wire types are precomputed per property as (number << 3) | wireType, and the decoder finds a property by binary search of the field number over the schema's numbers sorted ascending.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:290", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/wire/ProtoWire.java:70", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:93", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:162"]
+    },
+    {
+      "id": "f8",
+      "text": "Serde key indexes are translated into field numbers through property names that ProtobufKeysProvider contributes to each Keys set; the provider is registered in META-INF/services/io.micronaut.serde.KeysProvider, and without it ProtoSchema throws a SerdeException.",
+      "vital": false,
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufKeysProvider.java:51", "micronaut-serialization/serde-protobuf/src/main/resources/META-INF/services/io.micronaut.serde.KeysProvider:1", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:239"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "A property without @ProtoField takes the next free number after the highest explicitly declared one.",
+      "why_false": "It takes its own position among the properties plus one; if an explicit number already holds that value, resolution fails and asks for an explicit number.",
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:334", "micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java:338"]
+    },
+    {
+      "id": "d2",
+      "text": "A known field arriving with a wire type that does not match the schema makes deserialization fail with a SerdeException.",
+      "why_false": "For a property whose wire type the schema knows, the normalizer silently drops such a field, as protobuf treats it as unknown; only an opaque property takes the payload's wire type.",
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java:83"]
+    },
+    {
+      "id": "d3",
+      "text": "A null property value is written as the field's default value (0 or an empty string) so that the field is always present on the wire.",
+      "why_false": "encodeNull drops the pending property and writes nothing; an absent field is how protobuf represents null.",
+      "evidence": ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufEncoder.java:388"]
+    }
+  ],
+  "repos": ["micronaut-serialization"],
+  "files": [
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoSchema.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoProperty.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/annotation/ProtoField.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/wire/ProtoWire.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufEncoder.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtoMessageNormalizer.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufDecoder.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/java/io/micronaut/serde/protobuf/ProtobufKeysProvider.java"],
+    ["micronaut-serialization/serde-protobuf/src/main/resources/META-INF/services/io.micronaut.serde.KeysProvider"]
+  ]
+}

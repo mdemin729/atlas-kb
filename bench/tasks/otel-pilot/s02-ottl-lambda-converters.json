@@ -1,0 +1,88 @@
+{
+  "id": "s02",
+  "category": "single-how",
+  "question": "In opentelemetry-collector-contrib's pkg/ottl/xottl module, how do the lambda-taking experimental converters (Filter, Reduce, Any, All, MapEach and the like, in xottl/ottlfuncs) work end to end? Explain which feature gates must be enabled and where they are checked, how and when a lambda's number of parameters is validated, how arguments are bound for each element and how a local identifier used in the lambda body finds its value at evaluation time, what a `_` parameter does, and how the lambda's result is type-checked.",
+  "reference": "Lambda arguments are only parsed when the alpha feature gate `ottl.functions.enableLambda` is enabled; otherwise `newLambdaExpression` fails with an error naming the gate (`opentelemetry-collector-contrib/pkg/ottl/internal/metadata/generated_feature_gates.go:9`, `opentelemetry-collector-contrib/pkg/ottl/functions.go:760`). The converters are built with `ottl.WithExperimental` and listed by `ExperimentalConverters` (`opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/functions.go:13`); when the parser records an experimental function, the legacy lambda functions (All, Any, Filter, Find, MapEach, MapKeys, Reduce, When) are mapped to the lambda gate, while any other experimental function such as ToValidUTF8 needs `pkg.ottl.functions.enableExperimental` (`opentelemetry-collector-contrib/pkg/ottl/parser.go:747`, `opentelemetry-collector-contrib/pkg/ottl/parser.go:762`). The parser checks parameter names for duplicates and parses the body in a local scope (`opentelemetry-collector-contrib/pkg/ottl/functions.go:765`); a body that is a literal becomes a literal lambda that returns the constant without binding (`opentelemetry-collector-contrib/pkg/ottl/functions.go:808`). Each function validates arity once in its factory: Filter needs 2 formals, Reduce 3 (`opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go:41`, `opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_reduce.go:41`); `Activate` refuses to run if `ValidateArity` did not succeed (`opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:70`, `opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:87`). Per call of the converter, `Activate` takes a pooled `LambdaActivation` and pushes its frame onto the Go context, linked to any enclosing frame; for each element `SetArg` stores the values and `Eval` copies them into the frame's bindings (skipping `_`) before running the body (`opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:126`, `opentelemetry-collector-contrib/pkg/ottl/internal/lambda/activation.go:29`). A local identifier in the body is a getter that calls `ResolveBinding`, which walks the frames from the innermost outward (`opentelemetry-collector-contrib/pkg/ottl/local_identifiers.go:83`, `opentelemetry-collector-contrib/pkg/ottl/internal/lambda/activation.go:20`). Filter passes (index as int64, value) for a slice and (key, value) for a map; Reduce passes (accumulator, index or key, value) and returns the seed for an empty source (`opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go:73`, `opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_reduce.go:74`). `SetLambdaArgs` normalizes bound arguments and passes nil for `_` formals (`opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go:52`). The result must be of the requested Go type R or a pcommon.Value whose raw value is R, otherwise the error `lambda expression must return a value of type ...` is returned (`opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go:69`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Lambda arguments are rejected at parse time unless the feature gate ottl.functions.enableLambda (alpha stage) is enabled.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/functions.go:761", "opentelemetry-collector-contrib/pkg/ottl/functions.go:762", "opentelemetry-collector-contrib/pkg/ottl/internal/metadata/generated_feature_gates.go:10", "opentelemetry-collector-contrib/pkg/ottl/internal/metadata/generated_feature_gates.go:11"]
+    },
+    {
+      "id": "f2",
+      "text": "The xottl converters are marked experimental; the lambda functions (All, Any, Filter, Find, MapEach, MapKeys, Reduce, When) are gated by the lambda gate, whereas other experimental functions such as ToValidUTF8 require pkg.ottl.functions.enableExperimental.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/parser.go:747", "opentelemetry-collector-contrib/pkg/ottl/parser.go:768", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_to_valid_utf8.go:26"]
+    },
+    {
+      "id": "f3",
+      "text": "The number of lambda parameters is validated once in the function factory (ValidateArity: 2 for Filter, 3 for Reduce), and Activate returns an error if arity was not validated.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go:41", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_reduce.go:41", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:71", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:88"]
+    },
+    {
+      "id": "f4",
+      "text": "Bindings travel in the Go context: Activate pushes a frame linked to the enclosing frame, Eval copies the set arguments into the frame's bindings, and a local identifier is resolved by ResolveBinding walking from the innermost frame outward.",
+      "vital": true,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:92", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:133", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/activation.go:21", "opentelemetry-collector-contrib/pkg/ottl/local_identifiers.go:84"]
+    },
+    {
+      "id": "f5",
+      "text": "Activations are reused from a sync.Pool per lambda expression and returned to it by Close, which clears bindings and arguments.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:37", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:91", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:147"]
+    },
+    {
+      "id": "f6",
+      "text": "Filter calls the predicate with (index as int64, value) for a slice and (key, value) for a map; Reduce calls the accumulator with (accumulator, index or key, value) and returns the seed when the source is empty.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go:73", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go:88", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_reduce.go:75", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_reduce.go:95"]
+    },
+    {
+      "id": "f7",
+      "text": "A parameter named _ is never bound: SetLambdaArgs passes nil for it and Eval skips it; bound arguments are normalized with NormalizeValue.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go:55", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go:56", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:139"]
+    },
+    {
+      "id": "f8",
+      "text": "The lambda result must be the requested type or a pcommon.Value whose raw value has that type; otherwise evaluation fails with 'lambda expression must return a value of type ...'.",
+      "vital": false,
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go:79", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go:81", "opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go:86"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Lambda arguments in OTTL work without any feature gate, or their gate is beta and enabled by default.",
+      "why_false": "ottl.functions.enableLambda is registered at StageAlpha (off by default) and the parser rejects lambdas without it.",
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/internal/metadata/generated_feature_gates.go:11", "opentelemetry-collector-contrib/pkg/ottl/functions.go:761"]
+    },
+    {
+      "id": "d2",
+      "text": "A lambda with the wrong number of parameters is only detected at runtime, when the converter first evaluates it on data.",
+      "why_false": "ValidateArity runs in the factory, outside the returned closure, so statement parsing fails.",
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go:41", "opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go:61"]
+    },
+    {
+      "id": "d3",
+      "text": "When Filter is applied to a map, the predicate receives only the value of each entry.",
+      "why_false": "The map branch passes both the key and the value to EvaluateBiPredicate.",
+      "evidence": ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go:88"]
+    }
+  ],
+  "repos": ["opentelemetry-collector-contrib"],
+  "files": [
+    ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_filter.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/func_reduce.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/xottl/ottlfuncs/internal/funcutil/lambda.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/internal/lambda/lambda.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/internal/lambda/activation.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/functions.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/parser.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/local_identifiers.go"],
+    ["opentelemetry-collector-contrib/pkg/ottl/xottl/lambda.go"]
+  ]
+}

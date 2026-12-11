@@ -1,0 +1,78 @@
+{
+  "id": "s01",
+  "category": "single-how",
+  "question": "In micronaut-core's http-client-core module, a service called through the HTTP client can enable outlier detection for its load balancer. How does it work at this commit: where it is configured and what it is off by default, which exchange outcomes count against an instance (and which kinds of failure the Netty client maps to them), when an instance is ejected and for how long, what limits how many instances are ejected at once, and what the round-robin selection does when every instance that is up is ejected?",
+  "reference": "Outlier detection is configured per service under `micronaut.http.services.<id>.outlier-detection` and is disabled by default (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:42`). `DefaultLoadBalancerResolver` creates one load balancer per service, shared by its clients, and passes the configuration to the factory only when it is enabled (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/DefaultLoadBalancerResolver.java:156`, `micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/DefaultLoadBalancerResolver.java:165`); only a round-robin balancer (`AbstractRoundRobinLoadBalancer`) gets an `OutlierDetector` (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/AbstractRoundRobinLoadBalancer.java:75`). Each exchange reports one `LoadBalancer.Outcome` through its `LoadBalancerSelection`, at most once (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/LoadBalancerSelection.java:65`). The Netty client reports a response of status 500 or above as SERVER_ERROR and others as SUCCESS (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ClientExchange.java:769`); a connect failure or connect timeout is CONNECT_FAILURE, a read timeout TIMEOUT, a closed response or reset stream RESET, and a full pool says nothing (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/NettyHttpClient.java:1692`). In the detector, CANCELLED is ignored; CONNECT_FAILURE, TIMEOUT and RESET count toward `consecutiveFailures` (default 5) and SERVER_ERROR toward `consecutiveServerErrors`, which defaults to 0, so server errors eject nothing unless configured (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:283`, `micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:57`, `micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:124`). Each kind of failure resets the other counter. Reaching the threshold ejects the instance for base ejection time (30 s) times the number of its ejections, capped at the maximum (300 s), unless the ejection would bring the ejected share of the instances of the last selection above `maxEjectionPercent` (50); the counters are reset either way (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:322`, `micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:337`, `micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:342`). The ejection multiplier is reset by a success after the instance has been tried again following an ejection (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:433`). The selection keeps the instances whose health status is UP, then asks `available`, which drops ejected (and health-check-unhealthy) instances; if none is left it returns all of them (panic mode), so a service whose every instance failed is still tried (`micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/AbstractRoundRobinLoadBalancer.java:198`, `micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:131`, `micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:161`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Outlier detection is configured per service under micronaut.http.services.<id>.outlier-detection and is disabled by default; the resolver only passes the configuration on when it is enabled.",
+      "vital": false,
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:42", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/DefaultLoadBalancerResolver.java:165"]
+    },
+    {
+      "id": "f2",
+      "text": "Connect failures, timeouts and resets (CONNECT_FAILURE, TIMEOUT, RESET) count toward consecutive failures, default threshold 5; a response with status 500 or above (SERVER_ERROR) counts separately and ejects only if consecutive-server-errors is set above its default of 0.",
+      "vital": true,
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:298", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:304", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:57", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:124"]
+    },
+    {
+      "id": "f3",
+      "text": "The ejection lasts the base ejection time (default 30 s) multiplied by the number of times the instance has been ejected, capped at the maximum ejection time (default 300 s).",
+      "vital": true,
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:342", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:61", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:65"]
+    },
+    {
+      "id": "f4",
+      "text": "An instance is not ejected if that would make more than max-ejection-percent (default 50) of the instances of the last selection ejected at once; the failure counters are reset either way.",
+      "vital": false,
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:324", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:337", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:69"]
+    },
+    {
+      "id": "f5",
+      "text": "When every instance that is up is ejected, the selection uses all of them as if none were ejected (panic mode) rather than failing the request.",
+      "vital": true,
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:122", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:161"]
+    },
+    {
+      "id": "f6",
+      "text": "A CANCELLED outcome (the caller cancelled, or the request never reached the instance, e.g. a full connection pool) is neither a failure nor a success for the detector.",
+      "vital": false,
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:284", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/LoadBalancer.java:105", "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/NettyHttpClient.java:1696"]
+    },
+    {
+      "id": "f7",
+      "text": "There is one load balancer per service ID, shared by all clients of that service, and only round-robin load balancers (AbstractRoundRobinLoadBalancer) apply outlier detection.",
+      "vital": false,
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/DefaultLoadBalancerResolver.java:154", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/AbstractRoundRobinLoadBalancer.java:75"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Once every instance of a service is ejected, the client fails requests with NoAvailableServiceException until an ejection expires.",
+      "why_false": "available() returns all instances when none is left after filtering (panic mode); NoAvailableServiceException is thrown only when no instance is UP.",
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:161", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/AbstractRoundRobinLoadBalancer.java:225"]
+    },
+    {
+      "id": "d2",
+      "text": "By default, 5xx responses count as failures toward ejecting an instance, just like connection errors.",
+      "why_false": "consecutive-server-errors defaults to 0, which means server errors do not count; only transport failures count by default.",
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java:124", "micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:307"]
+    },
+    {
+      "id": "d3",
+      "text": "An ejected instance is excluded for a fixed ejection time each time it is ejected.",
+      "why_false": "The duration grows with the number of ejections (base time times ejections), capped at the max ejection time.",
+      "evidence": ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java:342"]
+    }
+  ],
+  "repos": ["micronaut-core"],
+  "files": [
+    ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetector.java"],
+    ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/OutlierDetectionConfiguration.java"],
+    ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/loadbalance/AbstractRoundRobinLoadBalancer.java"],
+    ["micronaut-core/http-client-core/src/main/java/io/micronaut/http/client/DefaultLoadBalancerResolver.java"],
+    ["micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/NettyHttpClient.java", "micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ClientExchange.java"]
+  ]
+}

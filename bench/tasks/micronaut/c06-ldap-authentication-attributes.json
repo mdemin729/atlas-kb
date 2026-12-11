@@ -1,0 +1,85 @@
+{
+  "id": "c06",
+  "category": "where-change",
+  "question": "In micronaut-security, suppose a successful LDAP login (security-ldap module) should produce an Authentication that carries a configurable set of the user's LDAP attributes (for example mail and displayName) as Authentication attributes, next to the roles from the group search, configurable per LDAP configuration. Which files in which modules must change, and why each one: where the Authentication is built today and what it drops, where the user's attributes come from and which setting controls them, how attribute values are converted, and why a per-configuration list does not simply fit into the current mapper. What else is affected: the extension point applications replace, group search, and the token or session the Authentication ends up in?",
+  "openQuestion": "In Micronaut Security's LDAP authentication (the security-ldap module), suppose a successful LDAP login should produce an Authentication that carries a configurable set of the user's LDAP attributes (for example mail and displayName) as Authentication attributes, next to the roles from the group search, configurable per LDAP configuration. Which files in which modules must change, and why each one: where the Authentication is built today and what it drops, where the user's attributes come from and which setting controls them, how attribute values are converted, and why a per-configuration list does not simply fit into the current mapper. What else is affected: the extension point applications replace, group search, and the token or session the Authentication ends up in?",
+  "reference": "Today `LdapAuthenticationProvider.authenticate` searches the user with the manager context, binds as the user, optionally runs the group search, and finally calls `contextAuthenticationMapper.map(result.getAttributes(), username, groups)` (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProvider.java:122`, `micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProvider.java:131`, `micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProvider.java:164`). `DefaultContextAuthenticationMapper` receives the attributes but ignores them and returns `AuthenticationResponse.success(username, groups)` (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/DefaultContextAuthenticationMapper.java:35`); it must call the overload with an attributes map from the core `security` module instead (`micronaut-security/security/src/main/java/io/micronaut/security/authentication/AuthenticationResponse.java:98`).\n\nThe list of attributes to export has to be a setting of `LdapConfiguration`, an `@EachProperty` under `micronaut.security.ldap.<name>` (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:45`). The mapper, however, is a single `@Singleton` shared by every configuration and its `map(ConvertibleValues<Object>, String, Set<String>)` signature carries no configuration (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/DefaultContextAuthenticationMapper.java:30`, `micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/ContextAuthenticationMapper.java:36`), while providers are created per configuration by `LdapAuthenticationProviderFactory` with `@EachBean(LdapConfiguration.class)` (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProviderFactory.java:48`). So either `ContextAuthenticationMapper` gets a new (preferably default) method that also takes the configuration, and `LdapAuthenticationProvider` calls it at line 164, or the provider filters the attributes before calling the mapper. Changing the existing abstract method would break applications, because the documentation tells them to replace `DefaultContextAuthenticationMapper` with their own `ContextAuthenticationMapper` exactly to put data into Authentication attributes (`micronaut-security/src/main/docs/guide/authenticationStrategies/ldap/extending.adoc:5`).\n\nThe attributes available are those of the user search result: `DefaultLdapSearchService` passes `search.attributes` to `SearchControls.setReturningAttributes`, and that setting is null (all attributes) by default (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/DefaultLdapSearchService.java:51`, `micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:553`). They arrive as `AttributesConvertibleValues` (wrapped by `LdapSearchResult`), which returns a multi-valued attribute as a list and a single value as such, never splitting at commas (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/LdapSearchResult.java:52`, `micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/AttributesConvertibleValues.java:97`); building the map goes through it. Narrowing `search.attributes` to the exported names is not a substitute for a new setting: group search with `groups.filter-attribute` reads its filter argument from the same user attributes (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProvider.java:148`).\n\nRoles are unaffected: they still come from `LdapGroupProcessor` / `DefaultLdapGroupProcessor`, which reads the group-name attribute (default `cn`) of the entries of a separate group search that is disabled by default (`micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/group/DefaultLdapGroupProcessor.java:50`, `micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:587`, `micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:591`). Downstream, in security-jwt every Authentication attribute becomes a claim of the generated token, so exporting all attributes by default would put the whole directory entry in the JWT; `sub` and the roles claim are written after the attributes, so an attribute cannot replace them (`micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:179`, `micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:182`, `micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:187`). The LDAP tests in security-ldap and the extending guide need updating with the change.",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The Authentication is built in DefaultContextAuthenticationMapper, which ignores the attributes it receives and returns AuthenticationResponse.success(username, groups); it must change to the overload that takes an attributes map (from the core security module).",
+      "vital": true,
+      "evidence": ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/DefaultContextAuthenticationMapper.java:35", "micronaut-security/security/src/main/java/io/micronaut/security/authentication/AuthenticationResponse.java:98"]
+    },
+    {
+      "id": "f2",
+      "text": "The mapper is a single @Singleton shared by all LDAP configurations and its map method receives attributes, username and groups but no LdapConfiguration, whereas an LdapAuthenticationProvider is created per configuration (@EachBean(LdapConfiguration.class)); a per-configuration attribute list therefore needs a change to ContextAuthenticationMapper or to the call in LdapAuthenticationProvider.",
+      "vital": true,
+      "evidence": ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/ContextAuthenticationMapper.java:36", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/DefaultContextAuthenticationMapper.java:30", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProviderFactory.java:48", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProvider.java:164"]
+    },
+    {
+      "id": "f3",
+      "text": "The new setting belongs in LdapConfiguration (@EachProperty under micronaut.security.ldap); the attributes available come from the user search, whose returned attributes are set by search.attributes (null, meaning all attributes, by default) via SearchControls in DefaultLdapSearchService.",
+      "vital": true,
+      "evidence": ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:45", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:553", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/DefaultLdapSearchService.java:51"]
+    },
+    {
+      "id": "f4",
+      "text": "Attribute values are read through AttributesConvertibleValues, which returns a multi-valued attribute as a list and never splits a single value at commas.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/AttributesConvertibleValues.java:97", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/LdapSearchResult.java:52"]
+    },
+    {
+      "id": "f5",
+      "text": "Restricting search.attributes instead of adding a setting would affect group search: with groups.filter-attribute set, the group filter argument is read from the user's search attributes.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProvider.java:148"]
+    },
+    {
+      "id": "f6",
+      "text": "With security-jwt, JWTClaimsSetGenerator copies every Authentication attribute into the token claims, so exported LDAP attributes end up in the JWT; sub and the roles claim are written after them and cannot be overridden by an attribute.",
+      "vital": false,
+      "evidence": ["micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:179", "micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:182", "micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:187"]
+    },
+    {
+      "id": "f7",
+      "text": "ContextAuthenticationMapper is a documented extension point that applications replace (via @Replaces(DefaultContextAuthenticationMapper.class)) to add Authentication attributes, so changing its existing method signature would break those implementations.",
+      "vital": false,
+      "evidence": ["micronaut-security/src/main/docs/guide/authenticationStrategies/ldap/extending.adoc:5", "micronaut-security/src/main/docs/guide/authenticationStrategies/ldap/extending.adoc:11"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The default LDAP mapper already copies the user's LDAP attributes into the Authentication attributes, so only a configuration property is needed.",
+      "why_false": "DefaultContextAuthenticationMapper returns AuthenticationResponse.success(username, groups) and drops the attributes.",
+      "evidence": ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/DefaultContextAuthenticationMapper.java:35"]
+    },
+    {
+      "id": "d2",
+      "text": "By default the roles of an LDAP user are taken from the user's memberOf attribute.",
+      "why_false": "Group search is disabled by default; when enabled, roles come from a separate group search (filter uniquemember={0}) reading the group attribute, default cn, of the group entries.",
+      "evidence": ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:587", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:590", "micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java:591"]
+    },
+    {
+      "id": "d3",
+      "text": "An exported LDAP attribute named sub would replace the subject claim of the JWT issued for the user.",
+      "why_false": "JWTClaimsSetGenerator writes the attributes first and then the sub claim from the principal name, overwriting any attribute named sub.",
+      "evidence": ["micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:180", "micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java:182"]
+    }
+  ],
+  "repos": ["micronaut-security"],
+  "files": [
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/DefaultContextAuthenticationMapper.java"],
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/ContextAuthenticationMapper.java"],
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProvider.java"],
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/LdapAuthenticationProviderFactory.java"],
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/configuration/LdapConfiguration.java"],
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/DefaultLdapSearchService.java"],
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/context/AttributesConvertibleValues.java"],
+    ["micronaut-security/security-ldap/src/main/java/io/micronaut/security/ldap/group/DefaultLdapGroupProcessor.java"],
+    ["micronaut-security/security/src/main/java/io/micronaut/security/authentication/AuthenticationResponse.java"],
+    ["micronaut-security/security-jwt/src/main/java/io/micronaut/security/token/jwt/generator/claims/JWTClaimsSetGenerator.java"],
+    ["micronaut-security/src/main/docs/guide/authenticationStrategies/ldap/extending.adoc"]
+  ]
+}

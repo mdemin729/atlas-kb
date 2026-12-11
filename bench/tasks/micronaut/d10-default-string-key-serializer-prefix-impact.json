@@ -1,0 +1,72 @@
+{
+  "id": "d10",
+  "category": "impact",
+  "question": "Suppose micronaut-cache changes `io.micronaut.cache.serialize.DefaultStringKeySerializer` (module cache-core) so that it no longer takes a cache name in its constructor and no longer prefixes keys: a key would be serialized as just the converted value instead of `<cacheName>:<value>`. What breaks or changes in micronaut-redis (module redis-lettuce-cache), and where? Cover the compile-time break, which Redis key names would change, what happens to `invalidateAll` on both Redis cache implementations, what happens to separate caches and namespaces sharing a Redis database and to entries already stored, and which configurations would not be affected.",
+  "openQuestion": "Suppose Micronaut's caching library changes `DefaultStringKeySerializer` so that it no longer takes a cache name in its constructor and no longer prefixes keys: a key would be serialized as just the converted value instead of `<cacheName>:<value>`. What breaks or changes in the Redis (Lettuce) cache implementation, and where? Cover the compile-time break, which Redis key names would change, what happens to `invalidateAll` on both Redis cache implementations, what happens to separate caches and namespaces sharing a Redis database and to entries already stored, and which configurations would not be affected.",
+  "reference": "Today `DefaultStringKeySerializer` turns a key into `cacheName + \":\" + ` the key converted to a String (or its hash code if it cannot be converted) in the configured charset, and cannot deserialize (`micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:49`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:74`, `micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:80`). In micronaut-redis the only caller is `AbstractRedisCache.newDefaultKeySerializer`, which calls the three-argument constructor with the cache's `keyPrefix`, so it stops compiling (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:604`). That `keyPrefix` is not just the cache name: it is `<namespace>:<cacheName>` when a namespace is configured on the cache or under `redis.cache`, else the cache name (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:607`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:617`). The default serializer is used only when neither the cache nor `redis.cache` names a `key-serializer` (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:96`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:103`); every get, put and invalidate goes through `serializeKey` (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:504`). With the change, every key would lose its `namespace:cacheName:` prefix. `invalidateAll` does not track keys: it SCANs for `keyPrefix + \":*\"` (with `invalidateScanCount`, default 100) and deletes what it finds, in `RedisCache` and `RedisConnectionPoolCache`, sync and async (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:494`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:336`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:172`, `micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisConnectionPoolCache.java:208`), so it would silently find nothing (the async variant completing with false). Two caches, or two namespaces, on the same Redis database would write the same key for the same argument and read each other's values, and entries written before the change would never be read again; they remain until a TTL, if one was set, removes them. Caches configured with their own key serializer are unaffected, and values are not touched: they use the value serializer, `JdkSerializer` by default (`micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:113`).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The only use of DefaultStringKeySerializer in micronaut-redis is AbstractRedisCache.newDefaultKeySerializer, which calls the (String, Charset, ConversionService) constructor with the cache's key prefix; that call would no longer compile.",
+      "vital": true,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:603", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:604", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:49"]
+    },
+    {
+      "id": "f2",
+      "text": "The prefix passed to the serializer is <namespace>:<cacheName> when a namespace is configured on the cache or in the default redis.cache configuration, otherwise just the cache name; today keys look like <prefix>:<key as String>.",
+      "vital": false,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:608", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:617", "micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:74"]
+    },
+    {
+      "id": "f3",
+      "text": "invalidateAll in both RedisCache and RedisConnectionPoolCache finds keys by a SCAN with the pattern keyPrefix + \":*\", so with unprefixed keys it would delete nothing without any error.",
+      "vital": true,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:494", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:172", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisConnectionPoolCache.java:208"]
+    },
+    {
+      "id": "f4",
+      "text": "Because the cache name and namespace would no longer be part of the Redis key, different caches (or namespaces) on the same Redis database would share keys for equal arguments and could return each other's values.",
+      "vital": true,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:504", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:604"]
+    },
+    {
+      "id": "f5",
+      "text": "The default key serializer is used only when neither the cache's configuration nor the default redis.cache configuration names a key-serializer; caches with their own key serializer are not affected.",
+      "vital": false,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:96", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:103"]
+    },
+    {
+      "id": "f6",
+      "text": "Entries written with the old prefixed keys would no longer be read after the change (every lookup computes the new key), so the cache starts cold and old entries linger until an expiry, if any, removes them.",
+      "vital": false,
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:134", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java:193"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "Cached values would also change format, because the Redis cache serializes values with the same DefaultStringKeySerializer.",
+      "why_false": "Values use the value serializer, which defaults to core's JdkSerializer, not the key serializer.",
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:113"]
+    },
+    {
+      "id": "d2",
+      "text": "invalidateAll keeps working, because the Redis cache keeps a set of the keys it wrote (or calls FLUSHDB) instead of matching key names.",
+      "why_false": "It scans for keys matching keyPrefix + \":*\" and deletes those, so it depends on the prefix written by the key serializer.",
+      "evidence": ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:336", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:494"]
+    },
+    {
+      "id": "d3",
+      "text": "Redis cache lookups would fail at runtime, because the Redis cache deserializes stored keys with DefaultStringKeySerializer.",
+      "why_false": "Keys are only serialized; DefaultStringKeySerializer.deserialize throws UnsupportedOperationException and the Redis cache never calls it.",
+      "evidence": ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java:80", "micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java:504"]
+    }
+  ],
+  "repos": ["micronaut-cache", "micronaut-redis"],
+  "files": [
+    ["micronaut-cache/cache-core/src/main/java/io/micronaut/cache/serialize/DefaultStringKeySerializer.java"],
+    ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java"],
+    ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java"],
+    ["micronaut-redis/redis-lettuce-cache/src/main/java/io/micronaut/configuration/lettuce/cache/RedisConnectionPoolCache.java"]
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "id": "s13",
+  "category": "impact",
+  "question": "micronaut-core's management module has the contract `EndpointSensitivityHandler` and the bean `EndpointSensitivityProcessor` with `getEndpointMethods()`. A maintainer proposes (1) removing the `EndpointSensitivityHandler` marker interface and the `@Requires(missingBeans = EndpointSensitivityHandler.class)` on `EndpointsFilter`, and (2) making `getEndpointMethods()` return an immutable snapshot copy. What in micronaut-security depends on each of these at this commit, how does sensitive-endpoint protection work today with and without micronaut-security, and what would break or change in behaviour (which class, which requests)?",
+  "reference": "In micronaut-core, `EndpointSensitivityProcessor` computes, for every executable method of every @Endpoint bean, whether it is sensitive (@Sensitive on the method, or else `endpoints.<id>.sensitive`, or the endpoint's `defaultSensitive`) into a `ConcurrentHashMap` it keeps current as endpoints and configuration change, and `getEndpointMethods()` returns that live map (`micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java:56`, `micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java:141`, `micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java:198`). Without micronaut-security, core's `EndpointsFilter` answers 401 for any request routed to a sensitive endpoint method, in the SECURITY filter phase; it exists only when no `EndpointSensitivityHandler` bean is present (`micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java:45`, `micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java:81`, `micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityHandler.java:24`). micronaut-security's `SensitiveEndpointRule` (a `@Singleton` `SecurityRule`, order 0, present when the management module is on the classpath) implements `EndpointSensitivityHandler`, so adding micronaut-security switches the core filter off and moves the decision into the security rules (`micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:53`, `micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:55`). The rule stores the map returned by `getEndpointMethods()` in its constructor (`micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:105`) and, for a route whose executable method is in the map, rejects anonymous access to a sensitive endpoint, allows non-sensitive ones, and by default fails authenticated access to a sensitive endpoint with an `UnsupportedOperationException` until the application replaces `checkSensitiveAuthenticated` (`micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:114`, `micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:159`, `micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:174`, `micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:191`). (1) Removing the interface breaks the compilation of `SensitiveEndpointRule` (its import and `implements`); removing only the `@Requires` would keep `EndpointsFilter` active next to `SecurityFilter` with the same order (`ServerFilterPhase.SECURITY.order()`), so it would answer 401 for every sensitive endpoint even for authenticated users whom the replaced rule allows (`micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java:98`, `micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java:84`). (2) A snapshot copy still compiles, but the rule would keep the copy taken at its construction, so endpoints added or removed and sensitivity changed through configuration while the application runs (which the processor applies to its live map) would no longer be seen by the rule.",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "Without micronaut-security, core's EndpointsFilter returns 401 for routes to sensitive endpoint methods; it is only created when no EndpointSensitivityHandler bean exists.",
+      "vital": true,
+      "evidence": ["micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java:45", "micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java:81"]
+    },
+    {
+      "id": "f2",
+      "text": "micronaut-security's SensitiveEndpointRule implements EndpointSensitivityHandler, which disables core's EndpointsFilter when security is on the classpath; removing the interface breaks SensitiveEndpointRule's compilation.",
+      "vital": true,
+      "evidence": ["micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:55", "micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityHandler.java:24"]
+    },
+    {
+      "id": "f3",
+      "text": "If EndpointsFilter stayed active alongside security, it would run at the same order as SecurityFilter (ServerFilterPhase.SECURITY.order()) and reject sensitive endpoints with 401 regardless of authentication.",
+      "vital": false,
+      "evidence": ["micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java:98", "micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java:84"]
+    },
+    {
+      "id": "f4",
+      "text": "SensitiveEndpointRule keeps the map returned by EndpointSensitivityProcessor.getEndpointMethods(), which is the processor's live ConcurrentHashMap that it updates as endpoints and configuration change; a snapshot copy would freeze what the rule sees at construction.",
+      "vital": true,
+      "evidence": ["micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:105", "micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java:56", "micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java:141"]
+    },
+    {
+      "id": "f5",
+      "text": "SensitiveEndpointRule rejects anonymous requests to sensitive endpoints, allows non-sensitive ones, and by default errors (UnsupportedOperationException) for authenticated requests to sensitive endpoints unless checkSensitiveAuthenticated is replaced.",
+      "vital": false,
+      "evidence": ["micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:159", "micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:174", "micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:191"]
+    },
+    {
+      "id": "f6",
+      "text": "Sensitivity per method comes from @Sensitive on the method, otherwise from endpoints.<id>.sensitive configuration, otherwise the endpoint's defaultSensitive.",
+      "vital": false,
+      "evidence": ["micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java:175", "micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java:192"]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "With micronaut-security present, both core's EndpointsFilter and the security rules check sensitive endpoints.",
+      "why_false": "SensitiveEndpointRule is an EndpointSensitivityHandler bean, so EndpointsFilter's @Requires(missingBeans) disables it.",
+      "evidence": ["micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java:45", "micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:55"]
+    },
+    {
+      "id": "d2",
+      "text": "SensitiveEndpointRule allows any authenticated user to access sensitive endpoints by default.",
+      "why_false": "checkSensitiveAuthenticated returns an error until the application replaces it.",
+      "evidence": ["micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:159"]
+    },
+    {
+      "id": "d3",
+      "text": "SensitiveEndpointRule computes endpoint sensitivity itself from @Endpoint annotations, independent of micronaut-core's processor.",
+      "why_false": "It takes the map from EndpointSensitivityProcessor.getEndpointMethods().",
+      "evidence": ["micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java:105"]
+    }
+  ],
+  "repos": ["micronaut-core", "micronaut-security"],
+  "files": [
+    ["micronaut-security/security/src/main/java/io/micronaut/security/rules/SensitiveEndpointRule.java"],
+    ["micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointsFilter.java"],
+    ["micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityHandler.java"],
+    ["micronaut-core/management/src/main/java/io/micronaut/management/endpoint/EndpointSensitivityProcessor.java"]
+  ]
+}
