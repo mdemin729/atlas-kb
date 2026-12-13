@@ -1,0 +1,61 @@
+{
+  "suite": "micronaut-opus",
+  "run": "kbonly-sonnet",
+  "task": "d14",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:56:27.381Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1215564,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2748,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028680000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3155,
+      "cacheRead": 93876,
+      "cacheWrite": 20076,
+      "costUsd": 0.1212696
+    }
+  },
+  "firstCallCacheRead": 5256,
+  "wallMs": 23486,
+  "durationMs": 22822,
+  "durationApiMs": 23074,
+  "numTurns": 12,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 7,
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__read_page": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The wikis cover cache-oracle in detail. They cover the micronaut-data `@Procedure` runtime and the micronaut-serialization encoding only in outline. I mark each gap below.\n\n**Key to id (put and get use the same path)**\n- `OracleCacheFactory` builds `OracleKeySerializer` from a cloned `SerdeRegistry`. That clone forces `sortPropertiesAlphabetically` and `writeSortedMapEntries`, so equal keys give identical bytes (`micronaut-cache/cache-oracle/.../OracleCacheFactory.java`).\n- `OracleKeySerializer.serialize` (`micronaut-cache/cache-oracle/.../serialization/OracleKeySerializer.java`) unwraps the interceptor key. A `ParametersKey` becomes its parameter list, `ZERO_ARG_KEY` becomes an empty list, and anything else becomes a one-element list.\n- It encodes that list as OSON bytes, which are stored as `KEY_PAYLOAD`. SHA-256 of those bytes is `KEY_HASH` (`RAW(32)`).\n- The row id is `CacheEntryId(cacheName, keyHash)`.\n- I could not establish which mapper bean the key serializer uses. I also could not establish the exact hashing call.\n\n**Value encoding**\n- `OracleSyncCache` receives the application's `OracleJdbcJsonBinaryObjectMapper`. It is the `@Order(200)` bean in `micronaut-serialization/serde-oracle-jdbc-json`. It writes binary OSON, which is stored in `VALUE_PAYLOAD`.\n- `VALUE_WEIGHT` is the payload byte length.\n- On read, the payload is decoded to the requested `Argument` type.\n- Serialization and decode errors always propagate, even when fail-open is on.\n\n**Put**\n- Non-blocking mode (`blocking=false`): `OracleCacheEntryRepository.save`. On ORA-00001 (duplicate key) it deletes the row and saves again. `putIfAbsent` returns the existing value instead.\n- Blocking mode: the repository's `blockingPut` calls `<prefix>_CACHE_PUT_BLOCKING(name, keyHash, keyPayload, valuePayload, expiresAt, weight, insertOnly, OUT status)`.\n  - `insertOnly` is 0 for `put` and 1 for `putIfAbsent`.\n  - The procedure sets a savepoint, inserts a placeholder row, then updates the payload.\n  - On `DUP_VAL_ON_INDEX` it overwrites the payload (`UPDATED_PAYLOAD`), or with `insertOnly=1` refreshes timestamps only (`UPDATED_TIMESTAMP`).\n  - Other errors roll back to the savepoint and re-raise.\n  - `OracleSyncCache` accepts `INSERTED`, `UPDATED_PAYLOAD` and `UPDATED`, plus `UPDATED_TIMESTAMP` for `putIfAbsent`. Any other status throws `IllegalStateException`.\n- `put(key, null)` deletes the row.\n- I could not confirm the exact repository method names for the non-blocking `save`/`update` path.\n\n**micronaut-data `@Procedure` handling**\n- `ProcedureMethodMatcher` in `data-processor` matches `@Procedure` methods at compile time. `DefaultJdbcRepositoryOperations` then runs the precompiled query on the datasource's pooled connection.\n- I could not establish how the call string is built, how the OUT status is registered, or how it is read back. That code is in micronaut-data's `data-jdbc` and `data-processor`. Check it before relying on any detail.\n\n**Get**\n- `findById(cacheName, keyHash)`.\n- If `EXPIRES_AT` is in the past, the row is deleted and the get is a miss.\n- On a hit, `LAST_ACCESS_AT` is updated and `EXPIRES_AT` is recomputed as the earlier of created + expire-after-write and now + expire-after-access. The payload is then decoded.\n\n**Database failure**\n- With `fail-open=true` (the default), any `RuntimeException` from a repository call is logged at debug level. Oracle is then bypassed for `fail-open-retry-interval` (30s by default): reads miss and writes are skipped.\n- With `fail-open=false`, the exception goes to `CacheInterceptor` and its `CacheErrorHandler`.\n\n```json\n{\"repos\": [\"micronaut-cache\", \"micronaut-data\", \"micronaut-serialization\"], \"files\": [\"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java\", \"micronaut-cache/cache-oracle/src/main/resources/db/migration/oracle-cache/V1__oracle_cache_schema.sql\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java\", \"micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/finders/ProcedureMethodMatcher.java\"]}\n```"
+}

@@ -1,0 +1,73 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "c03",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:01:29.091Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.14161400000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1680,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017950000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4919,
+      "cacheRead": 99245,
+      "cacheWrite": 20573,
+      "costUsd": 0.14143450000000002
+    }
+  },
+  "firstCallCacheRead": 6695,
+  "wallMs": 34348,
+  "durationMs": 33660,
+  "durationApiMs": 31429,
+  "numTurns": 12,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 6,
+    "Glob": 1,
+    "Read": 3
+  },
+  "fetched": [
+    "micronaut-serialization"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Reading the Oracle-specific serdes and the encoder, the premise holds: the encoder writes ISO strings today. I didn't open the Oracle driver's `OracleJsonGenerator`. The native overloads I name below are my assumption about its API.\n\n**Files that must change** (all in `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/`)\n- `OracleJdbcJsonGeneratorEncoder.java:194-207` is the only place the string is produced. `encodeLocalDateTime` calls `jsonGenerator.write(localDateTime.toString())`, and `encodeOffsetDateTime` calls `jsonGenerator.write(offsetDateTime.toString())`. Both should instead call the generator's native `LocalDateTime` / `OffsetDateTime` write overloads, which emit TIMESTAMP and TIMESTAMP WITH TIME ZONE. The field is an `OracleJsonGenerator` (line 40).\n- The serdes need no signature change, because they already route through those two methods:\n  - `serde/OracleJsonLocaleDateTimeSerde.java:50` calls `encodeLocalDateTime`.\n  - `serde/OracleJsonLocaleDateSerde.java:53` calls `encodeLocalDateTime(value.atStartOfDay())`.\n  - `serde/OracleJsonLocaleTimeSerde.java:54` calls `encodeLocalDateTime(value.atDate(LocalDate.now()))`.\n  - `serde/OracleJsonOffsetDateTimeSerde.java:50` calls `encodeOffsetDateTime`.\n  - `serde/OracleJsonZonedDateTimeSerde.java:50` calls `encodeOffsetDateTime(value.toOffsetDateTime())`.\n\n**Affected types**\n- `LocalDateTime` becomes TIMESTAMP.\n- `LocalDate` becomes TIMESTAMP at midnight.\n- `LocalTime` becomes TIMESTAMP on today's date, because `LocalDate.now()` is used. That date is not deterministic, so you may want to fix it.\n- `OffsetDateTime` becomes TIMESTAMP WITH TIME ZONE.\n- `ZonedDateTime` becomes TIMESTAMP WITH TIME ZONE. The zone ID is lost and only the offset is kept, which was already true of the string form.\n- `Duration` is handled by `OracleJsonDurationSerde`, outside this change.\n- I found no Oracle serde for `Instant`, so it is unaffected. I did not check the default serde for it.\n\n**Decoding**\n- It does not need to change. `OracleJdbcJsonParserDecoder.java:237-275` already accepts native values and strings:\n  - `decodeLocalDateTime` takes `VALUE_DATE`, `VALUE_TIMESTAMP` or `VALUE_STRING`.\n  - `decodeOffsetDateTime` takes `VALUE_TIMESTAMPTZ` or `VALUE_STRING`.\n  - `decodeZonedDateTime` takes `VALUE_TIMESTAMPTZ` or `VALUE_STRING`.\n- Stored string values therefore still decode.\n- A `LocalDateTime` field holding a TIMESTAMPTZ is not covered by the `LocalDateTime` switch. I couldn't see the default branch, so I can't say how it behaves.\n\n**Who sees the change**\n- Only paths whose encoder is `OracleJdbcJsonGeneratorEncoder` see it. That covers `OracleJdbcJsonBinaryObjectMapper` (OSON) and `OracleJdbcJsonTextObjectMapper` (`AbstractOracleJdbcJsonObjectMapper` is the shared base).\n- In the text mapper the generator will probably render native timestamps as text anyway, so the visible output may differ only in format. I did not verify this.\n- `AbstractOracleJsonSerde.serialize` (lines 62-70) falls back to the default serde for any other encoder, such as plain Jackson/JSON. Those paths keep emitting ISO strings.\n\n**Tests encoding the current behaviour** (in `src/test/groovy/io/micronaut/serde/oracle/jdbc/json/`)\n- `OracleJsonMappingSpec.groovy:57-68` asserts `\"dateOpened\":\"2000-01-01T00:00\"`, both as JSON text and as a decoded `Object` value. This one will break, because the new output is a native timestamp, and the string form and the untyped decode both change.\n- `OracleJdbcJsonBinaryBasicSerdeSpec.groovy:79-130` builds native `OracleJsonTimestampImpl`, `OracleJsonTimestampTZImpl` and `OracleJsonDateImpl` inputs. It covers decoding only and should keep passing.\n- `OracleJdbcJsonGeneratorEncoderSpec.groovy` only imports `OracleJsonFactory`. It has no time assertions.\n- I did not read `OracleJdbcJsonTextBasicSerdeSpec` beyond its declaration. It extends `AbstractBasicSerdeSpec`, which lives elsewhere, so there may be further date assertions there.\n\n```json\n{\"repos\": [\"micronaut-serialization\"], \"files\": [\"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleTimeSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonZonedDateTimeSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJsonMappingSpec.groovy\", \"micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryBasicSerdeSpec.groovy\"]}\n```"
+}

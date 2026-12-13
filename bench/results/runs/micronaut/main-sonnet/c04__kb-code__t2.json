@@ -1,0 +1,65 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "c04",
+  "arm": "kb-code",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:41:39.993Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1655358,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2767,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002882
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4555,
+      "cacheRead": 113696,
+      "cacheWrite": 27075,
+      "costUsd": 0.1652476
+    }
+  },
+  "firstCallCacheRead": 7358,
+  "wallMs": 30509,
+  "durationMs": 29726,
+  "durationApiMs": 29959,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__find_files": 1,
+    "mcp__atlas__read_file": 11,
+    "mcp__atlas__search_code": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Overview.** In `micronaut-security`, `CsrfFilter` checks a request token against a stored token and an HMAC. The failure response comes from an injected exception handler.\n\n**Which requests `CsrfFilter` checks**\n- `CsrfFilter` is a `@ServerFilter` with a regex pattern, `micronaut.security.csrf.filter.regex-pattern`, default `^.*$` (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java:62`).\n- It also matches the route's URI against that regex (`CsrfFilter.java:104-126`).\n- Default methods are POST, PUT, DELETE and PATCH. Default content types are `application/x-www-form-urlencoded` and `multipart/form-data` (`CsrfFilterConfigurationProperties.java:46-56`).\n- A request with no `Content-Type` is still checked, because only a non-null content type outside the list is skipped (`CsrfFilter.java:220-233`).\n- It is ordered at `ServerFilterPhase.SECURITY.order() + 100`, after `SecurityFilter` (`CsrfFilter.java:288-291`). `csrfFilter` therefore reads the authentication from the security context.\n\n**Token resolution**\n- Imperative resolvers are `CsrfTokenResolver`. The only one in this module is `HttpHeaderCsrfTokenResolver`, order -100 (`resolver/HttpHeaderCsrfTokenResolver.java:39`). It reads the configured header name, then the lower-cased name.\n- Body-based resolvers are `FutureCsrfTokenResolver`. `FieldCsrfTokenResolver` reads `csrfConfiguration.getFieldName()` from the parsed body. It needs a `FilterBodyParser` bean and overrides no order (`resolver/FieldCsrfTokenResolver.java:43-86`). I did not check its effective order, which should be the default 0.\n- If no future resolvers exist, the filter takes the imperative path. That path tries resolvers in order and uses the first token found (`CsrfFilter.java:196-274`).\n- Otherwise `FutureCsrfTokenResolver.of` adapts the imperative resolvers and merges them with the future ones. It sorts them with `OrderUtil` (`FutureCsrfTokenResolver.java:51-60`).\n- In that reactive path, every resolver runs and its token is validated. The request passes if any one validation succeeds (`CsrfFilter.java:128-143`).\n\n**Expected token (repositories)**\n- `SessionCsrfTokenRepository` has order -100. It reads the session attribute named by `getHttpSessionName()` (`session/SessionCsrfTokenRepository.java:45-62`).\n- `CookieCsrfTokenRepository` has order 0. It reads the cookie named by `getCookieName()` (`repository/CookieCsrfTokenRepository.java:42-59`).\n- `RepositoryCsrfTokenValidator` uses the first repository that holds a token and ignores the rest. A cookie cannot override a session token (`validator/RepositoryCsrfTokenValidator.java:64-70`).\n- It injects `List<CsrfTokenRepository>`. `CompositeCsrfTokenRepository` is `@Primary` and does a first-found lookup. I did not establish whether the composite is itself in that list, so I can't say whether it changes the effective precedence.\n\n**Validation and generation**\n- The token must equal the stored token in constant time. It must also split on the separator into exactly two parts, `hmac` and `random`. The HMAC is then recomputed from the random part and compared (`RepositoryCsrfTokenValidator.java:68`, `:77-89`).\n- The token format is `hmac + HMAC_RANDOM_SEPARATOR + randomValue`. The random value is URL-safe Base64 without padding, with a size of `getRandomValueSize()` bytes (`generator/DefaultCsrfTokenGenerator.java:78-86`).\n- The HMAC is `HMacUtils.base64EncodedHmacSha256(message, secret)`. The message is `len!b64(sessionId)!len!b64(username)!len!randomValue`. The username is `Authentication.getName()` and the session ID is empty if absent (`:102-119`, `:154-169`).\n- If no secret key is set, the HMAC is an empty string (`:111-113`). I did not check the value of `HMAC_RANDOM_SEPARATOR`.\n\n**Issuing a token at login**\n`CsrfLoginCookieProvider.provideCookie(request, authentication)` generates a token bound to that authentication and returns it as a cookie (`repository/CsrfLoginCookieProvider.java:67-69`). Other modules would have to call this provider. I did not trace which ones do.\n\n**Failures**\n- Any invalid token, missing token or resolver failure ends in `exceptionHandler.handle(request, new AuthorizationException(authentication))` (`CsrfFilter.java:281-286`). The exact status code and body depend on the registered `ExceptionHandler<AuthorizationException>`, which I did not inspect.\n- A resolver or validator that throws a runtime exception counts as a failed validation and gets the same rejection response. The exception is not logged (`CsrfFilter.java:182-194`).\n- `ContentLengthExceededException` and any `Error` are rethrown, so the client gets the normal status for that exception, such as 413.\n- `FieldCsrfTokenResolver` returns null when the body can't be parsed, which also ends in rejection (`FieldCsrfTokenResolver.java:96-105`).\n\n```json\n{\"repos\":[\"micronaut-security\"],\"files\":[\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilter.java\",\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/filter/CsrfFilterConfigurationProperties.java\",\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/validator/RepositoryCsrfTokenValidator.java\",\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/generator/DefaultCsrfTokenGenerator.java\",\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FutureCsrfTokenResolver.java\",\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/resolver/FieldCsrfTokenResolver.java\",\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java\",\"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/repository/CsrfLoginCookieProvider.java\"]}\n```"
+}

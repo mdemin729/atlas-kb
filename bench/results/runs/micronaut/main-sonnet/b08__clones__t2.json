@@ -1,0 +1,54 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b08",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:28:03.137Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.07744190000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2730,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000287
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2959,
+      "cacheRead": 54409,
+      "cacheWrite": 10525,
+      "costUsd": 0.0771549
+    }
+  },
+  "firstCallCacheRead": 6409,
+  "wallMs": 23431,
+  "durationMs": 22200,
+  "durationApiMs": 21919,
+  "numTurns": 8,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 2,
+    "Glob": 1,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read the interceptor, the annotation and the commit and rollback code. This is the write-up.\n\n**Wiring.** `@TransactionalEventListener` is meta-annotated with `@Adapter(ApplicationEventListener.class)`, `@Indexed(ApplicationEventListener.class)` and `@TransactionalEventAdvice` (micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java:70-72). The `@Adapter` makes the annotated method an `ApplicationEventListener` for its single event parameter. `@TransactionalEventAdvice` is `@Around` and `@Type(TransactionalEventInterceptor.class)` (data-tx/.../interceptor/annotation/TransactionalEventAdvice.java:37-38). That is how the AOP proxy routes the call to `TransactionalEventInterceptor`. Its order is `InterceptPhase.TRANSACTION.getPosition() - 10` (data-tx/.../interceptor/TransactionalEventInterceptor.java:58-60).\n\n**Transaction manager and cache.** On first call, `intercept` reads the `transactionManager` attribute (default `\"\"`) and the phase enum, defaulting to `AFTER_COMMIT` (TransactionalEventInterceptor.java:65-70). It resolves a `TransactionOperations` bean through `BeanLocator` with `Qualifiers.byName(qualifier)`, or `null` if there is no qualifier (:72). The pair is cached as a `TransactionEventInvocation(transactionManager, phase)` record in a `ConcurrentHashMap<ExecutableMethod, …>` (:51, :119-121). Only the manager and phase are cached. The transaction status is looked up on every call.\n\n**Deferral.** `intercept` calls `transactionManager.findTransactionStatus()`. If a status is present, it registers an anonymous `TransactionSynchronization` on it and returns `null` without invoking the method (:77-81, :116). The listener runs later through `context.proceed()`.\n\n**Phase mapping** (:83-109):\n- `BEFORE_COMMIT` runs in `beforeCommit(boolean)`.\n- `AFTER_COMMIT` runs in `afterCompletion` when the status is `COMMITTED`. It does not use `afterCommit()`.\n- `AFTER_ROLLBACK` runs in `afterCompletion` when the status is `ROLLED_BACK`.\n- `AFTER_COMPLETION` runs for `COMMITTED` and `ROLLED_BACK`, and also for any other status (`UNKNOWN`) through the `default` branch.\n\n**Commit order** (data-tx/.../support/AbstractTransactionOperations.java:415-462):\n1. `triggerBeforeCommit()` fires the `BEFORE_COMMIT` listeners.\n2. `triggerBeforeCompletion()` runs.\n3. The resource commit happens.\n4. `triggerAfterCommit()` runs.\n5. `triggerAfterCompletion(COMMITTED)` fires the after-completion listeners, in a `finally`.\n\n`rollbackInternal` calls `triggerBeforeCompletion()` and then `triggerAfterCompletion(ROLLED_BACK)`, or `UNKNOWN` if the rollback throws (:465-481). A failed commit follows `doRollbackOnCommitException`, which ends in `ROLLED_BACK` or `UNKNOWN` (:491-516). A rollback-only transaction goes to `rollbackInternal` (:405-413).\n\n**Joined outer transaction.** The listener is registered on whatever status `findTransactionStatus()` returns at publish time. The Javadoc says that with `REQUIRED` it is bound to the outer transaction and runs when that one completes. With `REQUIRES_NEW` it runs when the new inner transaction completes (TransactionalEventListener.java:43-45). I did not trace how a joined transaction's status is built or where its synchronizations are stored. So the outer-binding claim comes from the Javadoc, not from code I verified.\n\n**No active transaction.** The event is dropped for this listener. A debug message is logged and the method is not invoked (TransactionalEventInterceptor.java:111-115).\n\n**Not established.** The default `transactionManager` is `\"\"`, not null. I didn't check whether `stringValue` returns an empty `Optional` for an empty string. If it returns `\"\"`, the lookup would use `byName(\"\")` rather than the default manager. Reactive managers are unsupported, per the Javadoc.\n\n```json\n{\"repos\": [\"micronaut-data\"], \"files\": [\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalEventInterceptor.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/annotation/TransactionalEventAdvice.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\"]}\n```"
+}

@@ -1,0 +1,74 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "e09",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:25:55.714Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0570818,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1713,
+      "output": 30,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001863
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2504,
+      "cacheRead": 52995,
+      "cacheWrite": 6633,
+      "costUsd": 0.0568955
+    }
+  },
+  "firstCallCacheRead": 6728,
+  "wallMs": 22059,
+  "durationMs": 21206,
+  "durationApiMs": 17782,
+  "numTurns": 8,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__search": 2,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 1,
+    "Read": 2
+  },
+  "fetched": [
+    "micronaut-security"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Two modules matter here: `security-session` and `security-oauth2`, plus `security-csrf`. All three are in `micronaut-security`. I read the call sites in the security repo. I did not open `micronaut-session`, so the filter's save behaviour and `SessionForRequest`'s attribute handling come from the call sites and the session wiki, not from its source.\n\n**Code that goes through `SessionForRequest`.** It would follow a renamed attribute only if `SessionForRequest` and `HttpSessionFilter` changed together.\n\n- **`security-session`, `SessionLoginHandler.createSession`** (`micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLoginHandler.java:181-182`).\n  - It finds any previous session, calls `SessionForRequest.create` and copies the old attributes across. It then deletes the old session, which is the session-fixation protection.\n  - If the filter stopped saving sessions created during the request, the new login session would never be persisted. Login would appear to succeed, but the next request would carry no authenticated session.\n- **`security-session`, `SessionLogoutHandler.logout`** (`SessionLogoutHandler.java:98`). It uses `find` to locate the session, invalidate it and expire the session id. If `find` looked under another attribute, logout would silently skip the invalidation.\n- **`security-session`, `HttpSessionSessionIdResolver`** (`HttpSessionSessionIdResolver.java:41`). `SessionForRequest.find(request).map(Session::getId)` would return empty, so no session id would be resolved.\n- **`security-oauth2`**\n  - `SessionStatePersistence` (lines 52 and 64) uses `find` and `create`.\n  - `SessionNoncePersistence` (lines 53 and 65-66) uses `find` and `create`.\n  - `SessionPkcePersistence` (lines 61 and 75-76) uses `find` and `create`.\n  - If `find` stopped locating the session, or the filter stopped saving a newly created one, the state, nonce and PKCE values would be lost between the authorization redirect and the callback. The OAuth2 and OpenID login flow would then fail validation.\n- **`security-csrf`, `SessionCsrfTokenRepository`** (`micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java:60`). `find` would return nothing, so session-stored CSRF tokens would not be found.\n\n**Code that reads the attribute directly.**\n\n- **`SessionAuthenticationFetcher`** (`micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionAuthenticationFetcher.java:48`) calls `request.getAttributes().get(HttpSessionFilter.SESSION_ATTRIBUTE, Session.class)`.\n  - It would not notice a change to `SessionForRequest`'s attribute key. It only breaks if the `SESSION_ATTRIBUTE` constant changes.\n  - If `SessionForRequest` moved to a different key, the fetcher would still read the old one. It could then miss sessions that login had just created, so authentication would not be restored from the session.\n- **`SessionLogoutHandler.invalidateSession`** (`SessionLogoutHandler.java:125`) also touches the attribute directly. It removes `HttpSessionFilter.SESSION_ATTRIBUTE` so the filter does not save the session again. With a different key in `SessionForRequest`, that removal would do nothing and the filter could re-save the logged-out session.\n\n```json\n{\"repos\": [\"micronaut-security\", \"micronaut-session\"], \"files\": [\"micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionAuthenticationFetcher.java\", \"micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLogoutHandler.java\", \"micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLoginHandler.java\", \"micronaut-security/security-session/src/main/java/io/micronaut/security/session/HttpSessionSessionIdResolver.java\", \"micronaut-security/security-csrf/src/main/java/io/micronaut/security/csrf/session/SessionCsrfTokenRepository.java\", \"micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/state/persistence/session/SessionStatePersistence.java\", \"micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/nonce/persistence/session/SessionNoncePersistence.java\", \"micronaut-security/security-oauth2/src/main/java/io/micronaut/security/oauth2/endpoint/authorization/pkce/persistence/session/SessionPkcePersistence.java\"]}\n```"
+}

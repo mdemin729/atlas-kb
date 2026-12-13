@@ -1,0 +1,53 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f04",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:20:06.175Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.103586,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2692,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002827
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2926,
+      "cacheRead": 39593,
+      "cacheWrite": 17517,
+      "costUsd": 0.1033033
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 21143,
+  "durationMs": 20425,
+  "durationApiMs": 20740,
+  "numTurns": 8,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "To inject a typed connection, declare an unqualified, non-primary `RedisCodec<K, V>` bean with concrete type arguments. The module then registers matching `StatefulRedisConnection<K, V>` and `StatefulRedisPubSubConnection<K, V>` beans. A cluster setup gets `StatefulRedisClusterConnection<K, V>` plus the pub/sub type.\n\n**Codecs picked up or ignored**\n- Ignored: any codec that is `@Primary` or has a bean name, and any whose `RedisCodec` type arguments don't number exactly two (`TopLevelRedisConnectionRegistrar.java:58-64`; the cluster registrar has the same checks at `TopLevelRedisClusterConnectionRegistrar.java:53-59`).\n- The default `RedisCodec<String,String>` from `DefaultRedisCodecFactory.stringCodec` is the `@Primary` one (`DefaultRedisCodecFactory.java:34`). I did not open the file to confirm the `@Primary` annotation on it. The factory javadoc calls it the `@Primary` bean, and the default client factories take a `@Primary RedisCodec`.\n\n**When and how definitions are registered**\n- Each registrar is a `@Context` singleton. Its `@PostConstruct registerBeans()` runs at context start-up and loops over `beanContext.getBeanDefinitions(RedisCodec.class)`.\n- For each codec it calls `beanContext.registerBeanDefinition(TypedRedisConnectionBeanDefinition.of(...))`. The connection itself is created lazily by a supplier the first time the bean is requested.\n- That supplier looks up the exact codec with `Argument.of(RedisCodec.class, k, v)` (`TopLevelRedisConnectionRegistrar.java:91`).\n- Each registered definition is a singleton, `@Primary`, with order -100 (`TypedRedisConnectionBeanDefinition.java:92-98`), so it beats the default connection for a matching `<K,V>`.\n\n**Setups**\n- **Single server:** `TopLevelRedisConnectionRegistrar` is active when `redis.uris` is absent and `DefaultRedisConfiguration` exists (`:44-45`). The supplier uses `redisClient.connect(codec)`.\n- **Master/replica:** if both a URI and replica URIs are configured, the supplier uses `MasterReplica.connect` over the replicas plus the primary URI and applies `readFrom` (`:93-105`).\n- **`redis.uris` cluster:** `TopLevelRedisClusterConnectionRegistrar` (`@Requires(property = REDIS_URIS)`, `:40`) uses `RedisClusterClient.connect(codec)` and applies `readFrom`. It has no master/replica branch.\n- The cluster pub/sub supplier uses `redisClient.connectPubSub(codec)` (`:97`). The default cluster factory additionally exposes a `StatefulRedisClusterPubSubConnection` bean (`DefaultRedisClusterClientFactory.java:131-138`).\n\n**Raw injection**\n`isCandidateBean` returns false when the request has no type arguments but the connection class is generic (`TypedRedisConnectionBeanDefinition.java:84-86`). A raw request therefore gets the default connection from `DefaultRedisClientFactory.redisConnection`, which uses the primary codec (`DefaultRedisClientFactory.java:71-92`). For `redis.uris` the equivalent is `DefaultRedisClusterClientFactory.redisConnection`.\n\n**Named servers (`redis.servers`)**\n`NamedRedisClientFactory` creates its beans with `@EachBean(NamedRedisServersConfiguration)`. It finds a `RedisCodec` bean whose name equals the server name and falls back to the primary codec (`:86`, `:121`). The typed registrars skip named codecs, so a named server gets no typed `<K,V>` beans from them. Its type arguments come from the factory generics. I did not verify how a named codec's generics interact with the factory's `<K,V>`.\n\n**Closing**\n- Typed connections are closed by the registrar's `@PreDestroy closeConnections()`, which closes every connection it tracked in `createdConnections` (`:120-125`). Connections the supplier never created aren't closed.\n- Default and named connections use `@Bean(preDestroy = \"close\")`.\n- I did not look at how the clients themselves are shut down.\n\n```json\n{\"repos\":[\"micronaut-redis\"],\"files\":[\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisConnectionRegistrar.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisClusterConnectionRegistrar.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TypedRedisConnectionBeanDefinition.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClusterClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/NamedRedisClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisCodecFactory.java\"]}\n```"
+}

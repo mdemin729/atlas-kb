@@ -1,0 +1,60 @@
+{
+  "suite": "micronaut-opus",
+  "run": "kbonly-sonnet",
+  "task": "d11",
+  "arm": "kb-only",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T06:07:31.783Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0994936,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2729,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002884
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2362,
+      "cacheRead": 53172,
+      "cacheWrite": 17562,
+      "costUsd": 0.09920520000000001
+    }
+  },
+  "firstCallCacheRead": 6006,
+  "wallMs": 17365,
+  "durationMs": 16702,
+  "durationApiMs": 17167,
+  "numTurns": 8,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 4,
+    "mcp__atlas__read_page": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer:** the change would only break compilations that have no backend for their language. Because `data-processor` and `serde-processor` both ship `micronaut-sourcegen-generator-java`, a normal Java build would not change. I could not see the actual call sites in the data processors, so part of this is inferred.\n\n**What decides it.** `SourceGenerators.getAll()` loads `SourceGenerator` services through the service loader (`micronaut-sourcegen/.../SourceGenerators.java:46-54`). The registered backends are:\n- `JavaPoetSourceGenerator`, which reports `JAVA`.\n- `GroovyPoetSourceGenerator`, which reports `GROOVY`.\n- Both sit in `sourcegen-generator-java` and share one service file.\n- `KotlinPoetSourceGenerator`, which reports `KOTLIN`, is in `sourcegen-generator-kotlin`.\n\n**micronaut-serialization, serde-processor**\n- `serde-processor/build.gradle.kts` depends on `micronaut-sourcegen-generator-java`, so Java and Groovy find a backend. Nothing changes there.\n- For Kotlin, `SerdeSourceGenVisitor.start()` turns generation off before it calls `findByLanguage`. Kotlin types always use runtime serdes, so nothing changes. This relies on the wiki's description of the ordering. I did not see the code.\n- A failure is therefore possible only if the Java backend is missing from the processor path, for example through a dependency exclusion. The type `SerdeSourceGenVisitor` visits is anything annotated with `@Serdeable`, `@Serdeable.Serializable`, `@Serdeable.Deserializable`, `@SerdeableGenerated` or the JAXB type annotations. The error would be the new `IllegalStateException`. The visitor would not wrap it as a `ProcessingException`, though I can't confirm that.\n\n**micronaut-data**\n- `data-processor/build.gradle` has `implementation` dependencies on `micronaut-sourcegen-generator` and `micronaut-sourcegen-generator-java`. Java and Groovy again find a backend.\n- Kotlin (KAPT or KSP) is the exposed case. No Kotlin backend is declared in `data-processor`, so `findByLanguage(KOTLIN)` would throw if anything called it.\n- Whether it is called depends on what each processor does:\n  - `JpaMetamodelProcessor` (`data-jpa-metamodel-processor/.../JpaMetamodelProcessor.java`) generates `Entity_` classes. It is gated by `micronaut.data.jpa.metamodel.enabled` (line 56), so nothing changes when that flag is off.\n  - If the flag is on in a Kotlin build, I expect each `@MappedEntity` or JPA `@Entity` class to hit the exception, unless the application adds `micronaut-sourcegen-generator-kotlin`.\n  - `RepositoryTypeElementVisitor` and `GenerateJakartaDataMetamodelVisitor` may also use sourcegen. I could not confirm that.\n- Build declarations to check are `data-jpa-metamodel-processor/build.gradle`, which I could not see, and the application's own processor and KSP configuration.\n\n**Could not establish:** the exact `findByLanguage` call sites and how they handle the empty `Optional` today. I also couldn't see the `data-jpa-metamodel-processor` dependencies or whether Kotlin gets a guard there.\n\n```json\n{\"repos\": [\"micronaut-sourcegen\", \"micronaut-serialization\", \"micronaut-data\"], \"files\": [\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java\", \"micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator\", \"micronaut-sourcegen/sourcegen-generator-kotlin/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator\", \"micronaut-serialization/serde-processor/build.gradle.kts\", \"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java\", \"micronaut-data/data-processor/build.gradle\", \"micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/JpaMetamodelProcessor.java\"]}\n```"
+}

@@ -1,0 +1,75 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "a01",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:39:22.358Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.15391739999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1608,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001763
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 2922,
+      "cacheRead": 97611,
+      "cacheWrite": 28682,
+      "costUsd": 0.15374110000000002
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 50636,
+  "durationMs": 49822,
+  "durationApiMs": 21695,
+  "numTurns": 11,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__atlas__search": 2,
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 2,
+    "Read": 3
+  },
+  "fetched": [
+    "micronaut-core"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Both builders are created for `python` plus whatever extra languages the customizers declare. Customizers run after the framework's own context-builder settings. The code is all in `micronaut-core`, module `context-python`.\n\n**Languages**\n- `GraalPyContextCustomizers.languages(...)` returns `python` first, then each customizer's `getAdditionalLanguages()`, de-duplicated in a `LinkedHashSet` (`micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextCustomizers.java:38-45`).\n- `GraalPyEngineConfiguration.builder` is `Engine.newBuilder(languages(currentClassLoader()))` (`GraalPyEngineFactory.java:252-255`).\n- `GraalPyContextConfiguration.builder` is `Context.newBuilder(languages(currentClassLoader()))` (`GraalPyContextConfiguration.java:73-74`).\n- `currentClassLoader()` is the thread context class loader, or the class's own loader if that is null (`GraalPyContextCustomizers.java:47-50`).\n\n**Customizer discovery, order and application**\n- `GraalPyContextCustomizers.load(classLoader)` uses `SoftServiceLoader.load(GraalPyContextCustomizer.class, classLoader).collectAll()`. It then sorts by `getOrder()` with `Comparator.comparingInt`, so lower values run first (`GraalPyContextCustomizers.java:30-36`). I did not check the default value of `getOrder()` (`GraalPyContextCustomizer.java:59`).\n- It is reloaded on every context build, so implementations must tolerate repeated calls.\n- In `GraalPyContextFactory.buildContext`, the builder is configured in this order (`GraalPyContextFactory.java:584-608`):\n  1. The `GraalPyContextConfiguration` builder.\n  2. `GraalPyResources.forVirtualFileSystem`, the log handler, the experimental, process, environment and polyglot access settings, `hostAccess`, `hostClassLoader`, `engine(engine)`, the exception handler and the host class lookup filter.\n  3. `python.Executable`, if `VIRTUAL_ENV` is set.\n  4. Each customizer's `customize(builder)`, then `builder.build()`.\n- Customizers therefore see the builder after the framework's settings and can override them.\n\n**`engine.CompilerThreads`**\n- The `GraalPyEngineConfiguration` constructor puts `engine.CompilerThreads=1` into `optionalOptions` (`GraalPyEngineFactory.java:257-265`).\n- `optionalOptionsToApply` skips it if the user set the same key under `graalpy.engine.options`. `setOptions` records those keys in `configuredOptions` (`:139-151`, `:271-277`).\n- It also skips it if the runtime doesn't know the option. `isEngineOptionSupported` checks this with a probe `Engine.create()` and caches the result (`:167-180`). Without JVMCI, setting the option would make `build()` throw.\n- Any supported default is applied with `builder.options(...)` just before `build()` (`:117-127`).\n\n**Sharing an existing engine**\n- The `pythonEngine` bean returns the engine of `PythonContextRuntime.getContext()` when a reusable bootstrap context is already initialized (`:74-81`).\n- In dev test mode, `GraalPyWarmEngine.isEnabled(environment)` makes the contexts of one class-loader generation share a warm engine (`:82-86`). I did not read `GraalPyWarmEngine`, so how it decides or retires an engine is not established.\n- Otherwise a new engine is built.\n\n**Closing the engine**\n- `GraalPyEngineFactory.onDestroyed` runs when the engine bean is destroyed. It skips a warm engine (`:204-208`).\n- Otherwise it calls `PythonContextRegistry.onNoContexts(engine, () -> closeEngine(engine))`, which closes the engine only after all tracked contexts are gone. `closeEngine` calls `engine.close(false)` and ignores cancelled `PolyglotException`s and `IllegalStateException`s (`:209`, `:222-232`).\n- A shared reusable-context engine is never closed this way, because that context stays registered (`:76-77`).\n- A standalone bootstrap engine is closed with `close(true)` only if its context failed to build (`GraalPyContextFactory.java:476-485`). I did not read `PythonContextRegistry`.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyEngineFactory.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextCustomizers.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextFactory.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextConfiguration.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextCustomizer.java\"]}\n```"
+}

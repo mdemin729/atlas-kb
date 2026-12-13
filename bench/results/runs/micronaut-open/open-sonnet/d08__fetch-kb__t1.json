@@ -1,0 +1,74 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "d08",
+  "arm": "fetch-kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:13:11.454Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.15760810000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1672,
+      "output": 173,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00025370000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5442,
+      "cacheRead": 129184,
+      "cacheWrite": 22495,
+      "costUsd": 0.1573544
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 53708,
+  "durationMs": 52999,
+  "durationApiMs": 34960,
+  "numTurns": 19,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 8,
+    "Read": 7
+  },
+  "fetched": [
+    "micronaut-sourcegen",
+    "micronaut-core"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`@Builder`, `@SuperBuilder` and `@StagedBuilder` all go through `BuilderAnnotationVisitor.addAnnotations`. The generated builder gets `@Introspected` by default, and the framework is pointed at its `@Creator` constructor. I did not trace how the introspection visitor consumes `@Creator` or `@Introspected`. I also did not check the Groovy/KSP processors or the `ByteCodeGenerator` write path.\n\n**Where `@Introspected` is declared and where it lands**\n- It is declared in `micronaut-core/core/src/main/java/io/micronaut/core/annotation/Introspected.java:59`. It is `@Inherited` and has `RUNTIME` retention. It targets types, annotation types and packages.\n- The sourcegen annotations import it and use it as the default of `annotatedWith`: `micronaut-sourcegen/sourcegen-annotations/src/main/java/io/micronaut/sourcegen/annotations/Builder.java:46`, `SuperBuilder.java:47` and `StagedBuilder.java:53`.\n- It is put on the generated builder class, not on the annotated type.\n\n**Which annotations the builder carries**\n- `BuilderAnnotationVisitor.createBuilder` calls `addAnnotations(builder, builderAnnotationValue)` (`micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/visitors/BuilderAnnotationVisitor.java:213-215`).\n- `addAnnotations` (`BuilderAnnotationVisitor.java:236-250`) reads the `annotatedWith` member (`BUILDER_ANNOTATED_WITH_MEMBER`, line 79) as an `AnnotationClassValue[]`.\n- If the member is absent, it adds `Introspected.class` (line 244).\n- If `annotatedWith` is set, each listed annotation is added by name (lines 246-248). `@Introspected` is then not added unless it is in the list. Only the listed annotations are applied. An empty array is treated as set, so the builder gets no annotations.\n- The Staged builder (`StagedBuilderAnnotationVisitor.java:173`) and SuperBuilder (`SuperBuilderAnnotationVisitor.java:136`) reuse the same method.\n\n**Constructor shape**\n- Each builder gets a public no-arg constructor (`BuilderAnnotationVisitor.java:221`, `StagedBuilderAnnotationVisitor.java:208`, `SuperBuilderAnnotationVisitor.java:138`).\n- When the type has properties, each also gets an all-properties constructor from `createAllPropertiesConstructor`. That constructor is annotated `@Creator` (`BuilderAnnotationVisitor.java:252-254`, called at lines 222-224, `StagedBuilderAnnotationVisitor.java:209-211` and `SuperBuilderAnnotationVisitor.java:139-140`).\n- `@Creator` marks the all-properties constructor as the one introspection uses, so there is no ambiguity with the no-arg one. I did not read the framework code that applies it.\n- `@Singular` properties are copied into an `ArrayList` in that constructor.\n\n**How the source reaches the introspection visitor**\n- `BuilderAnnotationVisitor.visitClass` calls `sourceGenerator.write(builderDef, context, element)` (line 129).\n- The default `SourceGenerator.write` passes `markAsGenerated = true` (`micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerator.java:58-60`).\n- That calls `ObjectDef.markAsGenerated()` (`micronaut-sourcegen/sourcegen-model/src/main/java/io/micronaut/sourcegen/model/ObjectDef.java:99`), which adds `@GeneratedSource`.\n- The source is then written through `context.visitGeneratedSourceFile` (`SourceGenerator.java:73`).\n- In core, `TypeElementVisitorProcessor.isGenerated` skips only classes carrying `io.micronaut.core.annotation.Generated` (`micronaut-core/inject-java/src/main/java/io/micronaut/annotation/processing/TypeElementVisitorProcessor.java:306` and `513-521`).\n- `@GeneratedSource` is a different annotation. Its javadoc says that, unlike `Generated`, it does not prevent Micronaut from processing the class (`micronaut-sourcegen/sourcegen-annotations/src/main/java/io/micronaut/sourcegen/annotations/GeneratedSource.java:29`).\n- So javac hands the written builder back as a root element in the next round, and the introspection visitor sees `@Introspected` and processes it.\n\n```json\n{\"repos\": [\"micronaut-sourcegen\", \"micronaut-core\"], \"files\": [\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/visitors/BuilderAnnotationVisitor.java\", \"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/visitors/StagedBuilderAnnotationVisitor.java\", \"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/visitors/SuperBuilderAnnotationVisitor.java\", \"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerator.java\", \"micronaut-sourcegen/sourcegen-annotations/src/main/java/io/micronaut/sourcegen/annotations/Builder.java\", \"micronaut-sourcegen/sourcegen-annotations/src/main/java/io/micronaut/sourcegen/annotations/GeneratedSource.java\", \"micronaut-core/core/src/main/java/io/micronaut/core/annotation/Introspected.java\", \"micronaut-core/inject-java/src/main/java/io/micronaut/annotation/processing/TypeElementVisitorProcessor.java\"]}\n```"
+}

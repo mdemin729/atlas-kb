@@ -1,0 +1,54 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "c12",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:13:06.101Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.16307149999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2738,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002893
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4448,
+      "cacheRead": 90222,
+      "cacheWrite": 27314,
+      "costUsd": 0.1627822
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 30121,
+  "durationMs": 29326,
+  "durationApiMs": 29105,
+  "numTurns": 14,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 7,
+    "Glob": 1,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read the code and I'm writing up the answer now.\n\n**Where the default is decided**\n- `micronaut-starter/starter-aws-cdk/src/main/java/io/micronaut/aws/cdk/function/MicronautFunction.java:59-61`: the private `runtime(boolean graalVMNative)` returns `Runtime.PROVIDED_AL2023` for native and `Runtime.JAVA_21` otherwise.\n- `create(...)` (lines 42-57) calls it in both the `DEFAULT` and `FUNCTION` branches.\n- Only the `DEFAULT` branch sets the handler, to `DefaultAwsLambdaHandlerProvider.MICRONAUT_LAMBDA_HANDLER`.\n- The change is `JAVA_21` → `JAVA_25` on line 60. The CDK `aws-cdk-lib` version must expose `Runtime.JAVA_25`. The generated projects pin `aws-cdk-lib` 2.253.1 (`gradle/templates.versions.toml:17`), and the template already emits `Runtime.JAVA_25`. I did not check which `aws-cdk-lib` version `starter-aws-cdk` itself compiles against.\n\n**Generated AppStack**\n- `starter-core/src/main/java/io/micronaut/starter/feature/aws/Cdk.java:174-188` renders `cdkappstack.template(...)`. It passes `handler` from `HandlerClassFeature.resolveHandler` (line 169), `nativeImage`, and `generatorContext.getJdkVersion()`.\n- `starter-core/src/rocker/io/micronaut/starter/rocker/feature/aws/template/cdkappstack.rocker.raw:139-154` calls `MicronautFunction.create(...)`.\n  - For non-native builds, line 148-150 adds `.runtime(Runtime.JAVA_25)` only when `jdkVersion == JdkVersion.JDK_25`. JDK 17 and 21 emit no runtime and inherit the helper's default.\n  - For native builds, line 152 adds `.runtime(Runtime.PROVIDED_AL2023)`.\n  - Line 154 always sets `.handler(\"@(handler)\")`, which overrides the helper's own handler for `DEFAULT`.\n- To rely on the default, delete the `@if (jdkVersion == JdkVersion.JDK_25)` block (lines 148-150) and keep the native branch. The `Runtime` import (line 21) is still needed for native. The `jdkVersion` template parameter (lines 8-9) and the argument at `Cdk.java:188` become unused.\n- Behaviour change: JDK 17 and 21 projects would also get Java 25 on Lambda. I did not check whether that is acceptable.\n\n**How projects get the library, and when a change reaches them**\n- `Cdk.java:111-119` adds `io.micronaut.starter:micronaut-starter-aws-cdk` as a compile dependency of the `infra` module. It excludes `aws-cdk-lib`, which is added separately at lines 209-215.\n- The version comes from `coordinateResolver` and is pinned at `micronaut-starter-aws-cdk = \"4.10.12\"` (`gradle/templates.versions.toml:71`, catalog entry at line 92).\n- A change to `MicronautFunction` therefore reaches generated projects only after a new `starter-aws-cdk` release is published and that pin is bumped. The `AppStack.java` template change takes effect as soon as starter-core is released. If it ships first, or if the pin isn't bumped, generated stacks with no explicit runtime would silently stay on Java 21. The ordering must be release, then bump, then template change.\n- I could not establish the publishing or release mechanics, or whether the pin is auto-bumped.\n\n**Tests that pin current behaviour**\n- `starter-aws-cdk/src/test/groovy/io/micronaut/aws/cdk/function/MicronautFunctionSpec.groovy:47` and `:49` expect `Runtime.JAVA_21` and must change to `JAVA_25`. The spec is skipped when `node` is not installed.\n- `starter-core/src/test/groovy/io/micronaut/starter/feature/aws/CdkFeatureSpec.groovy:71` asserts the generated AppStack contains `.runtime(Runtime.JAVA_${javaVersion})`. It will fail once the template stops emitting the runtime, so replace it with an assertion that no `.runtime(Runtime.JAVA_` appears.\n- `CdkFeatureSpec.groovy:86` and `:119` assert the dependency is present. They should stay valid.\n- The docs include `starter-aws-cdk/src/test/java/.../AppStack.java` (`micronautFunction.adoc`). I found no runtime reference in that file.\n- Unchecked: `test-aws` specs and the `test-lambda*.sh` scripts, which generate with `--jdk 25`.\n\n```json\n{\"repos\": [\"micronaut-starter\"], \"files\": [\"micronaut-starter/starter-aws-cdk/src/main/java/io/micronaut/aws/cdk/function/MicronautFunction.java\", \"micronaut-starter/starter-core/src/rocker/io/micronaut/starter/rocker/feature/aws/template/cdkappstack.rocker.raw\", \"micronaut-starter/starter-core/src/main/java/io/micronaut/starter/feature/aws/Cdk.java\", \"micronaut-starter/gradle/templates.versions.toml\", \"micronaut-starter/starter-aws-cdk/src/test/groovy/io/micronaut/aws/cdk/function/MicronautFunctionSpec.groovy\", \"micronaut-starter/starter-core/src/test/groovy/io/micronaut/starter/feature/aws/CdkFeatureSpec.groovy\"]}\n```"
+}

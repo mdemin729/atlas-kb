@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f01",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:14:44.519Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0815389,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2735,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028300000000000005
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3104,
+      "cacheRead": 49719,
+      "cacheWrite": 11306,
+      "costUsd": 0.08125589999999999
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 21878,
+  "durationMs": 21128,
+  "durationApiMs": 21215,
+  "numTurns": 8,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`McpClientTools` builds its tool list in two layers. Each connection gets its own bean, and one primary bean merges them. Everything below is in `micronaut-mcp/micronaut-mcp-client-java-sdk/src/main/java/io/micronaut/mcp/client/javasdk/`. I did not read the `McpClientFactory.java` code that calls `release` (line 317), so what triggers it is inferred from the javadoc. I also did not open the tests.\n\n**Bean creation** (`McpClientToolsFactory.java`)\n- `connectionTools` (lines 65–72) is `@EachBean(McpClientConnectionConfiguration)` and `@Singleton`. It returns a `ConnectionMcpClientTools` for each configured connection, qualified by the connection name.\n- `allTools` (lines 74–89) is `@Primary` and `@Singleton`. It takes the names of all connection configurations and returns a lambda `McpClientTools`.\n\n**Cached or listed on every call** (`McpClientToolsFactory.java:70`)\n- The `cached` flag is false when the configuration is an `McpClientHttpConfiguration` and `McpClientRequestHeaders.isDynamic(http, headersProviders)` is true. The reason given in the comment is that the caller's credentials may change which tools the server lists.\n- In every other case, including non-HTTP connections, the catalogue is cached.\n\n**Per-call flow** (`ConnectionMcpClientTools.tools()`, lines 56–79)\n1. It gets the `McpSyncClient` bean for the connection (line 59). The comment says initialization is retried on the next call if it failed.\n2. If `cached` is false, it calls `mcpClient.listTools().tools()` on every call (line 63).\n3. If `cached` is true, it reads `connectionClients.tools(client)`. On a miss it lists the tools and stores them with `toolsListed` (lines 65–68).\n4. It then applies the filter and the name mapper (below).\n\n**Cache storage and invalidation** (`McpConnectionClients.java`)\n- The cache is the `tools` map (line 35).\n- `toolsListed` (lines 97–101) uses `putIfAbsent`, so a list that arrives after a change notification does not overwrite the notified one.\n- `toolsChanged` (lines 86–88) overwrites the entry. `McpClientFactory.java:170` registers it through `spec.toolsChangeConsumer(tools -> connectionClients.toolsChanged(name, tools))`. This is the server's tools-changed notification, and it refreshes the cache with the pushed list.\n- `release` (lines 62–70) removes the entry when the client's claim is released. The javadoc says this happens when a client fails to initialize or is closed.\n- I found no time-based expiry.\n\n**Filter and name mapper** (`ConnectionMcpClientTools.java:72–76`)\n- Both are optional, nullable beans injected into the factory.\n- The filter is `McpClientToolFilter`, a `BiPredicate<String, McpSchema.Tool>`. It is called as `filter.test(client, tool)`, and only tools that pass are kept.\n- The mapper is `McpClientToolNameMapper`, a `BiFunction<String, Tool, String>`. It is called as `nameMapper.apply(client, tool)`. Without a mapper, `tool.name()` is used.\n- Both run on every call, after the cache read. The cache holds the raw server tools, so changing the filter or mapper never requires invalidating it.\n- Each result is wrapped as `new McpClientTool(name, client, tool, mcpClient)`.\n\n**Primary bean and unreachable servers** (`McpClientToolsFactory.java:78–98`)\n- It looks up each connection's `McpClientTools` bean by name and calls `tools()`.\n- The lookups run in parallel as `CompletableFuture`s on a virtual-thread executor. Each runs in the caller's `PropagatedContext`, so header providers can forward the caller's credentials.\n- `toolsOf` catches any `RuntimeException`, logs a warning (\"Failed to list the tools of the MCP connection {}\") and returns an empty list. An unreachable server therefore only drops its own tools. The results of the other connections are still concatenated.\n\n```json\n{\"repos\": [\"micronaut-mcp\"], \"files\": [\"micronaut-mcp/micronaut-mcp-client-java-sdk/src/main/java/io/micronaut/mcp/client/javasdk/McpClientToolsFactory.java\", \"micronaut-mcp/micronaut-mcp-client-java-sdk/src/main/java/io/micronaut/mcp/client/javasdk/ConnectionMcpClientTools.java\", \"micronaut-mcp/micronaut-mcp-client-java-sdk/src/main/java/io/micronaut/mcp/client/javasdk/McpConnectionClients.java\", \"micronaut-mcp/micronaut-mcp-client-java-sdk/src/main/java/io/micronaut/mcp/client/javasdk/McpClientFactory.java\", \"micronaut-mcp/micronaut-mcp-client-java-sdk/src/main/java/io/micronaut/mcp/client/javasdk/McpClientToolFilter.java\", \"micronaut-mcp/micronaut-mcp-client-java-sdk/src/main/java/io/micronaut/mcp/client/javasdk/McpClientToolNameMapper.java\"]}\n```"
+}

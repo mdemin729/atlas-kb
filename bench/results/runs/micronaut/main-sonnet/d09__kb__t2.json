@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d09",
+  "arm": "kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:25:51.225Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0663494,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2768,
+      "output": 35,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002943
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2845,
+      "cacheRead": 38931,
+      "cacheWrite": 8424,
+      "costUsd": 0.0660551
+    }
+  },
+  "firstCallCacheRead": 8308,
+  "wallMs": 19168,
+  "durationMs": 18432,
+  "durationApiMs": 18691,
+  "numTurns": 10,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Affected: micronaut-sql, `jdbi` module, `MicronautDataTransactionHandler` only.**\n\nThe private helper `getRequiredTxStatus()` (`micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:123-126`) calls `transactionManager.findTransactionStatusInternal()` on a `DataSourceTransactionManager`. It needs the result as `DefaultTransactionStatus<Connection>`. The method is currently `public final Optional<T>` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java:70`).\n\n- **If it becomes protected:** the call no longer compiles, because the handler isn't a subclass.\n- **If it returns plain `TransactionStatus`:** the return no longer matches `DefaultTransactionStatus<Connection>`, so it fails to compile. Even with a cast, the dependency on Data's internal status type stays.\n\n**Operations that stop working** are the ones that call `getRequiredTxStatus()`:\n- Jdbi `commit(Handle)` (line 61) and `rollback(Handle)` (line 66). They pass the status to `transactionManager.commit/rollback`.\n- Jdbi `savepoint`, `rollbackToSavepoint` and `releaseSavepoint` (lines 93-121). They need `getConnectionStatus().getConnection()` and `setSavepoint/getSavepoint`, which exist only on `DefaultTransactionStatus<Connection>`. Plain `TransactionStatus` lacks them.\n\n**How it shows up:** `jdbi/build.gradle:26,28` declares `compileOnly(mnData.micronaut.data.tx)` and `compileOnly(mnData.micronaut.data.tx.jdbc)`. The version comes from the `mnData` catalog, which I did not trace. Because the dependency is compile-only, the break appears as a compile error in `:jdbi:compileJava` when micronaut-sql moves to the new Data version. Compile-only also means nothing pins the version at runtime. A Jdbi app that upgrades Data without rebuilding the Jdbi module would get a `NoSuchMethodError` or `IllegalAccessError` the first time it calls those methods. That is most likely from `commit`, `rollback` or a savepoint call, not at startup. The `@Requires(classes = DataSourceTransactionManager.class)` and `@EachBean` conditions only check that the class is present, so they won't catch it.\n\n**Not affected:**\n- `MicronautDataTransactionHandler.begin` (line 56), `isInTransaction` (line 71) and both `inTransaction` overloads (lines 75-90). They use only public API: `getTransaction`, `findTransactionStatus()` and `execute`.\n- jOOQ `MicronautTransactionProvider` (`micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java:58-79`). It keeps the `TransactionStatus<Connection>` returned by `getTransaction` in `MicronautTransaction` and in the jOOQ configuration data under `TX_KEY`. It never calls `findTransactionStatusInternal`.\n- The jOOQ R2DBC test helper `AbstractRepository.java:46`, which uses `findTransactionStatus(contextView)`.\n- The Jdbi tx-test sources (`BooksDao.java:34,39` and `BookMapper.java:39`), which use `findTransactionStatus()`.\n- Hibernate and the other modules. I found no use of the method there.\n\nI did not check external consumers outside these repositories.\n\n```json\n{\"repos\":[\"micronaut-sql\",\"micronaut-data\"],\"files\":[\"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\",\"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java\",\"micronaut-sql/jdbi/build.gradle\",\"micronaut-sql/jooq/build.gradle\",\"micronaut-sql/tests/jooq-tests/jooq-r2dbc-postgres/src/main/java/example/jooq/reactive/AbstractRepository.java\"]}\n```"
+}

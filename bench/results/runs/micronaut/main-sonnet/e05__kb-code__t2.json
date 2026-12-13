@@ -1,0 +1,65 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "e05",
+  "arm": "kb-code",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:33:09.764Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2059481,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2748,
+      "output": 32,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002908
+    },
+    "claude-sonnet-5-5": {
+      "input": 22,
+      "output": 5617,
+      "cacheRead": 252433,
+      "cacheWrite": 31050,
+      "costUsd": 0.20565730000000002
+    }
+  },
+  "firstCallCacheRead": 7339,
+  "wallMs": 40921,
+  "durationMs": 40200,
+  "durationApiMs": 35438,
+  "numTurns": 25,
+  "modelCalls": 11,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 2,
+    "mcp__atlas__search_code": 12,
+    "mcp__atlas__find_files": 1,
+    "mcp__atlas__read_file": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "On this commit, by default every runtime serves static files through Micronaut's own `StaticResourceResolver`. Only Jetty has an opt-in container-native path.\n\n**What `@Indexed` contributes**\n- `ServletStaticResourceConfiguration` is an `@EachProperty` over `StaticResourceConfiguration.PREFIX`, which is `micronaut.router.static-resources` (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java:30-32`).\n- Core's `StaticResourceConfiguration` is a class with the same `@EachProperty` prefix (`micronaut-core/router/src/main/java/io/micronaut/web/router/resource/StaticResourceConfiguration.java:40-46`).\n- Each `micronaut.router.static-resources.<name>` entry therefore produces two beans.\n- `@Indexed(ServletStaticResourceConfiguration.class)` indexes the servlet bean under that type. I did not open the core `@Indexed` source, so I'm inferring that this is what makes `List<ServletStaticResourceConfiguration>` injection resolve by index.\n- The interface has `getMapping`, `getPaths`, `isEnabled` and `getCacheControl`. The default cache control is `private,max-age=60`.\n- A deprecated duplicate sits in `servlet-engine` and has no `@EachProperty` or `@Indexed` (`servlet-engine/.../engine/server/ServletStaticResourceConfiguration.java:32-33`).\n\n**Filtering and validation**\n- The shared base `ServletServerFactory` keeps only entries where `isEnabled()` is true (`servlet-core/.../http/server/ServletServerFactory.java:71`).\n- It throws `ConfigurationException` if any path is exactly `classpath:` (lines 75-76).\n- Jetty, Tomcat and Undertow factories all extend it.\n- Core's `getResourceLoaders()` applies the same `classpath:` check, and also rejects unrecognised paths.\n\n**Per runtime**\n- **Tomcat** (`TomcatFactory.java:166`) and **Undertow** (`UndertowFactory.java:392`) call `micronautServletInitializer.addMicronautServletMapping(config.getMapping())` for each entry. The Micronaut servlet is thus also mapped to the static paths.\n- **Jetty** has two modes, switched by `micronaut.server.jetty.native-static-resources` (`JettyFactory.java:386-397`).\n  - The default is the same shared path as above.\n  - When the flag is `true`, `toHandler` (`JettyFactory.java:472-514`) builds a Jetty `ResourceHandler` and `ContextHandler` for each entry.\n  - That handler validates that the paths exist, strips a trailing `/**` from the mapping, disables directory listing, and adds CORS if enabled.\n  - The `JettyFactory` calls to `addMicronautServletMapping` are not visible in what I read, so I can't say whether Jetty adds them in the default mode.\n\n**Who serves a file by default**\n- `ServletHttpHandler` gets the core `StaticResourceResolver` bean (`servlet-core/.../http/ServletHttpHandler.java:139`).\n- Its `ServletRequestLifecycle` overrides core's `RequestLifecycle.findFile(HttpRequest)` (`ServletHttpHandler.java:719`; hook at `micronaut-core/http-server/.../RequestLifecycle.java:1126`).\n- `matchFile` (lines 647-667) calls `staticResourceResolver.resolve(path)`. A readable `file:` URL becomes a `SystemFile`, and anything else becomes a `StreamedFile`. Both are `FileCustomizableResponseType`.\n- The servlet `SystemFileEncoder` and `StreamFileEncoder` (`ServletResponseEncoder` implementations) write them out.\n- Filters, CORS and `micronaut.server.responses.file` apply on this path.\n- Netty uses the same resolver.\n\n**`cache-control`**\n- It is applied only in Jetty native mode, via `resourceHandler.setCacheControl` when the value is non-empty (`JettyFactory.java:503-505`).\n- Elsewhere the member is ignored. The Javadoc says the header is then governed by `micronaut.server.responses.file`.\n\n**Not established**\n- I didn't read `RequestLifecycle` lines 1134-1160 in detail.\n- I didn't check how `responses.file` produces the header.\n\n```json\n{\"repos\": [\"micronaut-servlet\", \"micronaut-core\"], \"files\": [\"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java\", \"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletServerFactory.java\", \"micronaut-servlet/http-server-jetty/src/main/java/io/micronaut/servlet/jetty/JettyFactory.java\", \"micronaut-servlet/http-server-tomcat/src/main/java/io/micronaut/servlet/tomcat/TomcatFactory.java\", \"micronaut-servlet/http-server-undertow/src/main/java/io/micronaut/servlet/undertow/UndertowFactory.java\", \"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java\", \"micronaut-core/router/src/main/java/io/micronaut/web/router/resource/StaticResourceConfiguration.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java\"]}\n```"
+}

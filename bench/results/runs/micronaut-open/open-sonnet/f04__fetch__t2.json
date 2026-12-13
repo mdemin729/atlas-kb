@@ -1,0 +1,64 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "f04",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:54:58.798Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1077117,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1646,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001801
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3843,
+      "cacheRead": 61936,
+      "cacheWrite": 15720,
+      "costUsd": 0.1075316
+    }
+  },
+  "firstCallCacheRead": 4451,
+  "wallMs": 25533,
+  "durationMs": 24808,
+  "durationApiMs": 24530,
+  "numTurns": 13,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [
+    "micronaut-redis"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Typed connections come from codec beans that are neither `@Primary` nor named. Registration happens at startup, and the single-server, master/replica and cluster setups differ in how they connect. I read the source only. I did not run it or check the tests.\n\n**Which codecs are picked up**\n- A registrar loops over every `RedisCodec` bean definition. It skips any that is `@Primary` or has a bean name, and any whose type arguments are not exactly two (`micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisConnectionRegistrar.java:57-68`).\n- The built-in `@Primary RedisCodec<String,String>` (`DefaultRedisCodecFactory.java:32-36`) is therefore ignored. It keeps serving the default connection.\n- To get typed connections, declare an unqualified, non-primary `@Singleton RedisCodec<K,V>` bean. For example, declare a `RedisCodec<byte[],byte[]>` and inject `StatefulRedisConnection<byte[],byte[]>`.\n\n**When and how definitions are registered**\n- The registrar is a `@Context @Singleton`, so it is created eagerly at startup. Its `@PostConstruct registerBeans` runs then.\n- For each qualifying codec it calls `beanContext.registerBeanDefinition` twice, once for `StatefulRedisConnection<K,V>` and once for `StatefulRedisPubSubConnection<K,V>` (lines 71-85).\n- The definition is `TypedRedisConnectionBeanDefinition`. It is a singleton `RuntimeBeanDefinition` that is `@Primary` with order -100, so it beats the default connection when the requested type arguments match (`TypedRedisConnectionBeanDefinition.java:55,71-77,92-99`).\n- Each connection is created lazily on first injection. It uses the `RedisCodec<K,V>` bean that matches the requested key and value types (lines 87-118).\n\n**Setup differences**\n- **Single server:** the registrar requires `DefaultRedisConfiguration` and a missing `redis.uris` property (lines 44-45). It builds `redisClient.connect(codec)`.\n- **Master/replica:** if both a URI and replica URIs are configured, it calls `MasterReplica.connect(client, codec, uris)` and applies `readFrom` (lines 93-105). The pub/sub connection is always a plain `connectPubSub`.\n- **`redis.uris` cluster:** `TopLevelRedisClusterConnectionRegistrar` requires the property (`TopLevelRedisClusterConnectionRegistrar.java:40`). It registers `StatefulRedisClusterConnection<K,V>` and pub/sub connections from `RedisClusterClient`, and applies `readFrom` to the cluster connection (lines 66-91). I did not check whether a `StatefulRedisConnection<K,V>` request is satisfied in cluster mode.\n\n**Raw injection**\n- A raw request, such as an unparameterised `StatefulRedisConnection`, is never a candidate for the typed definitions (`TypedRedisConnectionBeanDefinition.java:84-87`).\n- It gets the default `@Primary` `StatefulRedisConnection<K,V>` from `DefaultRedisClientFactory.redisConnection` (`DefaultRedisClientFactory.java:71-92`). That connection uses the `@Primary` String codec. For `redis.uris`, the cluster factory's `@Primary` connection serves it (`DefaultRedisClusterClientFactory.java:89-100`).\n\n**Named servers (`redis.servers`)**\n- `NamedRedisClientFactory` creates connections with `@EachBean(NamedRedisServersConfiguration)`.\n- For each server it looks up a `RedisCodec` bean qualified by the server name and falls back to the primary codec (`NamedRedisClientFactory.java:86,121`).\n- To give a named server its own codec, name the codec bean after the server, for example `@Named(\"analytics\")`.\n- Named codecs are skipped by the registrar, so they never produce top-level typed beans.\n\n**Closing**\n- The registrar keeps every typed connection it creates in `createdConnections` and closes them all in `@PreDestroy closeConnections` (`TopLevelRedisConnectionRegistrar.java:120-126`). The cluster registrar does the same.\n- The default and named factory connections use `@Bean(preDestroy = \"close\")`, so the container closes those.\n\n```json\n{\"repos\": [\"micronaut-redis\"], \"files\": [\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisConnectionRegistrar.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisClusterConnectionRegistrar.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TypedRedisConnectionBeanDefinition.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClusterClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/NamedRedisClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisCodecFactory.java\"]}\n```"
+}

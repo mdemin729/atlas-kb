@@ -1,0 +1,53 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f09",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:37:46.027Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.044294,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2630,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002745
+    },
+    "claude-sonnet-5-5": {
+      "input": 6,
+      "output": 1978,
+      "cacheRead": 19515,
+      "cacheWrite": 5569,
+      "costUsd": 0.0440195
+    }
+  },
+  "firstCallCacheRead": 6309,
+  "wallMs": 13713,
+  "durationMs": 12812,
+  "durationApiMs": 13166,
+  "numTurns": 6,
+  "modelCalls": 3,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Granularity**\n- **JUnit 5:** Detection is per test class, not per method. `JupiterLeakPresenceExtension.beforeAll` creates a `LeakPresenceDetector.ResourceScope` named after the class (micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java:55-64). `afterAll` closes it (`:97-102`). The Javadoc says method-level checks are impossible because parameterized tests keep buffers between methods (`:28-31`).\n- **Thread handling:** `beforeEach` re-sets the thread-local to the class scope on each test thread (`:67-85`). `afterEach` restores the previous scope if there was one (`:88-94`).\n- **Spock:** Detection is per specification. A shared-initializer interceptor creates the scope named after the spec (micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/SpockLeakPresenceExtension.java:29-32). A cleanup-spec interceptor closes it after `proceed()` (`:33-38`).\n\n**How Netty uses Micronaut's detector**\n- Both extensions run `WithTransferableScope.init()` in a static initializer (`JupiterLeakPresenceExtension.java:50-52`, `SpockLeakPresenceExtension.java:23-25`).\n- `init()` sets the system property `io.netty.customResourceLeakDetector` to `WithTransferableScope`'s class name (micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java:41-43).\n- Netty then instantiates that class through the `(Class<?>, int)` or `(Class<?>, int, long)` constructor. Both ignore the extra arguments and call `super(resourceType)` (`:31-39`).\n- Both extensions are registered through `META-INF/services`. The files are `org.junit.jupiter.api.extension.Extension` and `org.spockframework.runtime.extension.IGlobalExtension`.\n- I did not open Netty's loader code. The mechanism relies on Netty reading that property, and I could not confirm that here. JUnit's auto-detection of extensions may also need to be enabled, and I did not check that either.\n\n**Wait before closing**\n`closeWithGracePeriod` polls `scope.hasOpenResources()` every 100 ms for up to 5 seconds. It then calls `scope.close()` whether or not resources are still open (`WithTransferableScope.java:45-53`). The comment says many tests call `shutdownGracefully` without waiting. I did not look at `ResourceScope.close()`, which is in Netty. The assumption is that it reports leaks, but I haven't confirmed it.\n\n**Allocation on a thread with no scope**\n`currentScope()` reads the `InheritableThreadLocal` `SCOPE`. If it is null, it throws `OutOfMemoryError(\"Resource created outside test?\")` (`WithTransferableScope.java:55-63`). The code comment says Netty treats OOM specially. I did not verify how Netty handles it. Threads created inside a test inherit the scope, so event loops started there are covered (`:29`, `JupiterLeakPresenceExtension.java:39-40`). Threads that already existed before the scope was set, such as a shared pool, do not inherit it and would trigger the error.\n\n```json\n{\"repos\": [\"micronaut-test\"], \"files\": [\"micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java\", \"micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java\", \"micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/SpockLeakPresenceExtension.java\", \"micronaut-test/test-netty-leak/build.gradle.kts\"]}\n```"
+}

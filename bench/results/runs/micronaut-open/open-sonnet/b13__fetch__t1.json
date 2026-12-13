@@ -1,0 +1,64 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "b13",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:11:23.582Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.15983150000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1676,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001806
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 3811,
+      "cacheRead": 82489,
+      "cacheWrite": 28315,
+      "costUsd": 0.15965089999999998
+    }
+  },
+  "firstCallCacheRead": 0,
+  "wallMs": 36614,
+  "durationMs": 35763,
+  "durationApiMs": 25984,
+  "numTurns": 13,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The default priority and the reset-to-HIGH are hard-coded in four places across the three modules. Everything below comes from the checked-out `micronaut-data` code. I did not read the tests or `data-tx-jdbc`'s sessionless classes, and I did not check the docs for mentions of the HIGH default.\n\n**data-tx**\n- `OracleTransactional.java:168` declares `Priority priority() default Priority.HIGH`. This is the default seen by users, and it must change. The enum is only `LOW`, `MEDIUM` and `HIGH` (`:56-60`). It has no \"unset\" value, so you have two options. You can add something like `DEFAULT`/`INHERIT`, or you can drop the annotation default and treat a missing value as \"don't apply\".\n- `TransactionUtil.java:85-87` builds the definition. It repeats the default with `.orElse(Priority.HIGH)` and always stores `ORACLE_PRIORITY`. With a new default, either store nothing or store a sentinel here.\n- `TransactionUtil.getOraclePriority` (`:104-116`) and `parseOraclePriority` (`:199-203`) parse `Priority`, `String` and `Enum` values. They use `trim().toUpperCase(Locale.ROOT)` and throw `CannotCreateTransactionException` on bad input. If you add a sentinel, update the string parsing to accept it. The listeners return early on a `null` priority.\n\n**data-tx-jdbc**\n- `OracleTransactionPriorityTransactionExecutionListener.java` applies the priority in `afterBegin` (`:51`). It runs `ALTER SESSION SET \"txn_priority\"=...` (`:81`) and registers a `ConnectionSynchronization`. Its `executionComplete()` (`:68-70`) calls `resetOracleTxnPriority`, which hard-codes `\"HIGH\"` (`:85-92`).\n- To restore the previous value, read the current `txn_priority` before applying the new one. Keep that value in the synchronization and restore it in the reset. Beyond reading it first, I did not work out how to read it.\n\n**data-r2dbc**\n- `OracleTransactionPriorityReactiveTransactionExecutionListener.java` applies the priority in `beforeBegin` (`:55`), before the transaction starts. The reset is registered through `registerOracleTxnPriorityReset` (`:119`). It runs on `onComplete`, `onError` and `onCancel` (`:123-135`). When the status is not reactive, it blocks in `executionComplete` (`:142`).\n- `resetOracleTxnPriority` hard-codes `HIGH` (`:91-98`). The same previous-value capture is needed here, and it must be reactive.\n\n**Must stay consistent**\n- ORA-02248 handling (`isOracleTxnPriorityUnsupported`, JDBC `:113`, R2DBC `:147`) returns `false`, meaning \"not applied\". In that case no reset or restore should be registered.\n- The priority-rollback detection does not depend on the default. It is `TransactionUtil.isOraclePriorityRollback` (`:124`, `:136`), and the overrides are `DataSourceTransactionManager.java:267-281` and `DefaultR2dbcReactorTransactionOperations.java:128-153`. These feed `AbstractTransactionOperations.java:322-355` and `AbstractReactorTransactionOperations.java:373-462`. Leave them alone, but check that the restore still runs after a priority rollback.\n- The listeners exist only when the Oracle classes are present: `@Requires(classes = OracleConnection.class)` (JDBC `:43`) and `@Requires(classes = OracleR2dbcOptions.class)` (R2DBC `:47`). They also act only when `ORACLE_PRIORITY` is in the definition and the product name is \"ORACLE\". If the default stops storing the property, no priority is applied.\n\n```json\n{\"repos\":[\"micronaut-data\"],\"files\":[\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractReactorTransactionOperations.java\"]}\n```"
+}

@@ -1,0 +1,64 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "a13",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:34:33.081Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1111764,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1631,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001731
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3363,
+      "cacheRead": 43693,
+      "cacheWrite": 18245,
+      "costUsd": 0.1110033
+    }
+  },
+  "firstCallCacheRead": 5169,
+  "wallMs": 45853,
+  "durationMs": 45121,
+  "durationApiMs": 23114,
+  "numTurns": 11,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 3,
+    "Read": 5
+  },
+  "fetched": [
+    "micronaut-core"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Where the default lives and how it reaches the server**\n- The default is the field initializer `alwaysSerializeErrorsAsList = true` at `micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/JacksonConfiguration.java:102`. This is the one-line change to make. The getter is at line 188, and the setter at line 477 has Javadoc that describes the behaviour.\n- `JacksonConfiguration` is `@ConfigurationProperties(\"jackson\")` (line 58) and implements `JsonConfiguration`. That interface is in the `json-core` module (`micronaut-core/json-core/src/main/java/io/micronaut/json/JsonConfiguration.java:34`) and declares `isAlwaysSerializeErrorsAsList()`. The Javadoc there already describes the false case as serializing a single error as an object. The `http-server` module depends only on this interface, not on Jackson.\n- The property name is `jackson.always-serialize-errors-as-list`. I didn't check the documentation or any config files for places that state the old default.\n\n**Readers of the flag**\n- `micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultJsonErrorResponseBodyProvider.java:41-42` reads the flag once, in the constructor. `body()` checks it at line 50. When there is exactly one error and the flag is false, the body gets the error's message as `message`, plus its `path`. Otherwise the body is built with `reason` and `_embedded.errors`. This is the main server-side consumer, and it needs no code change.\n- `micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/HateoasErrorResponseProcessor.java:40-41, 52` has the same logic. The class is deprecated for removal. It's worth checking for consistency, and it needs no change.\n- `micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/serialize/OptionalValuesSerializer.java:42-49, 69` reads the flag when the bean is constructed.\n  - The no-argument constructor hardcodes `false`, so it already behaves as \"off\".\n  - The injected constructor takes the value from `JacksonConfiguration`, so it will change with the new default.\n  - At serialization time, a one-element `OptionalMultiValues` list is written as a bare object when the flag is false or when the element isn't a `JsonError`.\n  - Check that the hardcoded `false` and the configured value agree after the change.\n\n**Affected tests**\nThese tests assert `_embedded.errors[0]`, so they would break under the new default (about 50 test files):\n- `http-server-netty`:\n  - `ErrorSpec`\n  - `HttpStatusExceptionSpec`\n  - `MaxRequestSizeSpec`\n  - `ErrorMissingArgumentSpec`\n  - `CustomErrorUnsatisfiedRouteSpec`\n  - `DefaultJsonErrorHandlingSpec`\n  - `JsonBodyBindingSpec`\n  - `VersioningNotMatchSpec`\n- `http-server-netty`, exact JSON string comparisons:\n  - `MalformedUriSpec:86`\n  - `FileTypeHandlerSpec:199`\n  - `FormLimitTest:63,107`\n- `http-client`:\n  - `HttpGetSpec`\n  - `HttpPutSpec`\n  - `HttpPostSpec`\n  - `HttpHeadSpec`\n  - `ServerErrorSpec`\n  - `RequestBeanSpec`\n  - `ClientTimeoutSpec`\n  - `OctetStreamSpec`\n  - `StreamPostSpec`\n  - the retry and circuit-breaker specs\n  - `BookControllerTest`\n- `management`: `LoggersEndpointSpec`\n- `test-suite`, `test-suite-groovy`, `test-suite-kotlin` and `test-suite-python`:\n  - the `UploadSpec` and `UploadControllerSpec` variants\n  - the `ExceptionHandlerSpec` variants\n  - `HttpAccessLogger`\n  - the `ShoppingCartController` tests\n\nEach needs `message`/`path` at the top level instead of `_embedded.errors[0]`, or the test must set `jackson.always-serialize-errors-as-list=true`.\n\n`JacksonConfigurationConstructTypeTest` and `JacksonSetupSpec` in `jackson-databind` touch the configuration. I didn't check whether they assert this flag.\n\n**Not established**\n- Other repositories such as `micronaut-serialization`, `micronaut-security` and `micronaut-validation` may have their own `JsonConfiguration` implementation or error-format tests. I didn't check them.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/JacksonConfiguration.java\", \"micronaut-core/json-core/src/main/java/io/micronaut/json/JsonConfiguration.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultJsonErrorResponseBodyProvider.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/HateoasErrorResponseProcessor.java\", \"micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/serialize/OptionalValuesSerializer.java\", \"micronaut-core/http-server-netty/src/test/groovy/io/micronaut/http/server/netty/errors/ErrorSpec.groovy\", \"micronaut-core/http-server-netty/src/test/groovy/io/micronaut/http/server/netty/errors/MalformedUriSpec.groovy\", \"micronaut-core/http-server-netty/src/test/groovy/io/micronaut/http/server/netty/types/FileTypeHandlerSpec.groovy\"]}\n```"
+}

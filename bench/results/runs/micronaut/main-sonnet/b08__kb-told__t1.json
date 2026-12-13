@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b08",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T03:56:02.541Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0805035,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2786,
+      "output": 32,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002946
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2913,
+      "cacheRead": 52629,
+      "cacheWrite": 11449,
+      "costUsd": 0.0802089
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 21726,
+  "durationMs": 20830,
+  "durationApiMs": 20747,
+  "numTurns": 7,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A `@TransactionalEventListener` method is not run when the event is published. The interceptor registers a `TransactionSynchronization` on the current transaction, and the transaction's commit or rollback sequence calls the method later. I read the interceptor, the annotations and the commit/rollback code. I did not trace how a joined (inner) transaction status maps to the outer transaction's synchronizations. That part rests on the annotation Javadoc.\n\n**How the annotation reaches the interceptor**\n- `@TransactionalEventListener` is meta-annotated with `@Adapter(ApplicationEventListener.class)`, `@Indexed(ApplicationEventListener.class)` and `@TransactionalEventAdvice` (micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java:70-72).\n- `@TransactionalEventAdvice` is `@Around` with `@Type(TransactionalEventInterceptor.class)` (micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/annotation/TransactionalEventAdvice.java:37-38).\n- The adapter turns the method into an `ApplicationEventListener`. The advice then wraps that method with `TransactionalEventInterceptor`.\n- The interceptor's order is `InterceptPhase.TRANSACTION.getPosition() - 10` (micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalEventInterceptor.java:59).\n\n**Transaction manager and cache**\n- `TransactionalEventInterceptor.intercept` builds a `TransactionEventInvocation(transactionManager, phase)` once per `ExecutableMethod`. It stores it in a `ConcurrentHashMap` via `computeIfAbsent` (`TransactionalEventInterceptor.java:51, 65-75`).\n- The manager is a `TransactionOperations` bean, resolved by `beanLocator.getBean(TransactionOperations.class, Qualifiers.byName(transactionManager))`. With no qualifier it uses the default bean (`TransactionalEventInterceptor.java:66, 72`).\n- The `transactionManager` attribute defaults to `\"\"`. The Javadoc says it is the synchronous manager (`TransactionalEventListener.java:90`, Javadoc at line 58).\n- The phase defaults to `AFTER_COMMIT`. Only the manager and phase are cached. The synchronization and the event are created per call.\n\n**Deferral**\n- `intercept` calls `findTransactionStatus()` and then `registerSynchronization(...)` on the status it finds (`TransactionalEventInterceptor.java:77-81`).\n- It always returns `null` without invoking the method, so `publishEvent` returns immediately (`TransactionalEventInterceptor.java:116`).\n- The deferred call is `context.proceed()`.\n\n**Phase mapping** (`TransactionalEventInterceptor.java:84-109`)\n\n| Phase | Callback | Status |\n|---|---|---|\n| `BEFORE_COMMIT` | `beforeCommit(boolean)` | n/a |\n| `AFTER_COMMIT` | `afterCompletion` | `COMMITTED` |\n| `AFTER_ROLLBACK` | `afterCompletion` | `ROLLED_BACK` |\n| `AFTER_COMPLETION` | `afterCompletion` | `COMMITTED`, `ROLLED_BACK` and the default branch (`UNKNOWN`) |\n\n- `AFTER_COMMIT` does not use `afterCommit()`. The enum Javadoc says it runs in the after-completion sequence (`TransactionalEventListener.java:110-112`).\n\n**Outer transaction**\n- The Javadoc says a listener published inside a joined `REQUIRED` transaction is bound to the outer transaction. It runs when the outer transaction completes. With `REQUIRES_NEW` it is bound to the new inner transaction (`TransactionalEventListener.java:43-45`).\n- The code only registers on whatever status `findTransactionStatus()` returns.\n\n**When callbacks fire** (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java:419-457`)\n- On commit, the order is `triggerBeforeCommit`, `triggerBeforeCompletion`, then `doCommit`. After that come `triggerAfterCommit` and, in a `finally`, `triggerAfterCompletion(COMMITTED)`.\n- A `BEFORE_COMMIT` listener runs while the transaction is still open. An exception from it rolls the transaction back (`AbstractTransactionOperations.java:444-449`).\n- On rollback, `rollbackInternal` calls `triggerAfterCompletion(ROLLED_BACK)`. If the rollback itself throws, it calls `triggerAfterCompletion(UNKNOWN)` instead (`AbstractTransactionOperations.java:476-481`).\n\n**No active transaction**\n- The listener is skipped and a debug message is logged. Nothing is queued (`TransactionalEventInterceptor.java:111-115`).\n\n```json\n{\"repos\": [\"micronaut-data\"], \"files\": [\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalEventInterceptor.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/annotation/TransactionalEventAdvice.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\"]}\n```"
+}

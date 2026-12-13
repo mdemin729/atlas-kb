@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-opus",
+  "task": "f15",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:48:32.738Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10791640000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2767,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002902
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 4499,
+      "cacheRead": 1711,
+      "cacheWrite": 2162,
+      "costUsd": 0.1076262
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 36257,
+  "durationMs": 35690,
+  "durationApiMs": 36190,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "# How `@MicronautTest` transactions reach micronaut-data's `data-tx`\n\nI have no source access for these commits, so the files below are named from memory and I cannot give line numbers. Verify every identifier before you act on it.\n\n**1. micronaut-test writes the properties.**\n`micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java` builds the test context from the annotation values, which `MicronautTestValue` carries. It adds three properties:\n\n- `TEST_TRANSACTIONAL = \"micronaut.test.transactional\"`, from `transactional()`\n- `TEST_ROLLBACK = \"micronaut.test.rollback\"`, from `rollback()`\n- `TEST_TRANSACTION_MODE = \"micronaut.test.transaction-mode\"`, from `transactionMode().name()`\n\nThe mode is an enum, `io.micronaut.test.annotation.TransactionMode`. `transactional` defaults to `true` on `@MicronautTest`. **I could not establish how `micronaut.test.transactional-default` takes part in deciding `transactional`.** Check `AbstractMicronautExtension` for where that key is read.\n\n**2. Discovery is through beans.**\nThe extension calls `getBeansOfType(TestExecutionListener.class)` and `getBeansOfType(TestMethodInterceptor.class)`, orders the results, and then:\n\n- notifies the listeners around setup, test and cleanup;\n- chains the interceptors around before-each, the test, and after-each.\n\n**3. What `data-tx` provides.**\nThe bean is `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java`. It is marked `@Internal` and has these conditions:\n\n- `@EachBean` over the synchronous transaction manager type, so there is one listener per manager. I believe this is `TransactionOperations`, or `SynchronousTransactionManager` in older code. It covers JDBC, Hibernate and other synchronous managers; I could not confirm whether reactive or R2DBC managers get one.\n- `@Requires(classes = TestExecutionListener.class)`, so it only exists when micronaut-test is on the classpath.\n- `@Requires(property = TEST_TRANSACTIONAL, value = \"true\", defaultValue = \"true\")`, so it only exists when the test is transactional.\n\nIts constructor injects `@Property(TEST_ROLLBACK, defaultValue \"true\")` and `@Property(TEST_TRANSACTION_MODE, defaultValue SEPARATE_TRANSACTIONS)`.\n\n**4. How each mode runs.**\nA counter makes sure only the outermost begin and end call the transaction manager.\n\n- **`SEPARATE_TRANSACTIONS`:**\n  - Setup runs in its own transaction, which is committed.\n  - The test method runs in a transaction that is rolled back if `rollback=true` and committed otherwise.\n  - Cleanup runs in its own transaction, which is committed.\n- **`SINGLE_TRANSACTION`:**\n  - The transaction opens before setup.\n  - Setup and the test run inside it, and it stays open after the test.\n  - It is closed after cleanup: rolled back if `rollback=true`, otherwise committed.\n\nI recall this as listener callbacks (`beforeSetupTest`, `afterTestExecution`, `afterCleanupTest`). The current code may use `TestMethodInterceptor` methods instead (`interceptBeforeEach`, `interceptTest`, `interceptAfterEach`). Check which one this commit uses.\n\n**5. Build-time dependency.**\n`micronaut-data/data-tx/build.gradle(.kts)` declares micronaut-test-core as `compileOnly`. As a result, applications do not get micronaut-test transitively. When it is absent at runtime, the `@Requires(classes = …)` condition disables the bean.\n\n```json\n{\"repos\": [\"micronaut-test\", \"micronaut-data\"], \"files\": [\"micronaut-test/test-core/src/main/java/io/micronaut/test/extensions/AbstractMicronautExtension.java\", \"micronaut-test/test-core/src/main/java/io/micronaut/test/annotation/MicronautTestValue.java\", \"micronaut-test/test-core/src/main/java/io/micronaut/test/annotation/TransactionMode.java\", \"micronaut-test/test-core/src/main/java/io/micronaut/test/context/TestExecutionListener.java\", \"micronaut-test/test-core/src/main/java/io/micronaut/test/context/TestMethodInterceptor.java\", \"micronaut-test/test-junit5/src/main/java/io/micronaut/test/extensions/junit5/annotation/MicronautTest.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/test/DefaultTestTransactionExecutionListener.java\", \"micronaut-data/data-tx/build.gradle\"]}\n```"
+}

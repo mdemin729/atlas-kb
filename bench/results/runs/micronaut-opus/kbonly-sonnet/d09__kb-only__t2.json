@@ -1,0 +1,60 @@
+{
+  "suite": "micronaut-opus",
+  "run": "kbonly-sonnet",
+  "task": "d09",
+  "arm": "kb-only",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T06:04:12.190Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.06683999999999998,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2126,
+      "cacheRead": 46683,
+      "cacheWrite": 10122,
+      "costUsd": 0.0664363
+    },
+    "claude-haiku-5-5": {
+      "input": 2782,
+      "output": 251,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0004037
+    }
+  },
+  "firstCallCacheRead": 6059,
+  "wallMs": 16157,
+  "durationMs": 15521,
+  "durationApiMs": 17047,
+  "numTurns": 7,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 3,
+    "mcp__atlas__read_page": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I couldn't establish the call sites from the sources available to me. The wiki has no entry for `findTransactionStatusInternal`, and I couldn't see any code in micronaut-sql that calls it. What follows is inferred from the wiki's description of the bridges.\n\n**Likely break.** micronaut-sql has two bridges onto the JDBC manager, both `@EachBean(DataSourceTransactionManager.class)`:\n- jOOQ: `MicronautTransactionProvider` in `micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java`. Its `begin`, `commit` and `rollback` map onto the manager and store the status under the key `io.micronaut.transaction`.\n- Jdbi: `MicronautDataTransactionHandler` in `micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java`. It maps begin, commit, rollback, isolation levels and savepoints onto the manager.\n\nThe likely failing spot is wherever one of these classes looks up the current status through `findTransactionStatusInternal()`. That is probably in the jOOQ `commit` and `rollback`, and in the Jdbi handler's savepoint, isolation-level and `isInTransaction` paths. They would need the typed `DefaultTransactionStatus<Connection>` to reach the JDBC `Connection`, and a protected method or a plain `TransactionStatus` return can't supply that. I can't confirm which methods call it.\n\n**Operations affected if so:**\n- jOOQ: `DSLContext.transaction(...)` and `transactionResult(...)` stop joining or finishing the Micronaut transaction. Commit or rollback on the stored status would fail.\n- Jdbi: `Jdbi.inTransaction`, `useTransaction`, `Handle.begin`, `commit`, `rollback`, savepoints and isolation changes.\n\n**How it shows up.** Both modules declare `micronaut-data-tx` and `micronaut-data-tx-jdbc` as optional bridges (`jooq/build.gradle`, `jdbi/build.gradle`). I don't know the exact scope, but the wiki calls them optional. The beans are only activated when `micronaut-data-tx-jdbc` is on the classpath. Two consequences follow:\n- micronaut-sql's own build doesn't fail when micronaut-data changes. It fails only once the micronaut-data version it consumes is bumped, as a compile error in those two classes. If they call the method reflectively, the failure is a runtime error instead.\n- An application that pairs a newer micronaut-data with an older micronaut-sql would hit `NoSuchMethodError` or `IllegalAccessError` in a transaction, not at startup.\n\nI'd also check the jOOQ `txTest` source set (the extra source set that `check` runs), which probably exercises this path.\n\n**Likely not affected:**\n- `DSLContextFactory`'s `TransactionStatus.propagate(...)`, which uses only the plain `TransactionStatus` interface.\n- The Hibernate integration (`micronaut-data-tx-hibernate`, with `HibernateTransactionManager` replacing `DataSourceTransactionManager`).\n- `SpringTransactionProvider` and `SpringTransactionHandler`, which use Spring's `PlatformTransactionManager`.\n- MyBatis, which uses its own `JdbcTransactionFactory`.\n- The `jdbc-sqlite` module's use of `micronaut-data-connection-jdbc`.\n\n```json\n{\"repos\": [\"micronaut-data\", \"micronaut-sql\"], \"files\": [\"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java\", \"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/DSLContextFactory.java\", \"micronaut-sql/jooq/build.gradle\", \"micronaut-sql/jdbi/build.gradle\"]}\n```"
+}

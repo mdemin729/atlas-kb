@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-opus",
+  "task": "d13",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:44:42.894Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0831489,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2707,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028270000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 3285,
+      "cacheRead": 1711,
+      "cacheWrite": 2102,
+      "costUsd": 0.0828662
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 30100,
+  "durationMs": 29518,
+  "durationApiMs": 29963,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** I can't see the code at these commits, so I cite files without line numbers. Treat class and method names as what I expect to be there, and check them before acting.\n\n**1. How the interceptor is attached and picks the sync path.**\n- `@Cacheable` (micronaut-cache `cache-core/.../annotation/Cacheable.java`) is meta-annotated with `@CacheConfig` and around-advice binding.\n- `CacheInterceptor` (`cache-core/.../interceptor/CacheInterceptor.java`) is the bound `MethodInterceptor`, ordered at `InterceptPhase.CACHE`.\n- `intercept()` builds an `InterceptedMethod` and switches on its result type. A plain blocking return type goes to `interceptSync`.\n\n**2. Key generation.**\n- `DefaultCacheKeyGenerator` (`cache-core/.../interceptor/DefaultCacheKeyGenerator.java`) handles this.\n- With one non-null, non-array argument, it returns that argument itself, here the `String`. Otherwise it wraps the arguments in `ParametersKey`.\n\n**3. Finding the \"books\" cache.**\n- `interceptSync` calls `CacheManager.getCache(\"books\")`. `DefaultCacheManager` looks up `SyncCache` beans by name.\n- If none is found and there's no `DynamicCacheManager`, it throws `ConfigurationException`.\n- In micronaut-redis, `redis.caches.books` binds a `RedisCacheConfiguration`. An `@EachBean` factory creates `io.micronaut.configuration.lettuce.cache.RedisCache`, which extends `AbstractRedisCache` and uses the default (non-pooled) Lettuce connection.\n\n**4. Serialization.**\n- The key goes through `DefaultStringKeySerializer`, giving the bytes of `\"books:\" + key`.\n- The value is serialized by the configured `value-serializer`, which defaults to `JdkSerializer` (Java serialization).\n\n**5. Redis commands with non-atomic `@Cacheable` (the default).**\n- **Lookup:** `get(key, type)` sends `GET`, then deserializes the result.\n- **Hit:** If `expire-after-access` is set, it also sends `PEXPIRE` (or `EXPIRE`). The cached value is returned and the method is not invoked.\n- **Miss:** The interceptor calls `context.proceed()`, then `put`:\n  - non-null result → `SET` with `PX` if `expire-after-write` is set, plain `SET` otherwise;\n  - `null` result → no value is stored. I believe `put` issues `DEL` for the key instead, but I could not confirm this.\n- `atomic = true` instead routes through `get(key, type, supplier)`, which does the same `GET`, then load, then `SET` inside `RedisCache`.\n\n**6. When Redis throws.**\n- Exceptions from the get go to `CacheErrorHandler.handleLoadError`; exceptions from the put go to `handlePutError`.\n- `DefaultCacheErrorHandler` returns `true`, so the exception is rethrown to the caller.\n- A custom handler that returns `false` makes a failed lookup behave like a miss (the method runs) and makes a failed put get swallowed.\n- Lettuce's `RedisCommandTimeoutException` and `RedisConnectionException` are both `RuntimeException`, so both go through this path.\n\n**Not established:** exact line numbers, the precise null-handling branch in `put`, and whether TTL uses `EXPIRE` or `PEXPIRE`.\n\n```json\n{\"repos\": [\"micronaut-cache\", \"micronaut-redis\"], \"files\": [\"micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/CacheInterceptor.java\", \"micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/DefaultCacheKeyGenerator.java\", \"micronaut-cache/cache-core/src/main/java/io/micronaut/cache/DefaultCacheManager.java\", \"micronaut-cache/cache-core/src/main/java/io/micronaut/cache/interceptor/DefaultCacheErrorHandler.java\", \"micronaut-cache/cache-core/src/main/java/io/micronaut/cache/annotation/Cacheable.java\", \"micronaut-redis/redis-lettuce/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCache.java\", \"micronaut-redis/redis-lettuce/src/main/java/io/micronaut/configuration/lettuce/cache/AbstractRedisCache.java\", \"micronaut-redis/redis-common/src/main/java/io/micronaut/configuration/lettuce/cache/RedisCacheConfiguration.java\"]}\n```"
+}

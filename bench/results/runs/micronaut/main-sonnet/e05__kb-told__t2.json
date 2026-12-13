@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "e05",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:32:29.014Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1934338,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 6115,
+      "cacheRead": 228980,
+      "cacheWrite": 27223,
+      "costUsd": 0.19298
+    },
+    "claude-haiku-5-5": {
+      "input": 2758,
+      "output": 356,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0004538
+    }
+  },
+  "firstCallCacheRead": 8298,
+  "wallMs": 40749,
+  "durationMs": 39657,
+  "durationApiMs": 39308,
+  "numTurns": 24,
+  "modelCalls": 10,
+  "toolCalls": {
+    "Grep": 13,
+    "Read": 10
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Static files are served by Micronaut's own servlet and core's static resource resolver on all three runtimes by default. The one exception is an opt-in Jetty `ResourceHandler`. Both configuration types bind the same `micronaut.router.static-resources.*` entries. I did not check whether the deprecated `servlet-engine` factory still applies or how Netty uses these entries.\n\n**Two views of the same entries**\n- Core's `StaticResourceConfiguration` is an `@EachProperty` class with `paths`, `mapping`, `enabled`, `preCompressed` and the cache settings (`micronaut-core/router/src/main/java/io/micronaut/web/router/resource/StaticResourceConfiguration.java:40`). It feeds `StaticResourceResolver` through `StaticResourceResolverFactory.build`.\n- `ServletStaticResourceConfiguration` is an interface with the same `@EachProperty(StaticResourceConfiguration.PREFIX)`. It has `mapping`, `paths`, `enabled` and `cacheControl` (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java:30-64`).\n- `@Indexed(ServletStaticResourceConfiguration.class)` (line 31) registers each generated bean under that type. That lets `List<ServletStaticResourceConfiguration>` be injected, even though the generated beans are not typed as the interface otherwise.\n- The `servlet-engine` copy of the interface is deprecated for removal and has no `@Indexed`.\n\n**Filtering and validation**\n- The `ServletServerFactory` constructor keeps only entries where `isEnabled()` is true (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletServerFactory.java:70-79`).\n- It throws `ConfigurationException` if any path equals exactly `classpath:`, because that would expose class files.\n- Core's `getResourceLoaders` repeats this check and rejects unrecognised path schemes (`StaticResourceConfiguration.java:112-129`).\n\n**Per runtime**\n- **Tomcat** (`TomcatFactory.java:166`) and **Undertow** (`UndertowFactory.java:392`) call `MicronautServletInitializer.addMicronautServletMapping(config.getMapping())`. That adds each mapping to the Micronaut servlet (`MicronautServletInitializer.java:301`). They do nothing else with the entries, so `paths` and `cacheControl` are not used by the servlet container.\n- **Jetty** (`JettyFactory.java:386-397`) builds a Jetty `ResourceHandler` per entry only when `micronaut.server.jetty.native-static-resources` is true. `toHandler` (line 472) resolves the paths, throws `ConfigurationException` if a path doesn't exist, and strips a trailing `/**` from the mapping. It also sets `setCacheControl(config.getCacheControl())` when that value is non-empty (line 503). The default for `cacheControl` is `private,max-age=60`.\n- When the flag is false, which is the default, Jetty adds no handlers at all.\n\n**What serves a file by default**\n- `ServletHttpHandler` holds core's `StaticResourceResolver` bean (`ServletHttpHandler.java:139`). Its lifecycle overrides core's `RequestLifecycle.findFile(HttpRequest)` (line 719) and calls `matchFile`.\n- `matchFile` calls `staticResourceResolver.resolve(path)` and returns a `SystemFile` for readable `file:` URLs, otherwise a `StreamedFile` (lines 647-667).\n- Core's `findFileResponse` (`micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java:1142`) uses `resolveResource` and `StaticResourceResponses.respond` when the mapping sets pre-compressed or in-memory cache options. Otherwise it wraps the `findFile` result in `HttpResponse.ok`.\n\n**Cache-control**\n- The `cacheControl` member only takes effect with Jetty's native handler. The Javadoc says that otherwise the header is governed by `micronaut.server.responses.file` (`ServletStaticResourceConfiguration.java:56-58`).\n- I did not trace that file-response setting in core.\n\n```json\n{\"repos\": [\"micronaut-servlet\", \"micronaut-core\"], \"files\": [\n\"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java\",\n\"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletServerFactory.java\",\n\"micronaut-servlet/http-server-jetty/src/main/java/io/micronaut/servlet/jetty/JettyFactory.java\",\n\"micronaut-servlet/http-server-tomcat/src/main/java/io/micronaut/servlet/tomcat/TomcatFactory.java\",\n\"micronaut-servlet/http-server-undertow/src/main/java/io/micronaut/servlet/undertow/UndertowFactory.java\",\n\"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java\",\n\"micronaut-core/router/src/main/java/io/micronaut/web/router/resource/StaticResourceConfiguration.java\",\n\"micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java\"]}\n```"
+}

@@ -33,9 +33,24 @@ questions about a system of nine little-known public repositories.
    at the cost of a session with checkouts. It did not read the wikis on the way. See
    "The code over MCP" below.
 
+7. **Added on 13 December 2026: a second corpus of large repositories repeats the first two
+   findings and not the third.** On 25 repositories of the Micronaut framework (46 tasks, Sonnet)
+   no session with the code on disk opened a wiki, told to or not (0 of 184), and the score was the
+   same (−0.01 [−0.03, +0.02]). The wikis alone scored 0.18 against 0.85. In the setting where the
+   wikis had paid, the cost did not change (×0.99 [0.95, 1.04]). See "A second corpus: Micronaut".
+8. **Added on 13 December 2026: the generator changes what the wikis alone are worth, and does not
+   close the gap.** The same questions answered from the wikis alone scored 0.18 on wikis written
+   by Sonnet, 0.28 once the seven large repositories were written thoroughly, and 0.37 on wikis
+   written by Opus.
+9. **Added on 13 December 2026: most of what a page states is in the code, and some of it is not.**
+   Of 792 statements taken from the pages of each set and checked against the clones by two models,
+   3.8% to 7.7% were contradicted by the code in the wikis written by Sonnet and 0.8% to 4.4% in
+   those written by Opus (both verifiers, or either). No person has checked the verdicts yet.
+
 So for answering questions about code that an agent can read, these models do as well from local
-checkouts as with the wikis. What the wikis bought in this benchmark is a tenth of the cost and of
-the time, in the one setting where the agent starts with no code and is told to consult them.
+checkouts as with the wikis. What the wikis bought in the first corpus is a tenth of the cost and of
+the time, in the one setting where the agent starts with no code and is told to consult them; the
+second corpus did not show that saving.
 
 ## What was compared
 
@@ -377,6 +392,141 @@ $0.16 per question on Sonnet. The agent is left to decide for itself.
 Recorded cost of the addition: $5.77 for the 36 sessions and $0.20 for a trial session; the 36 judge
 calls are not recorded.
 
+## A second corpus: Micronaut
+
+Added on 12 and 13 December 2026. The first corpus is nine to forty small services of one
+organisation. This one is the opposite in two ways: the repositories are large and well known. It
+asks whether the findings hold there, what a better generator buys, and how much of a page is true.
+
+### What was run
+
+- **Repositories.** 25 repositories of `micronaut-projects`, each at a release tag. Seven are large
+  by Atlas's own count (200 product source files or more in five units or more): `micronaut-aws`,
+  `-core`, `-data`, `-mcp`, `-openapi`, `-security`, `-serialization`.
+- **Tasks.** 90 were written from the code (`bench/tasks/micronaut/`) and answered closed-book by
+  both models first (runs `closed-sonnet` and `closed-opus`: 0.25 and 0.40 on average). A task that
+  either model answered at 0.5 or better from memory was dropped, by a rule fixed beforehand. 46
+  remain, and every series below is those 46.
+- **Three sets of wikis**, each with four system wikis over the 25 repositories:
+  `micronaut` (Sonnet, every repository an overview, 240 pages), `micronaut-thorough` (the same, with
+  the seven large repositories written at the thorough depth or deepened, 250 pages) and
+  `micronaut-opus` (Opus, overviews, 291 pages).
+- **Sessions.** Claude Sonnet 5.5 on Claude Code 2.1.322, two trials, judged by Claude Opus 5.5.
+  920 sessions, all ended normally.
+
+### The task names the repositories
+
+Suite `micronaut`, run `main-sonnet`, wikis written by Sonnet.
+
+| Arm | Sessions | Score | False claims per answer | Fully correct | Cost | Model time | Opened a wiki |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `clones` | 92 | 0.85 | 0.14 | 83% | $0.11 | 25 s | |
+| `kb` | 92 | 0.84 | 0.17 | 80% | $0.11 | 24 s | 0 of 92 |
+| `kb-told` | 92 | 0.84 | 0.14 | 83% | $0.11 | 24 s | 0 of 92 |
+| `kb-only` | 92 | 0.18 | 0.12 | 10% | $0.06 | 14 s | 92 of 92 |
+| `kb-code` | 92 | 0.84 | 0.13 | 78% | $0.12 | 24 s | 2 of 92 |
+
+| Comparison | Score | Cost |
+| --- | --- | --- |
+| `kb` vs `clones` | −0.01 [−0.03, +0.02] | ×0.97 |
+| `kb-code` vs `clones` | −0.01 [−0.02, +0.01] | ×1.03 |
+| `kb-only` vs `clones` | −0.67 | ×0.50 |
+
+**1. With the code, nobody opened a wiki.** Not one session of 184, whether told to start with the
+wikis or not; on the first corpus it was 3 of 108 when told. The score is the same as without them.
+
+**2. The wikis alone are far from the code.** 0.18 against 0.85, and 25 of the 46 tasks at zero. On
+the first corpus the same arm scored 0.66. The answers did not turn into inventions: false
+statements stay at 0.12 per answer, so a session mostly said what the pages have and stopped.
+
+**3. The code over MCP holds on large repositories.** `kb-code` scored as `clones` did and cost 3%
+more. That was the open question in "Limits of this addition" above. As before, the sessions went
+to the code and left the wikis alone (2 of 92 read one).
+
+### The task does not name the repositories
+
+Suite `micronaut-open`, run `open-sonnet`: nothing checked out, 25 repositories listed with their
+GitHub descriptions, the same wikis.
+
+| Arm | Sessions | Score | Cost | Model time | Repositories fetched | Opened a wiki |
+| --- | --- | --- | --- | --- | --- | --- |
+| `fetch` | 92 | 0.85 | $0.13 | 30 s | 1.4 | |
+| `fetch-kb` | 92 | 0.86 | $0.13 | 28 s | 1.4 | 6 of 92 |
+| `fetch-kb-told` | 92 | 0.85 | $0.13 | 27 s | 1.4 | 64 of 92 |
+
+| Comparison | Score | Cost | Model time |
+| --- | --- | --- | --- |
+| `fetch-kb-told` vs `fetch` | +0.00 [−0.03, +0.03] | ×0.99 [0.95, 1.04] | ×0.92 [0.89, 0.96] |
+
+**4. The saving of the first corpus did not repeat.** This is the setting where the wikis paid
+there (×0.90 in cost). Here the cost is the same. Model time fell by 8%, and it fell by 7% in
+`fetch-kb` as well, where 6 sessions of 92 opened a wiki: the wikis' content cannot be what saved
+it. A session fetched 1.4 repositories, 99% of them needed, with or without the wikis: a name such
+as `micronaut-security` already says where to look.
+
+### Three generators, the wikis alone
+
+The `kb-only` arm again on the two other sets (suites `micronaut-thorough` and `micronaut-opus`, run
+`kbonly-sonnet`), paired by task with the one above (`bench/compare-stores.ts`).
+
+| Tasks | Sonnet, overview | Sonnet, thorough | Opus, overview |
+| --- | --- | --- | --- |
+| All 46 | 0.18 | 0.28 (+0.10 [+0.04, +0.16]) | 0.37 (+0.19 [+0.12, +0.25]) |
+| Only large repositories, 24 | 0.07 | 0.23 | 0.18 |
+| A large repository among others, 14 | 0.16 | 0.22 | 0.46 |
+| No large repository, 8 | 0.54 | 0.54 | 0.78 |
+| False claims per answer, all | 0.12 | 0.18 | 0.20 |
+
+**5. Depth helps where it was applied, a stronger generator helps everywhere, neither is enough.**
+The thorough depth moved the tasks on the large repositories and nothing else, as it should: it
+changes only those wikis. Opus wikis are better on every cut and best where the repositories are
+small. The best of the three is still 0.48 below the code, and the answers that say more also
+assert more that is false.
+
+### How much of a page is true
+
+`bench/audit.ts` takes pages of every repository wiki (`architecture.md`, `interfaces.md` and two
+component pages picked by a seeded shuffle), has Sonnet list eight checkable statements of each
+without seeing the code, and has a model with read access to the clone say of each whether the code
+supports it, contradicts it, or leaves it undecided. Opus is the first verifier and Sonnet the
+second. `bench/audit-severity.ts` then sorts the contradicted statements by how much the error
+matters. Records are in `audit/`.
+
+| Wikis | Statements | Contradicted, Opus | Contradicted, Sonnet | By both | By either | Pages with one or more |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sonnet, overview | 792 | 7.1% | 4.3% | 3.8% | 7.7% | 36 of 99 |
+| Opus, overview | 792 | 2.7% | 2.5% | 0.8% | 4.4% | 17 of 99 |
+
+- By kind of page in the Sonnet wikis: `interfaces.md` 13.5%, `architecture.md` 5.5%, component
+  pages 4.6%. In the Opus wikis `architecture.md` is the worst at 5.5%.
+- By weight (Opus verdicts): 24 substantive, 27 a detail and 5 a quibble of 56 in the Sonnet wikis;
+  12 substantive and 9 a detail of 21 in the Opus wikis.
+- On the seven large repositories, 224 statements each: 7.6% contradicted in the overviews, 3.1%
+  in the thorough wikis.
+
+**6. Nine statements in ten hold, and a reader cannot tell which do not.** A wiki written by Sonnet
+has an error on about one page in three, and close to half of the errors are of substance.
+
+**7. The verifiers agree on the rate and not on the cases.** They give the same verdict on 95% of
+the statements, but of the statements either calls contradicted they agree on about half in the
+Sonnet wikis and a fifth in the Opus ones. The rates are therefore a range, and
+`audit/review-sample.md` holds 36 verdicts for a person to check against the code. That check has
+not been made.
+
+### Limits of this addition
+
+- One model for the sessions (Sonnet), two trials. Opus was not run on this corpus.
+- 46 tasks kept of 90: what remains is what the models do not remember, which favours the code and
+  the wikis alike over memory but may not be what a user asks.
+- The audit samples four pages of a wiki and eight statements of a page, chosen by a model: it
+  measures the statements a model finds checkable, and says nothing of what a page leaves out.
+  System wikis were not audited.
+- The same two models write the wikis, pick the statements and verify them. Opus found fewer errors
+  in Opus pages than Sonnet did on a first sample, which is why both verified every page.
+- The thorough set is not thorough throughout: `micronaut-core` was written at the thorough depth,
+  the six other large repositories were deepened from their overviews, which added few pages.
+- Nothing here measures a person reading the wikis, or a wiki that has gone stale.
+
 ## Cost of the benchmark
 
 API-equivalent usage as the harness counts it at list prices; the sessions ran on a subscription.
@@ -395,7 +545,24 @@ API-equivalent usage as the harness counts it at list prices; the sessions ran o
 Not recorded by the harness: the judge (about 1,060 short calls to Opus 5.5) and the agents that
 wrote, checked and reworded the tasks (Opus 5.5).
 
-One session cost $0.38 on Opus and $0.16 on Sonnet with the code, and took 55 and 30 seconds of
+The Micronaut addition, recorded the same way:
+
+| What | Model | Amount |
+| --- | --- | --- |
+| Wikis of 25 repositories and four system wikis, overviews | Sonnet 5.5 | $16.25 |
+| Six large repositories deepened, and the system wikis again | Sonnet 5.5 | $12.74 |
+| Wikis of 25 repositories and four system wikis, overviews | Opus 5.5 | $111.45 |
+| Series that names the repositories, 460 sessions | Sonnet 5.5 | $46.68 |
+| Open series, 276 sessions | Sonnet 5.5 | $34.88 |
+| The wikis alone on two more sets, 184 sessions | Sonnet 5.5 | $11.77 |
+| Audit of the pages: statements and two verifiers | Opus 5.5, Sonnet 5.5 | $83.40 |
+| **Recorded** | | **$317.17** |
+
+Not in it: the judge, the sorting of errors by weight, the 180 closed-book sessions that chose the
+tasks (about $10 by their reports), and the thorough wiki of `micronaut-core`, which was written
+earlier while the generator was being built.
+
+In the first corpus one session cost $0.38 on Opus and $0.16 on Sonnet with the code, and took 55 and 30 seconds of
 model time. A wiki cost $0.89 to $4.73 per repository on Opus (8,700 words on average) and $0.22 to
 $0.91 on Sonnet (3,000 words on average, for repositories that are smaller on the whole).
 
@@ -410,9 +577,10 @@ $0.91 on Sonnet (3,000 words on average, for repositories that are smaller on th
   pilot the same answers were also graded by Gemini 3.8 Flash: the two judges gave the same verdict
   on 414 of 425 statements.
 - **Small repositories.** The largest has 16 thousand lines. A session reads a few files and finds
-  what it needs; in a repository a hundred times larger that may not hold.
+  what it needs; in a repository a hundred times larger that may not hold. (The Micronaut addition
+  has such repositories: it held.)
 - **The wikis were generated once, by one model, from the same commits the questions are about.**
-  Nothing here measures a stale wiki, or wikis written by another model.
+  Nothing here measures a stale wiki. (Wikis written by another model: see the Micronaut addition.)
 - **The second series is Sonnet only**, and its forty repositories are still few and well named:
   one tool call lists them all, and a name such as `hmpps-audit-api` says what the repository is.
   An organisation with thousands of repositories, or with names that say nothing, is a different
@@ -429,5 +597,6 @@ $0.91 on Sonnet (3,000 words on average, for repositories that are smaller on th
 ## Reproducing
 
 `bench/README.md` describes the harness. The suites are `bench/suites/hmpps.json` and
-`bench/suites/hmpps-org.json`, the tasks `bench/tasks/hmpps/`. [README.md](README.md) in this folder
+`bench/suites/hmpps-org.json`, the tasks `bench/tasks/hmpps/`; for the second corpus the four
+`bench/suites/micronaut*.json` and `bench/tasks/micronaut/`. [README.md](README.md) in this folder
 says how to work the tables out again from the records without calling a model.

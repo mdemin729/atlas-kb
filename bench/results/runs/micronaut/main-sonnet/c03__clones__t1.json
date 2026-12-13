@@ -1,0 +1,54 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "c03",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:24:11.434Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1475251,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2711,
+      "output": 36,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002891
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4768,
+      "cacheRead": 95800,
+      "cacheWrite": 22488,
+      "costUsd": 0.147236
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 30554,
+  "durationMs": 29880,
+  "durationApiMs": 30201,
+  "numTurns": 14,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 3,
+    "Glob": 1,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read the encoder, decoder, serdes and tests, and I'm writing up the answer now.\n\n**Summary:** The change is small and sits in one class, with a few edge cases to decide.\n\n**Files that must change**\n- `micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java:194-207`. `encodeLocalDateTime` and `encodeOffsetDateTime` both call `jsonGenerator.write(x.toString())`, so they emit a string. This is the only place the string is produced. They need to call the `OracleJsonGenerator` overloads that write `LocalDateTime` (TIMESTAMP) and `OffsetDateTime` (TIMESTAMP WITH TIME ZONE). I did not confirm that the generator field's type exposes those overloads. Check that first.\n- The serdes in `.../json/serde/` need no change for the core fix. They delegate to the two encoder methods.\n\n**Types affected**\n- `LocalDateTime` (`OracleJsonLocaleDateTimeSerde.java:50`) becomes TIMESTAMP.\n- `LocalDate` (`OracleJsonLocaleDateSerde.java:53`) calls `encodeLocalDateTime(value.atStartOfDay())`, so it also becomes TIMESTAMP at midnight, not Oracle DATE. Decide whether that is acceptable.\n- `LocalTime` (`OracleJsonLocaleTimeSerde.java:54`) calls `encodeLocalDateTime(value.atDate(LocalDate.now()))`, so it becomes a TIMESTAMP on today's date. It is already lossy and non-deterministic, and decoding keeps only the time part (line 49).\n- `OffsetDateTime` (`OracleJsonOffsetDateTimeSerde`) becomes TIMESTAMPTZ.\n- `ZonedDateTime` (`OracleJsonZonedDateTimeSerde.java:50`) calls `encodeOffsetDateTime(value.toOffsetDateTime())`, so it becomes TIMESTAMPTZ. The zone ID is lost and only the offset is kept. That is already true today, since the string comes from the offset form.\n- `Instant`, `Duration` and `Period`: only `OracleJsonDurationSerde` exists in this module for these. I did not check how `Instant` is handled, so I can't say whether it is affected.\n\n**Decoding**\n- No change is needed for strings already stored. `OracleJdbcJsonParserDecoder.decodeLocalDateTime` (`:237-246`) accepts `VALUE_DATE`, `VALUE_TIMESTAMP` and `VALUE_STRING`. The offset and zoned decoders (`:253-278`) accept `VALUE_TIMESTAMPTZ` and `VALUE_STRING`.\n- A gap remains. `decodeOffsetDateTime` and `decodeZonedDateTime` don't accept plain `VALUE_TIMESTAMP`. Old string values still work.\n\n**Which paths see the change**\n- Only `OracleJdbcJsonGeneratorEncoder` is affected, via the `AbstractOracleJsonSerde.serialize` branch at `:65`. It applies to the binary OSON mapper and, I believe, the text mapper too (`OracleJdbcJsonTextObjectMapper.createJsonGenerator`, `:65`). I did not read the text mapper to confirm this.\n- Other encoders, such as plain JSON, take the `getDefault()` path (`:68`). They keep ISO strings.\n- Values inside `Map<String,Object>` extras depend on how the Oracle serde resolves the type at runtime. I did not establish this.\n\n**Tests that encode current behaviour**\n- `OracleJsonMappingSpec.groovy:57-67`, \"validate mapping with extra properties\". It expects `\"dateOpened\":\"2000-01-01T00:00\"` from the binary round trip, and `decoded.extra().dateOpened == \"2000-01-01T00:00\"`. This will probably change. `coerceScalarToString` (`:110-118`) may still turn a timestamp into a string on decode, but I couldn't verify it.\n- `OracleJdbcJsonBinaryBasicSerdeSpec.groovy:71-144` builds OSON values by hand with `OracleJsonTimestampImpl` and `OracleJsonTimestampTZImpl`. It only exercises decoding, so it should be unaffected. It has no string-based round trip, so I can't point to a test for the legacy-string decode path.\n\n```json\n{\"repos\": [\"micronaut-serialization\"], \"files\": [\"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonGeneratorEncoder.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonParserDecoder.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleDateSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonLocaleTimeSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/OracleJsonZonedDateTimeSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/serde/AbstractOracleJsonSerde.java\", \"micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJsonMappingSpec.groovy\", \"micronaut-serialization/serde-oracle-jdbc-json/src/test/groovy/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryBasicSerdeSpec.groovy\"]}\n```"
+}

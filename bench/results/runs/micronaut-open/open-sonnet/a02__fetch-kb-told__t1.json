@@ -1,0 +1,74 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "a02",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:37:44.725Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1065147,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1680,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017800000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 3869,
+      "cacheRead": 95027,
+      "cacheWrite": 14527,
+      "costUsd": 0.1063367
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 48259,
+  "durationMs": 47564,
+  "durationApiMs": 25773,
+  "numTurns": 17,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "Grep": 9,
+    "mcp__workspace__fetch_repository": 1,
+    "Read": 4
+  },
+  "fetched": [
+    "micronaut-core"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "In micronaut-core, `Publishers` in the `core-reactive` module decides whether a type is reactive, single or completable. The core module reaches it through the `TypeInformationProvider` SPI. I didn't check how `PublishersOptimizations` is produced at build time, because the generator isn't in this repo.\n\n**Where the type lists come from** (`micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java:69-111`)\n- **With optimizations:** if `StaticOptimizations.get(PublishersOptimizations.class)` is present, the three static lists (`REACTIVE_TYPES`, `SINGLE_TYPES`, `COMPLETABLE_TYPES`) are copied from it (lines 74-80). The copy is needed because Micronaut AOT generates fixed-size lists and `registerReactive*` appends to them. `PublishersOptimizations` is a holder class whose constructor takes three lists (`PublishersOptimizations.java:30-36`).\n- **Without optimizations:** the lists are built from hard-coded name lists (lines 134-163).\n  - Non-specific reactive types: Rx2 `Observable`, Reactor `Flux`, Kotlin `Flow`, and the RxJava3 `Flowable` and `Observable`.\n  - Single types: `CompletableFuturePublisher`, `JustPublisher`, `JustThrowPublisher`, Rx2 and Rx3 `Single` and `Maybe`, and Reactor `Mono`.\n  - Completable types: Rx2 and Rx3 `Completable`, and `io.micronaut.core.async.subscriber.Completable`.\n  - Single and completable types are also added to the reactive list.\n- **Runtime additions:** `registerReactiveType`, `registerReactiveSingle` and `registerReactiveCompletable` append to the lists (lines 180-210).\n\n**How candidates are loaded** (`Publishers.java:123-132`)\n- `findType` calls `Class.forName(name, false, classLoader)`, so the class is loaded but not initialized.\n- It skips any name listed in `ClassUtils.Optimizations.getMissingTypes()`, which AOT computes.\n- It returns empty on `ClassNotFoundException` or `NoClassDefFoundError`.\n\n**How `isConvertibleToPublisher(Class)` decides** (`Publishers.java:462-484`)\n1. `Publisher` and `Flow.Publisher` return true immediately.\n2. Primitives and arrays return false.\n3. Any `java.*` class is true only if it is assignable to `Flow.Publisher`.\n4. Otherwise it is true if the class is assignable to `Publisher` or `Flow.Publisher`, or to any entry in `REACTIVE_TYPES`.\n\n`isSingle` and `isCompletable` (lines 586-608) check assignability against `SINGLE_TYPES` and `COMPLETABLE_TYPES`.\n\n**How the rest of the framework learns the answers**\n- `ReactiveStreamsTypeInformationProvider` (`core-reactive/.../core/async/ReactiveStreamsTypeInformationProvider.java:32-54`) implements `TypeInformationProvider`.\n- Its `isReactive`, `isSingle` and `isCompletable` delegate to the `Publishers` methods above.\n- `isSpecifiedSingle` instead checks for the `@SingleResult` stereotype on the annotation metadata.\n- The provider is registered in `core-reactive/src/main/resources/META-INF/services/io.micronaut.core.type.TypeInformationProvider`.\n- `RuntimeTypeInformation` in `core` loads all providers with `SoftServiceLoader` and queries them in a loop (`core/.../RuntimeTypeInformation.java:151-155`). It never refers to `Publishers` directly.\n\n**Registered conversions** (`ReactiveTypeConverterRegistrar.java:37-46`, registered through `META-INF/services/io.micronaut.core.convert.TypeConverterRegistrar`)\n- `Object` to `Publisher`: returns the object if it is already a `Publisher`, otherwise `Publishers.just(obj)`.\n- `Flow.Publisher` to `Publisher`, using `FlowAdapters::toPublisher`.\n- `Publisher` to `Flow.Publisher`, using `FlowAdapters::toFlowPublisher`.\n\nConverters for Reactor, RxJava and similar libraries live in other modules. I didn't check `micronaut-reactor`.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java\", \"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java\", \"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/PublishersOptimizations.java\", \"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/converters/ReactiveTypeConverterRegistrar.java\", \"micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.type.TypeInformationProvider\", \"micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.convert.TypeConverterRegistrar\", \"micronaut-core/core/src/main/java/io/micronaut/core/type/RuntimeTypeInformation.java\", \"micronaut-core/core/src/main/java/io/micronaut/core/type/TypeInformationProvider.java\"]}\n```"
+}

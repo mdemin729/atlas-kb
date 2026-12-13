@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-opus",
+  "task": "d12",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:44:38.086Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.08831879999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2681,
+      "output": 345,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0004406
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 3546,
+      "cacheRead": 1711,
+      "cacheWrite": 2076,
+      "costUsd": 0.08787819999999999
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 30483,
+  "durationMs": 29850,
+  "durationApiMs": 31773,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "# Impact of removing `ErrorContext.Builder.errorMessages(List<String>)` on micronaut-validation\n\nLine numbers below are approximate. I could not confirm them for these exact commits.\n\n## Build-time dependency\n\n- `micronaut-validation/validation/build.gradle(.kts)` declares http-server as `compileOnly(mn.micronaut.http.server)`. It is not on the runtime classpath it publishes.\n- The test source sets add a Netty server for tests.\n- A rebuild against the changed core fails to compile only where `errorMessages(...)` is called.\n\n## Classes that use http-server types\n\nBoth classes are in `io.micronaut.validation.exceptions`:\n\n- **`ConstraintExceptionHandler`** (`micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java:~40-90`)\n  - Implements `ExceptionHandler<ConstraintViolationException, HttpResponse<?>>`.\n  - Is guarded by `@Requires(classes = {ConstraintViolationException.class, ExceptionHandler.class})`.\n  - Is injected with `ErrorResponseProcessor<?>`.\n  - Uses `ErrorContext.builder(request).cause(exception)`.\n- **`ValidationExceptionHandler`** in the same package.\n  - Uses only `errorMessage(String)`, so it is unaffected.\n  - I am fairly, not fully, sure of this.\n\n## What breaks\n\nOnly `ConstraintExceptionHandler.handle(...)`, on the branch where `exception.getConstraintViolations()` is non-empty. That branch calls `contextBuilder.errorMessages(violations.stream().map(this::buildMessage).sorted().toList())`. I could not rule out that this commit has already switched that branch to `error(...)`/`errors(...)`. If it has, nothing breaks.\n\n## Runtime with an existing jar against the changed core\n\n- **Bean creation still works.** JVM method references resolve lazily, and the generated bean definition only touches the constructor (`ErrorResponseProcessor`). Class loading, verification, the `@Requires` evaluation and handler registration all succeed.\n- **The empty-violations branch still works.** It uses `errorMessage(String)`.\n- **Requests that fail:** any request whose validation produces one or more violations. Examples are a `@Valid` `@Body` or an annotated `@QueryValue` on a controller, and the client sees this on every ordinary validation failure. In these requests `handle` throws `NoSuchMethodError`, which is a `LinkageError`, not an `Exception`.\n- **What the client gets instead of a 400:** I could not establish this. It depends on how the server's route executor handles a `Throwable` thrown from an exception handler. It is most likely a 500 or an aborted response.\n\n## Response the affected code produces today\n\n- Status: `400 Bad Request` (`HttpResponse.badRequest()`).\n- Body: rendered by the active `ErrorResponseProcessor`. By default this is core's JSON error processor, which produces roughly:\n  ```\n  {\"message\":\"Bad Request\",\"_embedded\":{\"errors\":[{\"message\":\"<path>: <violation message>\"}, …]}}\n  ```\n- Each message comes from `buildMessage` (a property path, then `\": \"`, then the constraint message), and messages are sorted alphabetically.\n- If micronaut-problem-json is present, its processor renders the body instead.\n\n## Fix\n\nReplace the `errorMessages(...)` call with a loop calling `errorMessage(String)` per violation, or with `error(Error)` per violation, which can also carry the path. Then rebuild against the new core.\n\n```json\n{\"repos\": [\"micronaut-validation\", \"micronaut-core\"], \"files\": [\"micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java\", \"micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ValidationExceptionHandler.java\", \"micronaut-validation/validation/build.gradle.kts\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/ErrorContext.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorContext.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/ErrorResponseProcessor.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/ExceptionHandler.java\"]}\n```"
+}

@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d11",
+  "arm": "kb",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:11:46.601Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1313014,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2715,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000286
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4763,
+      "cacheRead": 88494,
+      "cacheWrite": 18628,
+      "costUsd": 0.1310154
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 33004,
+  "durationMs": 32226,
+  "durationApiMs": 31502,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Changing `SourceGenerators.findByLanguage` to throw would only affect Kotlin (KSP) builds that put no Kotlin sourcegen backend on the processor classpath. That is the one case I'd expect to break. I did not run any builds, and I didn't check whether data-processor's visitors actually run under KSP.\n\n**Which languages have a generator**\n- `findByLanguage` filters the `SourceGenerator` services found via `SoftServiceLoader` (`micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java:54-56`).\n- `sourcegen-generator-java` registers `JavaPoetSourceGenerator` for JAVA and `GroovyPoetSourceGenerator` for GROOVY (`micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator`).\n- `sourcegen-generator-kotlin` registers `KotlinPoetSourceGenerator` for KOTLIN, in its own module.\n- Two bytecode generators also declare JAVA, but I didn't check whether either is on these classpaths.\n\n**Build declarations that decide it**\n- serde-processor has `implementation(libs.micronaut.sourcegen.generator.java)`, but no Kotlin generator (`micronaut-serialization/serde-processor/build.gradle.kts:9-11`).\n- data-processor has `implementation mn.micronaut.sourcegen.generator.java` (`micronaut-data/data-processor/build.gradle:24-25`).\n- data-jpa-metamodel-processor has the same dependency (`micronaut-data/data-jpa-metamodel-processor/build.gradle:30-31`).\n- None of the three declares the Kotlin generator. The Kotlin generator reaches a build only if the user adds it to the `ksp` configuration. `micronaut-serialization/doc-examples/example-kotlin-ksp/build.gradle.kts:15` does this.\n\n**serde-processor: nothing changes**\n- `SerdeSourceGenVisitor.start` returns early for KOTLIN and sets `sourceGenerator = null` before it calls `findByLanguage` (`micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java:86-90`).\n- For Java and Groovy the lookup always succeeds because of the dependency above.\n- The new exception would therefore never fire here.\n- The `sourceGenerator == null` guard in `visitClass` (line 95) becomes dead code.\n\n**data-jpa-metamodel-processor: Kotlin only**\n- `JpaMetamodelProcessorVisitor.visitClass` calls `findByLanguage` only after these checks pass:\n  - the `isEnabled` option;\n  - `supportedClass`;\n  - `jakarta.persistence` being present on the classpath;\n  - the class not already being processed.\n- So under Kotlin without the Kotlin generator, each supported JPA entity class would fail the compilation.\n- The call is inside the `try`. The `IllegalStateException` is caught by `catch (Exception e)` and rethrown as `ProcessingException(element, \"Failed to generate a @<JAKARTA_STATIC_METAMODEL>: <ISE message>\")` (`micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java:109-123`).\n- Java and Groovy are unchanged. Kotlin with the Kotlin generator added is also unchanged.\n\n**data-processor: Kotlin only, if the visitor runs under KSP**\n- `GenerateJakartaDataMetamodelVisitor` only reaches the lookup for classes annotated `@MappedEntity` or `@Embeddable` (or already processed) (`micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:111,119`).\n- The failure would be wrapped the same way, as \"Failed to generate a @<JAKARTA_DATA_STATIC_METAMODEL>: …\" (lines 127-129).\n- I did not establish how this visitor is triggered, because it implements both `TypeElementVisitor<GenerateJakartaDataMetamodel,…>` and `PackageElementVisitor`.\n\n**Side effect**\n- Every caller that currently does `.orElse(null)` and checks for null would also change, including `micronaut-json-schema`'s `SourceGenerator.java:138`.\n\n```json\n{\"repos\":[\"micronaut-sourcegen\",\"micronaut-serialization\",\"micronaut-data\"],\"files\":[\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java\",\"micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java\",\"micronaut-serialization/serde-processor/build.gradle.kts\",\"micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java\",\"micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java\",\"micronaut-data/data-processor/build.gradle\",\"micronaut-data/data-jpa-metamodel-processor/build.gradle\"]}\n```"
+}

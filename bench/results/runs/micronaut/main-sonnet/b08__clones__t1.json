@@ -1,0 +1,54 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b08",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T03:55:12.028Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1107824,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2730,
+      "output": 236,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00039099999999999996
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3587,
+      "cacheRead": 71534,
+      "cacheWrite": 16835,
+      "costUsd": 0.1103914
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 24378,
+  "durationMs": 23618,
+  "durationApiMs": 24132,
+  "numTurns": 12,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 3,
+    "Glob": 1,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A `@TransactionalEventListener` method is deferred by registering a `TransactionSynchronization` on the current transaction. The listener runs only when that transaction reaches the chosen phase. I read the code but didn't run it.\n\n**How the annotation reaches the interceptor**\n- `TransactionalEventListener` is meta-annotated with `@Adapter(ApplicationEventListener.class)`, `@Indexed` and `@TransactionalEventAdvice` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java:70-72`). The adapter makes the method an `ApplicationEventListener`.\n- `TransactionalEventAdvice` is an `@Around` annotation with `@Type(TransactionalEventInterceptor.class)` (`.../interceptor/annotation/TransactionalEventAdvice.java:37-38`). That wires the method to the interceptor.\n\n**Transaction manager and cache** (`.../interceptor/TransactionalEventInterceptor.java`)\n- `intercept` reads `transactionManager` and the phase from the annotation (`:66-69`). The phase defaults to `AFTER_COMMIT`.\n- It resolves a `TransactionOperations` bean through `BeanLocator`, using `Qualifiers.byName(qualifier)` when a qualifier is present (`:72`).\n- The cache is `ConcurrentHashMap<ExecutableMethod, TransactionEventInvocation>` (`:51`, `:65`). Each entry is a record of the manager and the phase (`:119`). The transaction status itself is not cached.\n- I did not establish how the annotation's default `\"\"` qualifier (`TransactionalEventListener.java:90`) is resolved. `stringValue(...).orElse(null)` may return `\"\"`, which would be passed to `Qualifiers.byName(\"\")`.\n\n**Lookup and registration**\n- The interceptor calls `findTransactionStatus()` on that manager (`:77-78`). It then calls `registerSynchronization` with an anonymous `TransactionSynchronization` (`:81`). The method returns `null` immediately, so the listener is not invoked at publish time.\n- `findTransactionStatus()` reads `PropagatedContext` and filters to statuses this manager manages (`.../support/AbstractPropagatedStatusTransactionOperations.java:66-76`).\n\n**Phase mapping** (`TransactionalEventInterceptor.java:83-109`)\n- `BEFORE_COMMIT` runs in `beforeCommit`.\n- `AFTER_COMMIT` runs in `afterCompletion` with status `COMMITTED`. It does not use `afterCommit()`.\n- `AFTER_ROLLBACK` runs in `afterCompletion` with status `ROLLED_BACK`.\n- `AFTER_COMPLETION` runs for `COMMITTED`, `ROLLED_BACK` and any other status, such as `UNKNOWN`.\n\n**Joined outer transaction**\n- When the publisher joined an outer transaction, the status is `DefaultTransactionStatus.ExistingTransactionStatus`. Its `registerSynchronization` delegates to `existingTransaction` (`.../impl/DefaultTransactionStatus.java:213-217`). The listener is therefore bound to the outer transaction and fires when that one completes.\n- The annotation Javadoc says `REQUIRES_NEW` binds to the new inner transaction (`TransactionalEventListener.java:43-45`). I didn't trace that path in code.\n\n**When the callbacks fire** (`.../support/AbstractTransactionOperations.java`)\n- `commitInternal` calls `triggerBeforeCommit()` and then `triggerBeforeCompletion()` (`:419-420`). Only after those does it do the actual commit (`:424-430`).\n- After the commit, it calls `triggerAfterCommit()` and then, in a `finally`, `triggerAfterCompletion(COMMITTED)` (`:455-457`).\n- Rollback calls `triggerAfterCompletion(ROLLED_BACK)` (`:481`). An unknown commit failure gives `UNKNOWN` (`:441`).\n- The trigger methods are in `.../impl/AbstractInternalTransaction.java:80-131`. Synchronizations are kept in a `CopyOnWriteArrayList` sorted with `OrderUtil` (`:146-149`).\n\n**No active transaction**\n- `findTransactionStatus()` is empty, so the event is skipped. The interceptor logs at debug level using the `TransactionalEventListener` logger (`:111-114`). The method is not invoked and nothing is queued.\n\n```json\n{\"repos\": [\"micronaut-data\"], \"files\": [\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalEventInterceptor.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/annotation/TransactionalEventAdvice.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/AbstractInternalTransaction.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/DefaultTransactionStatus.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\"]}\n```"
+}

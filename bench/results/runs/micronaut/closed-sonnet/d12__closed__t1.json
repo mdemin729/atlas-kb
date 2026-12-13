@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-sonnet",
+  "task": "d12",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:36:21.041Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.030344100000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2681,
+      "output": 37,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028660000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 2,
+      "output": 2157,
+      "cacheRead": 1635,
+      "cacheWrite": 2080,
+      "costUsd": 0.0300575
+    }
+  },
+  "firstCallCacheRead": 1635,
+  "wallMs": 15847,
+  "durationMs": 15207,
+  "durationApiMs": 15824,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** I'm answering from memory of these repos, not from the code at the pinned commits. I can't give line numbers or confirm exact Gradle declarations, so every `file:line` below is a path only.\n\n**What breaks**\n- The affected class is `ConstraintExceptionHandler` in micronaut-validation, at `micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java`. I'm fairly confident, but not certain, of that path.\n- It implements `ExceptionHandler<ConstraintViolationException, HttpResponse<?>>`.\n- In `handle(...)` it builds the response with `ErrorContext.builder(request).cause(exception).errorMessages(<sorted, formatted violation strings>).build()`.\n- It then passes that context and a 400 response to `ErrorResponseProcessor.processResponse(...)`.\n- That `errorMessages(List<String>)` call is the one the removal breaks.\n- The fix is to loop over the violations and call `errorMessage(String)` for each.\n\n**Build time**\n- micronaut-validation must see `http-server` types, `ErrorContext` included, to compile that handler. I believe this is an optional or compile-only dependency, but I couldn't establish the exact declaration in the validation module's `build.gradle`.\n- The removal is a source break: the handler stops compiling against the new core.\n\n**Which validation classes use http-server types**\n- As far as I recall, only `ConstraintExceptionHandler`, plus the http-server types it touches (`ErrorContext`, `ErrorResponseProcessor`, `ExceptionHandler`).\n- I couldn't establish whether any other class (for example in the processor or test modules) touches them.\n\n**Runtime with an existing, unrecompiled jar against the changed core**\n- The bean is still created. Its constructor injects `ErrorResponseProcessor`, and that type is unchanged. The JVM resolves the `errorMessages` call lazily, so there is no failure at startup or at bean wiring.\n- Only a request that throws `ConstraintViolationException` reaches `handle(...)` and fails. The call throws `NoSuchMethodError`, and the client would see a 500 instead of a 400.\n- Requests that don't throw a constraint violation, and non-HTTP validation (`Validator`, `@Validated` beans outside HTTP), are unaffected.\n\n**Response today**\n- The handler returns HTTP 400 through `DefaultErrorResponseProcessor`, as `application/json` (a `JsonError`-style body).\n- The body carries the sorted violation messages. I believe a single violation becomes the `message`, and several are listed under `_embedded.errors` with a generic \"Bad Request\" message. I couldn't confirm that exact shape.\n\n```json\n{\"repos\": [\"micronaut-validation\", \"micronaut-core\"], \"files\": [\"micronaut-validation/validation/src/main/java/io/micronaut/validation/exceptions/ConstraintExceptionHandler.java\", \"micronaut-validation/validation/build.gradle\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/ErrorContext.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultErrorResponseProcessor.java\"]}\n```"
+}

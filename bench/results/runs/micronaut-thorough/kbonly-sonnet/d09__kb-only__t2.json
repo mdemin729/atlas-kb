@@ -1,0 +1,60 @@
+{
+  "suite": "micronaut-thorough",
+  "run": "kbonly-sonnet",
+  "task": "d09",
+  "arm": "kb-only",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:39:06.324Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.050446200000000004,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2166,
+      "cacheRead": 38320,
+      "cacheWrite": 6100,
+      "costUsd": 0.049912000000000005
+    },
+    "claude-haiku-5-5": {
+      "input": 2782,
+      "output": 512,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0005342000000000001
+    }
+  },
+  "firstCallCacheRead": 6060,
+  "wallMs": 16857,
+  "durationMs": 16207,
+  "durationApiMs": 18517,
+  "numTurns": 8,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 5,
+    "mcp__atlas__read_page": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** I couldn't confirm the call sites in source. The wikis don't mention `findTransactionStatusInternal`, and I have no code access. The class and module names below come from the wiki. Which methods call it is inferred and unverified.\n\n**What breaks**\n- The only plausible consumer is the **jdbi** module of micronaut-sql, in package `io.micronaut.configuration.jdbi`. The wiki names `MicronautDataTransactionHandler` there, extending `AbstractTransactionHandler` (micronaut-sql/jdbi, `components/query-libraries.md`).\n- I expect it to hold a `DataSourceTransactionManager` from data-tx-jdbc. I expect it to call `findTransactionStatusInternal()` to read the `DefaultTransactionStatus<Connection>`, and so the active JDBC `Connection`.\n- The methods most likely affected are the `TransactionHandler` overrides:\n  - `isInTransaction(Handle)`\n  - `inTransaction(...)`\n  - `begin`, `commit`, `rollback`\n  - `savepoint` and `release`\n  - `getConnection`, if it exists\n- If the method becomes `protected`, `MicronautDataTransactionHandler` can't call it, because it isn't a subclass. It could still call it only if it extends the manager, which I doubt.\n- If the return type becomes plain `TransactionStatus`, the handler can no longer reach the `Connection`.\n- The Jdbi operations that would stop joining a Micronaut `@Transactional` are `Jdbi.withHandle`, `useHandle`, `inTransaction`, `useTransaction` and `Handle.begin`, `commit` and `rollback`. Jdbi would stop seeing the ambient transaction and would open its own connection, or fail.\n\n**How it shows up**\n- micronaut-sql declares data-tx and data-tx-jdbc as `compileOnly` in `jooq/build.gradle` and `jdbi/build.gradle`.\n- A micronaut-data upgrade therefore causes no resolution error in micronaut-sql.\n- The break is a binary-compatibility failure at runtime for users who have data-tx on their classpath. Existing bytecode would throw `NoSuchMethodError` or `IllegalAccessError`. The signature change in the return type causes the same error.\n- Recompiling micronaut-sql against the new micronaut-data would fail to compile in the jdbi module.\n- Wiring tests would fail first, but only if jdbi tests run with data-tx on the classpath. A project without data-tx would see nothing.\n\n**Not affected**\n- **jOOQ:** `MicronautTransactionProvider`, `MicronautTransaction` and `DSLContextFactory` propagate a `TransactionStatus` through `configuration.data()` under `TX_KEY` (jooq/`components/query-libraries.md`). That suggests they use the public `TransactionOperations` API. I haven't verified this.\n- **Hibernate:** `SessionFactory` joins the transaction through the data-tx-hibernate layer, not this method.\n- **Spring adapters:** `SpringTransactionHandler`, `SpringTransactionProvider` and `SpringTransaction` don't use it.\n- **MyBatis:** it uses its own `JdbcTransactionFactory`.\n\n```json\n{\"repos\": [\"micronaut-sql\", \"micronaut-data\"], \"files\": [\"micronaut-sql/jdbi/build.gradle\", \"micronaut-sql/jooq/build.gradle\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/DSLContextFactory.java\"]}\n```"
+}
