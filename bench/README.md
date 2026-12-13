@@ -82,6 +82,29 @@ stopped by `run`. To compare knowledge bases written by different models, genera
 data directory of its own, add a suite per set with its own `source` and `port`, and run the same
 tasks against each.
 
+## Comparing sets of wikis, and auditing their pages
+
+Two more tools, outside `npm run bench`:
+
+```bash
+# the kb-only arm of the same tasks on several stores, paired by task; calls no model
+node bench/compare-stores.ts <suite>/<run> <suite>/<run> [--large <repo,repo>]
+
+# how much of what the pages state the code supports; calls models and costs usage
+node --disable-warning=ExperimentalWarning bench/audit.ts <Atlas data dir> <name> \
+  --extract <model> --verify <model> [--second <model> --second-every 1] [--pages 2] [--claims 8]
+node bench/audit-summary.ts <name>                        # the rates; calls no model
+node --disable-warning=ExperimentalWarning bench/audit-severity.ts <name>   # contradicted claims by weight
+```
+
+The audit takes `architecture.md`, `interfaces.md` and a seeded sample of the other pages of every
+repository knowledge base. One model lists checkable statements of a page without seeing the code;
+another, with read access to the clone and nothing else, says of each whether the code supports it,
+contradicts it or leaves it undecided, and names the file and line. A second verifier measures how
+far a verdict depends on the model that gave it: on the recorded audits two models agreed on the
+rate and on few of the single cases, so read a rate as a range. Records go to `data/audit/<name>/`
+and a step that is recorded is skipped. An audit of 99 pages with two verifiers cost $35 to $40.
+
 ## Scoring
 
 - Without a judge: F1 of the repositories and recall of the evidence files named in the JSON block
