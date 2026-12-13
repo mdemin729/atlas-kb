@@ -1,0 +1,54 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b01",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:00:03.533Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0853646,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2651,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028060000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2869,
+      "cacheRead": 46740,
+      "cacheWrite": 12925,
+      "costUsd": 0.08508399999999999
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 21339,
+  "durationMs": 20638,
+  "durationApiMs": 20104,
+  "numTurns": 7,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 4,
+    "Grep": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A `@Connectable` method gets its connection through `ConnectableInterceptor`, which is bound by `@InterceptorBean(Connectable.class)` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:55`). I read the code but did not run it.\n\n**Choosing the operations bean**\n- `intercept` first asks the optional `ConnectionDataSourceTenantResolver` for a tenant data source name (`ConnectableInterceptor.java:90-95`).\n- A tenant name, if present, overrides the `@Connectable` string value (the data source name). Otherwise the annotation value is used, and if that is empty the name is `null` (`ConnectableInterceptor.java:148`).\n- `InterceptedMethod.resultType()` (the return type) then picks the kind of operations (`ConnectableInterceptor.java:151-173`):\n  - `PUBLISHER` uses `provideReactive(ReactiveStreamsConnectionOperations.class, ds)`. If that bean is also a `ReactorConnectionOperations`, the Mono/Flux variants are used (`ConnectableInterceptor.java:113-120`).\n  - `COMPLETION_STAGE` uses `provideAsync(AsyncConnectionOperations.class, ds)`.\n  - Anything else uses `provideSynchronous(ConnectionOperations.class, ds)` and `operations.execute(definition, c -> context.proceed())` (`ConnectableInterceptor.java:131-134`).\n- `DefaultConnectionOperationsRegistry` does the lookup in `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java:47-94`. A `null` name calls `beanLocator.getBean(type, null)`. A non-null name uses `Qualifiers.byName(ds)`. A missing bean becomes a `ConfigurationException`.\n\n**What is cached, and under which key**\n- The cache is `connectionInvocationMap`, a `ConcurrentHashMap` (`ConnectableInterceptor.java:58`).\n- The key is `TenantExecutableMethod(tenantDataSourceName, target class, ExecutableMethod)` (`ConnectableInterceptor.java:102`, record at `:231`).\n- The value is a `ConnectionInvocation` holding the resolved operations bean, the `ConnectionDefinition` and the method's `AnnotationMetadata`.\n- A cached entry is rebuilt if its stored `AnnotationMetadata` is not the same instance as the current method's (`ConnectableInterceptor.java:105`).\n- The definition comes from `getConnectionDefinition` (`ConnectableInterceptor.java:177-189`). It carries the name `DeclaringType.method`, the `propagation` (default `PROPAGATION_DEFAULT`), the `timeout` in seconds and `readOnly`.\n\n**Propagation**\n`AbstractConnectionOperations.getConnection` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:123-151`) looks for an existing `ConnectionStatus` in the `PropagatedContext`. The lookup is filtered to statuses this instance manages (`:95-101`). The propagation value then decides:\n- `REQUIRED` reuses the existing connection, or opens a new one if there is none.\n- `MANDATORY` reuses the existing connection, or throws `NoConnectionException` if there is none.\n- `REQUIRES_NEW` always opens a new connection. The existing one is not suspended (see the code comment at `:145`).\n- Any other value throws `ConnectionException`.\n\nA new connection is created with `isNew=true` through `openConnection`. A reused one is a new status wrapping the same connection with `isNew=false` (`:173-184`).\n\n**Completion**\n`execute` runs `setupConnection`, applies any `ConnectionCustomizer`s and runs the callback inside `connection.propagate(...)`. It then calls `complete(status)` in a `finally` block (`AbstractConnectionOperations.java:104-118`). `complete` (`:154-171`) works in this order, with each step in a nested `finally`:\n1. `executionComplete` synchronizations run.\n2. `beforeClosed` synchronizations run, only if `isNew`.\n3. `closeConnection` is called, only if `isNew`.\n4. `afterClosed` synchronizations run, only if `isNew`.\n\nThe `isNew` guards are in `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java:114-128`. A reused connection therefore only gets `executionComplete` and is never closed by the inner call.\n\nI did not trace what the reactive and async operations do on completion.\n\n```json\n{\"repos\": [\"micronaut-data\"], \"files\": [\"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java\", \"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java\", \"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java\", \"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java\"]}\n```"
+}

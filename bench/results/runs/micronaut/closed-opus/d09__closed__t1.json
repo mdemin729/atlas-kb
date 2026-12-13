@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-opus",
+  "task": "d09",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:44:20.018Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.07536980000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2756,
+      "output": 32,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00029160000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 2876,
+      "cacheRead": 1711,
+      "cacheWrite": 2151,
+      "costUsd": 0.07507820000000001
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 25436,
+  "durationMs": 24780,
+  "durationApiMs": 25415,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "# Impact on micronaut-sql if `findTransactionStatusInternal()` becomes protected or returns `TransactionStatus`\n\nI have no source access here, so the class and method names below come from memory of this code line. I could not verify line numbers, so I cite paths only. Check every caller with a grep for `findTransactionStatusInternal` across micronaut-sql before acting.\n\n**Where it breaks.** The breakage is in micronaut-sql's Micronaut Data transaction bridges for Jdbi and jOOQ:\n\n- **Jdbi:** `MicronautDataTransactionHandler` (`micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java`). It implements Jdbi's `TransactionHandler`. The methods that need the manager's concrete `DefaultTransactionStatus<Connection>` are the savepoint ones: `savepoint`, `rollbackToSavepoint` and `releaseSavepoint`. Those need the bound JDBC `Connection` or savepoint support, which the plain `TransactionStatus` does not expose. Jdbi calls such as `Handle.savepoint(...)`, `Handle.rollbackToSavepoint(...)` and `Handle.release(...)` stop working.\n- **jOOQ:** the transaction provider bridge (`micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/JooqTransactionProvider.java` or similarly named). Its nested `begin`, which uses savepoints, and its `commit`/`rollback` paths depend on the typed status in the same way. I could not establish exactly which of these methods call `findTransactionStatusInternal()` directly. Verify this.\n\n**Why.** If the method becomes protected, a call from outside the class hierarchy no longer compiles. If it returns plain `TransactionStatus`, access to `getConnection()` and savepoint operations on the typed status is lost.\n\n**How it shows up.** micronaut-sql uses micronaut-data `data-tx` / `data-tx-jdbc` as `compileOnly` or optional dependencies, and the bridge beans are gated with `@Requires(classes = ...)`. That has two consequences:\n\n- micronaut-sql's own build fails only once it is compiled against the new micronaut-data.\n- Users who run a published micronaut-sql jar against the newer micronaut-data see no failure at startup or build time. The failure appears at runtime, only when the code path runs. It is `IllegalAccessError` if the method became protected, or `NoSuchMethodError` if the return type changed, because the return type is part of the JVM method descriptor. Plain begin/commit work until a savepoint or nested transaction is used.\n\n**Not affected:**\n\n- Paths that use only public `TransactionOperations` / `ConnectionOperations<Connection>` APIs:\n  - jOOQ's connection provider obtaining the current connection.\n  - Jdbi handle creation and ordinary `inTransaction`/`useTransaction` via `executeWrite`/`execute`.\n- The JDBC pool modules (Hikari, Tomcat, DBCP, UCP), which only expose `DataSource`. Transaction awareness lives in data-tx-jdbc's `DataSourceTransactionManager` and transaction-aware data source wrappers, not in micronaut-sql.\n- Hibernate/JPA integration, which uses micronaut-data-hibernate's own manager.\n- Jdbi and jOOQ configurations that don't use the Micronaut Data transaction handler.\n\n```json\n{\"repos\": [\"micronaut-data\", \"micronaut-sql\"], \"files\": [\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\", \"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/DefaultTransactionStatus.java\", \"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/JooqTransactionProvider.java\", \"micronaut-sql/jdbi/build.gradle\", \"micronaut-sql/jooq/build.gradle\"]}\n```"
+}

@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-opus",
+  "task": "d11",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:44:34.739Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.077639,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2703,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002848
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 3011,
+      "cacheRead": 1711,
+      "cacheWrite": 2098,
+      "costUsd": 0.0773542
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 26782,
+  "durationMs": 26133,
+  "durationApiMs": 26621,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I don't have the code for these commits in this session, so I could not confirm line numbers or the exact call sites. The paths below are given without lines on purpose. Treat the call-site details as hypotheses to check.\n\n**The change itself**\n\n`micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java` loads `SourceGenerator` implementations through the service loader. `findByLanguage` currently returns `Optional.empty()` when nothing matches. Only two implementations are registered:\n\n- `sourcegen-generator-java` (JavaPoet) for `Language.JAVA`\n- `sourcegen-generator-kotlin` (KotlinPoet) for `Language.KOTLIN`\n\nThere is no Groovy generator. So after the change, `IllegalStateException` is thrown in two cases:\n\n- every Groovy compilation that reaches the call\n- any Java or KSP compilation whose processor classpath lacks the matching generator module\n\n**Effect on the callers**\n\nFrom memory, the callers use the pattern `findByLanguage(context.getLanguage())` followed by `ifPresent(...)` or `orElse(null)` plus an early return. Today that means \"silently skip generation\". After the change, a thrown exception inside a `TypeElementVisitor` usually surfaces as an internal error or an uncaught-exception compile error, not a clean `context.fail(...)` diagnostic.\n\n**Where it would fail:**\n\n- **Groovy sources** (the AST transform path) that contain classes the visitor acts on:\n  - `micronaut-data`: entity classes annotated `@Entity`/`@MappedEntity`, for whichever static-metamodel visitor in `data-jpa-metamodel-processor` (and any sourcegen-backed visitor in `data-processor`) calls `findByLanguage`.\n  - `micronaut-serialization`: classes annotated `@Serdeable` / `@SerdeImport`, if a sourcegen-backed visitor in `serde-processor` handles them. I could not confirm that `serde-processor` calls `findByLanguage` at all at this commit.\n- If the call happens in `start()` or `finish()` rather than `visitClass`, Groovy compilations fail even with no annotated classes. I could not establish which.\n\n**Where nothing changes:**\n\n- Java (javac/APT) and Kotlin (KSP) compilations, as long as `sourcegen-generator-java` or `sourcegen-generator-kotlin` is on the processor path. The lookup succeeds there, so the code never reaches the throw.\n- Compilations in which the visitor never reaches the call, for example no matching annotated classes, assuming the call is per-class.\n\n**Build declarations that decide it**\n\n- `micronaut-data/data-processor/build.gradle`\n- `micronaut-data/data-jpa-metamodel-processor/build.gradle`\n- `micronaut-serialization/serde-processor/build.gradle`\n\nWhat matters is whether these declare `sourcegen-generator-java` (and `-kotlin`) as `api`/`implementation`, or only `sourcegen-generator`. If they declare only `sourcegen-generator`, Java and KSP users break too unless they add a generator to `annotationProcessor`/`ksp` themselves.\n\nThe registrations live in each generator module's `META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator`. The platform BOM (`micronaut-platform/gradle/libs.versions.toml`) only pins the versions.\n\n**Next step:** inspect each `findByLanguage` call site. Then either keep the `Optional` semantics there (for example, catch and skip) or add explicit Groovy guards that call `context.fail`.\n\n```json\n{\"repos\": [\"micronaut-sourcegen\", \"micronaut-data\", \"micronaut-serialization\", \"micronaut-platform\"], \"files\": [\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java\", \"micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator\", \"micronaut-sourcegen/sourcegen-generator-kotlin/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator\", \"micronaut-data/data-processor/build.gradle\", \"micronaut-data/data-jpa-metamodel-processor/build.gradle\", \"micronaut-serialization/serde-processor/build.gradle\", \"micronaut-platform/gradle/libs.versions.toml\"]}\n```"
+}

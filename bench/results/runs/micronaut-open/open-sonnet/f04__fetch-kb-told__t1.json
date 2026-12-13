@@ -1,0 +1,74 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "f04",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:34:01.784Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.11621680000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1701,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001856
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4289,
+      "cacheRead": 88412,
+      "cacheWrite": 16067,
+      "costUsd": 0.1160312
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 28523,
+  "durationMs": 27736,
+  "durationApiMs": 27370,
+  "numTurns": 14,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 5,
+    "Read": 5
+  },
+  "fetched": [
+    "micronaut-redis"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Typed injection works for the top-level (default) client. Named servers choose a codec by name instead. I read the code but didn't run it. I didn't open `AbstractRedisClientFactory` or the guide docs, so the Lettuce-side details there are unchecked.\n\n**Which `RedisCodec` beans are picked up**\n- The only built-in codec is a `@Primary` `RedisCodec<String,String>` (`StringCodec.UTF8`), at `micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisCodecFactory.java:32-36`.\n- To get typed connections, declare your own `RedisCodec<K,V>` bean with no `@Named` and no `@Primary`.\n- Both registrars skip a codec if `isPrimary()` or `getBeanName().isPresent()` (`TopLevelRedisConnectionRegistrar.java:58`, `TopLevelRedisClusterConnectionRegistrar.java:53`). Primary and named codecs are ignored.\n- A codec is also skipped unless it resolves to exactly two type arguments (`TopLevelRedisConnectionRegistrar.java:62`).\n\n**How and when the bean definitions are registered**\n- `TopLevelRedisConnectionRegistrar` and `TopLevelRedisClusterConnectionRegistrar` are `@Context` singletons, so they are created at startup.\n- In `@PostConstruct`, each one loops over the `RedisCodec` definitions. For every qualifying codec it calls `beanContext.registerBeanDefinition` twice, once for `StatefulRedisConnection<K,V>` (or `StatefulRedisClusterConnection<K,V>`) and once for `StatefulRedisPubSubConnection<K,V>` (`TopLevelRedisConnectionRegistrar.java:55-85`).\n- Each registered definition is a `TypedRedisConnectionBeanDefinition`, a singleton runtime definition (`TypedRedisConnectionBeanDefinition.java:71-77`). It is `@Primary` with order -100 (`:55`, `:92-99`). That lets it beat the default connection when the requested type arguments match.\n- The connection itself is created lazily, on first injection (`TopLevelRedisConnectionRegistrar.java:75`).\n\n**Single server, master/replica and `redis.uris` cluster**\n- The standalone registrar requires `DefaultRedisConfiguration` and a missing `redis.uris` property (`TopLevelRedisConnectionRegistrar.java:44,48`).\n  - If a primary URI and replica URIs are both set, it calls `MasterReplica.connect(client, codec, uris)` and applies `readFrom` (`:93-105`).\n  - Otherwise it calls `redisClient.connect(codec)` (`:106`).\n- The cluster registrar requires `redis.uris` (`TopLevelRedisClusterConnectionRegistrar.java:40`).\n  - It gets a `RedisClusterClient` and calls `connect(codec)`, then applies `readFrom` (`:84-88`).\n  - Its pub/sub connection uses `connectPubSub(codec)` (`:97`).\n  - It has no master/replica branch.\n\n**Raw injection**\n- `TypedRedisConnectionBeanDefinition.isCandidateBean` returns false for a raw request of a generic type (`:84-87`).\n- A raw request therefore gets the default `@Primary` `StatefulRedisConnection<K,V>` built with the `String` codec. That bean is in `DefaultRedisClientFactory.java:71-92`, and the cluster equivalent is in `DefaultRedisClusterClientFactory.java:89-96`.\n- The default pub/sub bean is not `@Primary` (`DefaultRedisClientFactory.java:112-116`). I did not trace how a raw pub/sub injection resolves.\n\n**Named servers under `redis.servers`**\n- `NamedRedisClientFactory` creates its beans with `@EachBean(NamedRedisServersConfiguration.class)`.\n- Each server looks up `RedisCodec` by `Qualifiers.byName(config.getName())` and falls back to the `@Primary` codec (`NamedRedisClientFactory.java:86,121`).\n- To give a server its own codec, name the codec bean after the server.\n- Named servers get no typed registrar. I found no per-server typed-connection registration.\n\n**Who closes the connections**\n- The typed connections are closed by their registrar. Each registrar tracks them in `createdConnections` and closes them in `@PreDestroy` (`TopLevelRedisConnectionRegistrar.java:120-126`, `TopLevelRedisClusterConnectionRegistrar.java:102-108`).\n- The default and named connection beans use `@Bean(preDestroy = \"close\")`, so the container closes those (for example `DefaultRedisClientFactory.java:71`, `NamedRedisClientFactory.java:83`).\n\n```json\n{\"repos\":[\"micronaut-redis\"],\"files\":[\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisConnectionRegistrar.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisClusterConnectionRegistrar.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TypedRedisConnectionBeanDefinition.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisCodecFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClusterClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/NamedRedisClientFactory.java\"]}\n```"
+}

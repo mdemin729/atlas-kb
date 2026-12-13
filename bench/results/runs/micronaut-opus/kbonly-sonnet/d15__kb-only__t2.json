@@ -1,0 +1,61 @@
+{
+  "suite": "micronaut-opus",
+  "run": "kbonly-sonnet",
+  "task": "d15",
+  "arm": "kb-only",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T06:00:42.291Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.09559709999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2713,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028080000000000005
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3129,
+      "cacheRead": 54703,
+      "cacheWrite": 14634,
+      "costUsd": 0.09531629999999999
+    }
+  },
+  "firstCallCacheRead": 5990,
+  "wallMs": 20344,
+  "durationMs": 19596,
+  "durationApiMs": 19943,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__search": 3,
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__read_page": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Compile time (micronaut-serialization `serde-processor`, run by micronaut-core's `TypeElementVisitor` machinery)**\n\n1. Annotation mappers and transformers run first. `SerdeableMapper`, `SerializableMapper` and `DeserializableMapper` handle `@Serdeable`. The Jackson, JSON-B, BSON and JAXB mappers normalise their annotations to `@SerdeConfig` metadata. `@Serdeable` is meta-annotated with `@Introspected`, so core's introspection writer also applies.\n2. `SerdeAnnotationVisitor` (`micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/SerdeAnnotationVisitor.java:80`) validates the model and raises `ProcessingException`. It resolves property names. It uses `SimpleSerdeShapeAnalyzer` to record `sourcegen*` eligibility members on `@SerdeConfig`.\n3. `SerdeSourceGenVisitor` (`.../sourcegen/SerdeSourceGenVisitor.java:56`) has `getOrder()` = `IntrospectedTypeElementVisitor.POSITION + 50` (line 222). Higher orders run first, so it runs after `SerdeAnnotationVisitor` and before the introspection is written. It is `ISOLATING`.\n4. The visitor calls `SimpleSerdeShapeAnalyzer.analyze`. The shape picks one of these generators:\n   - Records and constructor beans use `records.*SourceGen`.\n   - Default-constructor beans use `beans.*SourceGen`.\n   - Enums use `enums.*SourceGen`.\n   - Anything else gets no generated serde.\n\n   Kotlin/KSP generation is disabled entirely.\n\n**Naming and metadata**\n- The generated class is `<package>.Serde<LocalName>Serializer` or `...Deserializer`. Nested-class separators become `_` (`SerdeSourceGenClassNaming.java:40`).\n- It is annotated `@Prototype`, `@Internal` and `@Generated`. It is also `@Secondary` when properties are accessed through fields (`BeanSerializerSourceGen.java:204-241`).\n- Its constructor takes `@Parameter` context and argument values.\n- Duplicate names within one compilation are skipped via `writtenGeneratedClassNames`.\n\n**Source and compilation (micronaut-sourcegen)**\n- The visitor builds a backend-neutral `ClassDef`. It gets the generator from `SourceGenerators.findByLanguage` (`SourceGenerators.java:54`). It then calls `SourceGenerator.write(def, context, element)` (`SourceGenerator.java:58-82`).\n- For Java, `JavaPoetSourceGenerator` renders the `ClassDef` into a `.java` file through `visitGeneratedSourceFile`, with the originating element attached. javac compiles that file in a later round. Micronaut's bean-definition processing then sees the `@Prototype` class and writes its `BeanDefinition`.\n- I did not establish the exact `ClassDef` construction code inside the `*SourceGen` classes.\n\n**Runtime (`serde-support`, `serde-api`)**\n- `DefaultSerdeRegistry` (`serde-support/.../DefaultSerdeRegistry.java:73`) collects all `Serializer` and `Deserializer` bean definitions from the `BeanContext` (lines 144-174). This is how the generated class is found.\n- A bean whose constructor takes runtime arguments counts as a \"specific\" serde. It is created per `createSpecific` through `SpecificBeanSerializer` or `SpecificBeanDeserializer` (lines 439-455, 565-610).\n- Specific serdes only match the exact declared type (line 369).\n- Results are cached per `TypeKey`. `lastChanceResolve` breaks ties between candidates (lines 457-492).\n\n**When the generated serde is bypassed in favour of `ObjectSerializer` / `ObjectDeserializer`**\n- No eligible shape at compile time. The fallback reasons are `UNWRAPPED`, `ANY_GETTER`, `ANY_SETTER`, `INCLUDE`, `PROPERTY_ORDER`, `SUBTYPED`, `COMPLEX_CREATOR`, `COMPLEX_ENUM`, `UNSUPPORTED_ANNOTATIONS`, `SOURCEGEN_SKIPPED` and `UNSUPPORTED_SHAPE`. Kotlin types also always take this path.\n- A subtype or supertype lookup, because matching is exact-type only.\n- A `SerdeDeserializationPreInstantiateCallback` bean exists. The registry then drops specific deserializers (`DefaultSerdeRegistry.java:80-83`, `286-288`).\n- `disableGeneratedSerializer()` / `disableGeneratedDeserializer()` set the `DISABLE_GENERATED_*` format features (`DeserializationConfiguration.java:307`). I did not trace where the generated code checks them.\n\n```json\n{\"repos\": [\"micronaut-serialization\", \"micronaut-sourcegen\", \"micronaut-core\"], \"files\": [\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/SerdeAnnotationVisitor.java\", \"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java\", \"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenClassNaming.java\", \"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/beans/BeanSerializerSourceGen.java\", \"micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java\", \"micronaut-serialization/serde-api/src/main/java/io/micronaut/serde/config/DeserializationConfiguration.java\", \"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java\", \"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerator.java\"]}\n```"
+}

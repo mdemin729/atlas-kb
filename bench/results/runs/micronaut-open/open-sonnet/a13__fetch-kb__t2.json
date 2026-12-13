@@ -1,0 +1,73 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "a13",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:32:39.507Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1256629,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1631,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001731
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4457,
+      "cacheRead": 79478,
+      "cacheWrite": 18236,
+      "costUsd": 0.1254898
+    }
+  },
+  "firstCallCacheRead": 6646,
+  "wallMs": 56433,
+  "durationMs": 55503,
+  "durationApiMs": 29313,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "Grep": 7,
+    "mcp__workspace__fetch_repository": 1,
+    "Read": 5
+  },
+  "fetched": [
+    "micronaut-core"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The default sits in one field, and the change to it is small. The effort is in the tests that assert on the list shape.\n\n**Where the default is defined and how it reaches the server**\n- `micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/JacksonConfiguration.java:102` has `alwaysSerializeErrorsAsList = true`. This is the only place to change. The getter is at line 188 and the setter at line 477.\n- The class is `@ConfigurationProperties(\"jackson\")` and implements `JsonConfiguration` (lines 58 and 66). The property is therefore `jackson.always-serialize-errors-as-list`.\n- `micronaut-core/json-core/src/main/java/io/micronaut/json/JsonConfiguration.java:34` declares `isAlwaysSerializeErrorsAsList()`. It is the only link between the server and the Jackson module, because `http-server` depends on the interface, not on `JacksonConfiguration`.\n- The interface has no default value of its own. Its javadoc already describes the `false` behaviour, so it needs no change.\n\n**Readers of the flag**\n- `micronaut-core/http-server/.../exceptions/response/DefaultJsonErrorResponseBodyProvider.java:41-50` is the main one. The constructor reads the flag once, at bean creation.\n  - With exactly one error and the flag off, it builds `new JsonError(message)` and sets the path (lines 50-53). This is the behaviour you want.\n  - Otherwise it builds the `_embedded.errors` list (lines 55-60).\n  - Its code needs no edit. It is only active when no other `JsonErrorResponseBodyProvider` bean exists (`@Requires(missingBeans)`).\n- `micronaut-core/http-server/.../HateoasErrorResponseProcessor.java:40-52` has the same logic, read in its constructor. It is deprecated for removal, so check whether it is still used.\n- `micronaut-core/jackson-databind/.../serialize/OptionalValuesSerializer.java:43,48,69` reads the flag in the constructor.\n  - The no-argument constructor hardcodes `false`.\n  - The injected constructor uses the configured value.\n  - A one-element list is unwrapped unless the element is a `JsonError` and the flag is on. This is the Jackson-side read, and it only affects `OptionalMultiValues`.\n  - With the new default, both constructors behave the same.\n\n**Tests affected**\nMany tests assert on the list shape, so they will break. The assertions are mostly `_embedded.errors[0].message`, plus some literal JSON strings. They would need to assert on the top-level `message` and `path` instead. I counted about 60 occurrences, and they fall into these groups:\n- `micronaut-core/http-server-netty`:\n  - `errors/ErrorSpec`\n  - `errors/HttpStatusExceptionSpec`\n  - `errors/ErrorMissingArgumentSpec`\n  - `errors/CustomErrorUnsatisfiedRouteSpec`\n  - `errors/MalformedUriSpec` (literal JSON, line 86)\n  - `MaxRequestSizeSpec`\n  - `binding/DefaultJsonErrorHandlingSpec`\n  - `binding/JsonBodyBindingSpec`\n  - `types/FileTypeHandlerSpec` (literal JSON, line 199)\n  - `VersioningNotMatchSpec`\n  - `FormLimitTest` (literal JSON, lines 63 and 107)\n- `micronaut-core/http-client`:\n  - `ServerErrorSpec`\n  - the retry and circuit-breaker specs\n  - `HttpGetSpec`, `HttpPostSpec`, `HttpPutSpec` and `HttpHeadSpec`\n  - `OctetStreamSpec`\n  - `ClientTimeoutSpec`\n  - `RequestBeanSpec`\n  - `StreamPostSpec`\n  - `BookControllerTest`\n- `micronaut-core/management`: `LoggersEndpointSpec`.\n- `micronaut-core/test-suite`, `test-suite-groovy` and `test-suite-kotlin`: the upload, proxy, exception-handler and shopping-cart specs. I did not check the Kotlin spec's assertions.\n- `micronaut-core/http-server-tck/src/main/java/.../hateoas/JsonErrorSerdeTest.java:42,75` expects the embedded list. Other server modules, such as servlet, may run this TCK test.\n\n**Not established**\n- I did not check other repositories, such as `micronaut-servlet`, `micronaut-validation` and `micronaut-security`. They may also assert on `_embedded.errors` or run the TCK.\n- I did not look for documentation or configuration reference files that state the default.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/JacksonConfiguration.java\", \"micronaut-core/json-core/src/main/java/io/micronaut/json/JsonConfiguration.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultJsonErrorResponseBodyProvider.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/HateoasErrorResponseProcessor.java\", \"micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/serialize/OptionalValuesSerializer.java\", \"micronaut-core/http-server-tck/src/main/java/io/micronaut/http/server/tck/tests/hateoas/JsonErrorSerdeTest.java\", \"micronaut-core/http-server-netty/src/test/groovy/io/micronaut/http/server/netty/errors/ErrorSpec.groovy\", \"micronaut-core/http-server-netty/src/test/groovy/io/micronaut/http/server/netty/errors/MalformedUriSpec.groovy\"]}\n```"
+}

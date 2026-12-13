@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-opus",
+  "task": "e08",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:45:56.364Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10274889999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2687,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028270000000000004
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 4273,
+      "cacheRead": 1711,
+      "cacheWrite": 2082,
+      "costUsd": 0.1024662
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 36880,
+  "durationMs": 36299,
+  "durationApiMs": 36750,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** I can't see the code at these commits, so line numbers are not given. Names and file paths are from memory of micronaut-tracing 6.x/7.x and core 4.x. Check them before you act on them.\n\n**Which requests.** `OpenTelemetryServerFilter` is declared `@Filter(SERVER_PATH)`. `SERVER_PATH` is roughly `${tracing.http.server.path:/**}`, so it matches every server path by default. Core matches it through `HttpFilterResolver` / `DefaultFilterRoute` using ANT patterns. Paths matched by the configured exclusion predicate (`tracing.opentelemetry.http.exclusions`) skip tracing and go straight to `chain.proceed(request)`.\n\n**Order.** `getOrder()` returns `ServerFilterPhase.TRACING.order()`. In core's `ServerFilterPhase`, lower values run first (outermost):\n- `METRICS` (micrometer's `ServerRequestMeterRegistryFilter`) runs before tracing.\n- `TRACING` comes next.\n- `SESSION` (session's `HttpSessionFilter`) and `SECURITY` (security's `SecurityFilter`) run after it.\n\nSo the span wraps session handling and security rejections, and metrics wraps the span.\n\n**How core runs `doFilter`.** In core 4, `RequestLifecycle` builds a `FilterRunner`. Each `HttpServerFilter` is adapted to a `GenericHttpFilter.AroundLegacy`. The runner calls `doFilter(request, chain)` and subscribes to the returned publisher. `chain.proceed` advances to the next filter and finally to route execution.\n\n**Starting the span.** The filter:\n1. Takes `Context.current()` as the parent.\n2. Checks `instrumenter.shouldStart(parent, request)`.\n3. Calls `instrumenter.start(...)`. The `Instrumenter` is built from the HTTP server attribute extractors, and incoming headers are extracted via a `TextMapGetter`.\n4. Calls `chain.proceed` inside a `PropagatedContext` scope that adds `OpenTelemetryPropagationContext(context)`. This keeps the span current for downstream filters, the controller and reactive continuations.\n\n**Deciding the request failed.** The response publisher is mapped to `instrumenter.end(context, request, response, error)`:\n- **Handled exceptions:** core's error handling (`RequestLifecycle` / `RouteExecutor`, which run exception handlers and build default error responses) stores the original throwable on the response as `HttpAttributes.EXCEPTION`. The filter reads that attribute and passes it as `error`.\n- **Unhandled errors:** a publisher error ends the span with that throwable.\n- **Status:** a 5xx status marks the span as an error through the HTTP span status extractor.\n\nI could not confirm whether these commits use `HttpAttributes.EXCEPTION` or a newer replacement for that attribute.\n\n**Avoiding a second span.** On entry the filter checks a request attribute, `OpenTelemetryServerFilter.class.getName() + \"-applied\"`. If it is already set, and a `\"-continue\"` attribute is not, the filter just proceeds. Otherwise it sets `APPLIED` before starting the span. This covers re-dispatch of the same request, such as error routes and forwarding. I could not establish exactly who sets `CONTINUE`.\n\n```json\n{\"repos\": [\"micronaut-tracing\", \"micronaut-core\", \"micronaut-micrometer\", \"micronaut-session\", \"micronaut-security\"], \"files\": [\"micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java\", \"micronaut-core/http/src/main/java/io/micronaut/http/filter/HttpServerFilter.java\", \"micronaut-core/http/src/main/java/io/micronaut/http/filter/ServerFilterPhase.java\", \"micronaut-core/http/src/main/java/io/micronaut/http/filter/FilterRunner.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java\", \"micronaut-micrometer/micrometer-core/src/main/java/io/micronaut/configuration/metrics/binder/web/ServerRequestMeterRegistryFilter.java\", \"micronaut-session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java\", \"micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java\"]}\n```"
+}

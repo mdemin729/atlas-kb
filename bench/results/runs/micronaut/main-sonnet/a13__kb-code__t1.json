@@ -1,0 +1,64 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "a13",
+  "arm": "kb-code",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T03:59:40.200Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0889434,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2714,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002824
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2844,
+      "cacheRead": 46010,
+      "cacheWrite": 13900,
+      "costUsd": 0.088661
+    }
+  },
+  "firstCallCacheRead": 4527,
+  "wallMs": 30307,
+  "durationMs": 29526,
+  "durationApiMs": 21159,
+  "numTurns": 6,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__search_code": 2,
+    "mcp__atlas__read_file": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The default is defined in `micronaut-core`'s Jackson module and reaches the HTTP server through `JsonConfiguration`. The server checks it in two classes and Jackson checks it in one. I read these classes at the commit. I did not read any of the affected tests in full, and I did not find a config-property doc or a test that sets the flag.\n\n**Where the default lives and how it reaches the server**\n- `micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/JacksonConfiguration.java:102` sets `alwaysSerializeErrorsAsList = true`. This is the single line to change to `false`.\n  - The getter is at line 188 and the setter at line 477. The setter's Javadoc at line 472 already says \"defaults to false\", so it is stale today. Fix it or leave it, but it will be correct after the change.\n  - The class implements `JsonConfiguration`.\n- `micronaut-core/json-core/src/main/java/io/micronaut/json/JsonConfiguration.java:34` declares `isAlwaysSerializeErrorsAsList()`. The server depends on this interface, not on Jackson.\n\n**Readers of the flag**\n- `micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultJsonErrorResponseBodyProvider.java:41-42` reads the flag once in the constructor. `body()` at line 50 uses it when there is exactly one error. With the flag off, the body is `new JsonError(message)` plus `path`. With the flag on, it is `reason` plus `_embedded.errors`.\n  - This provider only exists when no other `JsonErrorResponseBodyProvider` bean is defined (`@Requires(missingBeans)`, line 37).\n- `micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/HateoasErrorResponseProcessor.java:41` reads the flag in its constructor. The check at line 52 has the same shape as in the provider. I did not read the rest of this class.\n- `micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/serialize/OptionalValuesSerializer.java:47-48` reads the flag in the injected constructor. At line 69 it unwraps a single-element `OptionalMultiValues` list if the element is not a `JsonError` or if the flag is off. The no-arg constructor at line 43 hard-codes `false`.\n  - Because of that, flipping the default only changes the injected path.\n  - Any single-element `_embedded.errors` that survives to this serializer will now be written as an object.\n\nAll three read the flag once, at bean construction, so the value is fixed at startup.\n\n**Affected tests**\nMany tests assert `_embedded.errors[0]` and will break. In the grep results I found these (the grep output was capped at 80 matches, so the list may be incomplete):\n- `micronaut-core/http-client/src/test/groovy/io/micronaut/http/client/` has many specs. They include `HttpGetSpec`, `HttpHeadSpec`, `HttpPostSpec`, `HttpPutSpec`, `ServerErrorSpec`, `OctetStreamSpec`, `ClientTimeoutSpec`, `aop/RequestBeanSpec`, `stream/StreamPostSpec` and the `retry/*` specs.\n- `micronaut-core/http-server-netty/src/test/groovy/io/micronaut/http/server/netty/MaxRequestSizeSpec.groovy` and `micronaut-core/http-server-netty/src/test/groovy/io/micronaut/web/router/version/VersioningNotMatchSpec.groovy`.\n- `micronaut-core/http-server-netty/src/test/java/io/micronaut/http/server/netty/FormLimitTest.java:63,107` compares the full JSON string, including `_embedded`.\n- `micronaut-core/management/src/test/groovy/io/micronaut/management/endpoint/loggers/LoggersEndpointSpec.groovy:188,203`.\n- `micronaut-core/test-suite/` contains `upload/UploadSpec.groovy`, `HttpAccessLogger.groovy`, `docs/server/exception/ExceptionHandlerSpec.java`, `docs/server/upload/UploadControllerSpec.java` and `json/bind/JsonPropertyBeanIntrospectionTest.java` (lines 831 and 853).\n- `micronaut-core/test-suite-groovy/` has `ExceptionHandlerSpec.groovy` and `UploadSpec.groovy`.\n\nThe expected shape for these tests becomes top-level `message` and `path`.\n\nOther repositories such as `micronaut-security` and `micronaut-openapi` may also assert this shape. I did not check them.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/JacksonConfiguration.java\", \"micronaut-core/json-core/src/main/java/io/micronaut/json/JsonConfiguration.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/DefaultJsonErrorResponseBodyProvider.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/exceptions/response/HateoasErrorResponseProcessor.java\", \"micronaut-core/jackson-databind/src/main/java/io/micronaut/jackson/serialize/OptionalValuesSerializer.java\", \"micronaut-core/http-server-netty/src/test/java/io/micronaut/http/server/netty/FormLimitTest.java\", \"micronaut-core/http-server-netty/src/test/groovy/io/micronaut/http/server/netty/MaxRequestSizeSpec.groovy\", \"micronaut-core/test-suite/src/test/java/io/micronaut/json/bind/JsonPropertyBeanIntrospectionTest.java\"]}\n```"
+}

@@ -1,0 +1,60 @@
+{
+  "suite": "micronaut-opus",
+  "run": "kbonly-sonnet",
+  "task": "d09",
+  "arm": "kb-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:50:41.266Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0677219,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2782,
+      "output": 35,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00029570000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2120,
+      "cacheRead": 32582,
+      "cacheWrite": 10738,
+      "costUsd": 0.06742619999999999
+    }
+  },
+  "firstCallCacheRead": 5290,
+  "wallMs": 15679,
+  "durationMs": 14881,
+  "durationApiMs": 15472,
+  "numTurns": 7,
+  "modelCalls": 4,
+  "toolCalls": {
+    "mcp__atlas__search": 4,
+    "mcp__atlas__read_page": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat.** I could not confirm any of the following from source:\n- the exact body of `findTransactionStatusInternal()`;\n- which `micronaut-sql` methods call it;\n- whether the `micronaut-sql` code uses it directly or reaches it through another `DataSourceTransactionManager` or `TransactionOperations` method.\n\nThe class and bean wiring below does come from the module descriptions. The method-level mapping is inference.\n\n**What breaks.** The damage is in micronaut-sql's two data-tx-jdbc bridges. Both are bound with `@EachBean(DataSourceTransactionManager.class)`.\n\n- **jOOQ (`jooq` module).**\n  - Class: `micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java`.\n  - Methods: `begin`, `commit` and `rollback`.\n  - These store the Micronaut status under the context key `io.micronaut.transaction` and pass it back to `tm.commit(status)` or `tm.rollback(status)`.\n  - Likely failure: if they read the current status through `findTransactionStatusInternal()` or rely on its `DefaultTransactionStatus<Connection>` type, a protected method or a plain `TransactionStatus` return type fails to compile.\n  - Also affected: `DSLContextFactory.java`, whose `DSLContext.transaction(...)` and `transactionResult(...)` overrides call `status.propagate(...)` when the configuration carries that status.\n  - Operations that stop working: `dsl.transaction(...)` and `dsl.transactionResult(...)`. They would no longer join or propagate into the Micronaut transaction. Repositories called inside the lambda would then not share the same connection.\n- **Jdbi (`jdbi` module).**\n  - Class: `micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java`.\n  - Methods: begin, commit and rollback, the isolation-level handling, and the savepoint methods.\n  - Operations that stop working: `jdbi.inTransaction`, `useTransaction` and `Handle.begin/commit/rollback`, plus isolation and savepoint calls. The handler needs the status and the `Connection` that the typed return value provides.\n\n**How it shows up.**\n- `jooq` and `jdbi` consume `micronaut-data-tx` and `micronaut-data-tx-jdbc` as optional `compileOnly` bridges (`micronaut-sql/jooq/build.gradle`, `micronaut-sql/jdbi/build.gradle`).\n- A micronaut-sql build against the new micronaut-data BOM or version would fail at compile time. Expect \"has protected access\" errors or incompatible-type errors.\n- Alternatively, a previously compiled micronaut-sql against a newer micronaut-data fails at runtime with `IllegalAccessError` or `NoSuchMethodError`.\n- Because the dependency is optional, applications that don't have data-tx-jdbc on the classpath see nothing. Only users who do have it would be hit. The `txTest` source set in `jooq` would likely catch it.\n\n**Not affected.**\n- Spring bridges: `spring.SpringTransactionProvider`, `SpringTransactionHandler` and `JooqExceptionTranslatorProvider`. They use Spring's `PlatformTransactionManager`.\n- MyBatis: `MyBatisFactory` uses `JdbcTransactionFactory` and has no data-tx link.\n- `hibernate-jpa`, which uses data-tx-hibernate. `HibernateTransactionManager` replaces `DataSourceTransactionManager`, so the JDBC-typed method isn't used there. I did not verify this.\n- The pool and DataSource modules.\n\n```json\n{\"repos\": [\"micronaut-sql\", \"micronaut-data\"], \"files\": [\"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/DSLContextFactory.java\", \"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\", \"micronaut-sql/jooq/build.gradle\", \"micronaut-sql/jdbi/build.gradle\"]}\n```"
+}

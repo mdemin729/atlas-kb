@@ -1,0 +1,73 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "b13",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:10:35.306Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.12579669999999998,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3561,
+      "cacheRead": 70821,
+      "cacheWrite": 20691,
+      "costUsd": 0.1254841
+    },
+    "claude-haiku-5-5": {
+      "input": 1731,
+      "output": 279,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003126
+    }
+  },
+  "firstCallCacheRead": 6746,
+  "wallMs": 33631,
+  "durationMs": 32964,
+  "durationApiMs": 25923,
+  "numTurns": 11,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 4,
+    "Read": 4
+  },
+  "fetched": [
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "To change the default priority and restore the session's previous `txn_priority`, you need to edit three files in `micronaut-data`. A fourth, `OracleTransactional.java`, needs a decision on how \"no priority\" is represented. I did not trace the Oracle-side way to read the current `txn_priority`. That's the main open question.\n\n**What changes and why**\n- `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:168` declares `Priority priority() default Priority.HIGH`. This is the annotation default.\n- `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:85-87` is a second hard-coded HIGH. When the attribute is absent, `.orElse(Priority.HIGH)` still stores `ORACLE_PRIORITY` in the definition. Both defaults must change together.\n  - If \"no priority given\" should mean \"don't touch the session\", don't put the property when the value is missing. Both listeners already return early when `containsKey(ORACLE_PRIORITY)` is false.\n  - An annotation enum can't default to null. You'd need a new sentinel such as `DEFAULT`/`NONE`, which `getOraclePriority` would have to handle.\n- `micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java` is the JDBC listener.\n  - It applies the priority in `afterBegin` (line 51), once the transaction has begun and the connection is available.\n  - It resets in a `ConnectionSynchronization.executionComplete()` (lines 66-71).\n  - `resetOracleTxnPriority` (lines 85-92) hard-codes `\"HIGH\"`. Before `applyOracleTxnPriority` (lines 80-83), read the current value and capture it in the synchronization.\n- `micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java` is the R2DBC listener.\n  - It applies the priority in `beforeBegin` (line 55), before the transaction starts.\n  - It resets through `registerOracleTxnPriorityReset` (lines 119-145). That registers `ReactiveConnectionSynchronization.onComplete`, `onError` and `onCancel`. If the status isn't reactive, it falls back to `executionComplete`, which calls `.block()`.\n  - `resetOracleTxnPriority` (lines 91-98) also hard-codes `\"HIGH\"`. Capture the previous value reactively before applying.\n\n**Related code to keep consistent**\n- **String parsing:** `TransactionUtil.getOraclePriority` (lines 104-116) accepts a `Priority`, a `String` or any `Enum`. `parseOraclePriority` (lines 199-203) trims, upper-cases and throws `CannotCreateTransactionException` on bad input. Any new sentinel must go through here.\n- **Rollback detection:** this is independent of the default and needs no change.\n  - `TransactionUtil.isOraclePriorityRollback` (lines 124-155) checks ORA-63300/63302.\n  - It is used by `DataSourceTransactionManager.java:267-271` (JDBC) and `DefaultR2dbcReactorTransactionOperations.java:128-147` (R2DBC).\n  - It feeds `AbstractTransactionOperations.java:322-383` and `AbstractReactorTransactionOperations.java:455-462`.\n- **When the listeners exist:**\n  - The JDBC listener is `@Singleton` and `@Requires(classes = OracleConnection.class)`.\n  - The R2DBC listener is `@Singleton` and `@Requires(classes = OracleR2dbcOptions.class)`.\n  - Both also require the product name to be \"ORACLE\" and the property to be present.\n  - Both treat ORA-02248 as \"unsupported\". Apply returns false, so no reset is registered. The new read-previous step must tolerate this too.\n- **Tests:** the existing tests, such as `data-tx/src/test/java/io/micronaut/transaction/TxSpec.java`, may assert HIGH. I did not check them.\n\n```json\n{\"repos\":[\"micronaut-data\"],\"files\":[\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractReactorTransactionOperations.java\"]}\n```"
+}

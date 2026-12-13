@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f09",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:38:25.922Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.041971,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2686,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028010000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 6,
+      "output": 1739,
+      "cacheRead": 25289,
+      "cacheWrite": 5440,
+      "costUsd": 0.0416909
+    }
+  },
+  "firstCallCacheRead": 8226,
+  "wallMs": 12970,
+  "durationMs": 12132,
+  "durationApiMs": 12458,
+  "numTurns": 6,
+  "modelCalls": 3,
+  "toolCalls": {
+    "Grep": 1,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Granularity**\n- **JUnit 5:** detection runs per test class. `JupiterLeakPresenceExtension` creates a `LeakPresenceDetector.ResourceScope` in `beforeAll` (`micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java:55-64`). It closes the scope in `afterAll` (`:97-102`), so every resource must be released by then. The class Javadoc (`:28-31`) says method-level detection isn't possible, because parameterized tests keep resources across methods.\n- **Thread handling:** `beforeEach` re-sets the class scope on the current thread's thread-local (`:67-85`), and `afterEach` restores the previous scope (`:88-94`).\n- **Spock:** detection runs per spec. `SpockLeakPresenceExtension.visitSpec` creates the scope in a shared-initializer interceptor (`SpockLeakPresenceExtension.java:29-32`). The cleanup-spec interceptor removes it from the thread-local and closes it (`:33-38`).\n\n**How Netty picks up Micronaut's detector**\nBoth extensions call `WithTransferableScope.init()` in a static initializer (`JupiterLeakPresenceExtension.java:50-52`, `SpockLeakPresenceExtension.java:23-25`). That sets the system property `io.netty.customResourceLeakDetector` to `WithTransferableScope`'s class name (`WithTransferableScope.java:41-43`). The extensions are registered through `META-INF/services` files for the JUnit `Extension` and Spock `IGlobalExtension`.\n\n`WithTransferableScope<T>` extends Netty's `LeakPresenceDetector<T>`. It has the `(Class<?>, int)` and `(Class<?>, int, long)` constructors, and both ignore the extra arguments and call `super(resourceType)` (`:31-39`). I did not look at Netty's side, so I can't confirm from here exactly how Netty reads the property and instantiates the class. I'm assuming it does so reflectively through those constructors.\n\n**Wait before closing**\n`closeWithGracePeriod` polls `scope.hasOpenResources()` every 100 ms, for at most 5 seconds. It then calls `scope.close()` whether or not resources are still open (`WithTransferableScope.java:45-53`). The comment says this is because many tests call `loop.shutdownGracefully` without waiting. What `close()` does with leftover resources is Netty's behavior, and I didn't verify it.\n\n**Allocation on a thread with no scope**\n`currentScope()` reads the `SCOPE` `InheritableThreadLocal`. If it is null, it throws `OutOfMemoryError(\"Resource created outside test?\")` (`:55-63`). The code comment says Netty treats OOM specially. It doesn't swallow the error as an ordinary exception, but I didn't check how Netty handles it beyond that.\n\nBecause the thread-local is inheritable, threads created inside a test inherit its scope. Event loops are an example. Threads that already existed and weren't created from a scoped thread have no scope, so they hit this error.\n\n```json\n{\"repos\": [\"micronaut-test\"], \"files\": [\"micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/WithTransferableScope.java\", \"micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/JupiterLeakPresenceExtension.java\", \"micronaut-test/test-netty-leak/src/main/java/io/micronaut/test/leak/SpockLeakPresenceExtension.java\", \"micronaut-test/test-netty-leak/build.gradle.kts\"]}\n```"
+}

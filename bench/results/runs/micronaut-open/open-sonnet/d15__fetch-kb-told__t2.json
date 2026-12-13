@@ -1,0 +1,76 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "d15",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:49:44.544Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2023508,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1713,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001858
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5863,
+      "cacheRead": 159550,
+      "cacheWrite": 31886,
+      "costUsd": 0.202165
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 40436,
+  "durationMs": 39724,
+  "durationApiMs": 36153,
+  "numTurns": 21,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__atlas__search": 1,
+    "mcp__atlas__read_page": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Read": 8,
+    "Grep": 7
+  },
+  "fetched": [
+    "micronaut-serialization",
+    "micronaut-sourcegen"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A `@Serdeable` class gets a generated serde only if it is \"simple\" enough, and the generated class reaches the registry as an ordinary `@Prototype` bean. I did not confirm how the framework's bean processor handles the generated source (the second-round compile). I also did not find where the recorded `SOURCEGEN_*` metadata is read back at runtime. It is not read in `serde-support/src/main`.\n\n**Compile time (micronaut-serialization, `serde-processor`)**\n1. Visitors run from the highest order to the lowest. `SerdeAnnotationVisitor` has order `IntrospectedTypeElementVisitor.POSITION + 100` (`SerdeAnnotationVisitor.java:1933`). `SerdeSourceGenVisitor` has `POSITION + 50` (`SerdeSourceGenVisitor.java:223`). The introspection writer runs after both.\n2. Annotation mappers translate Jackson, JSON-B and similar annotations into `SerdeConfig` before either visitor, per the wiki. I did not check the mapper code.\n3. `SerdeAnnotationVisitor.applySourceGenDecision` (`:1141`) runs `SimpleSerdeShapeAnalyzer` and annotates the class with `SerdeConfig` members:\n   - `SOURCEGEN_SHAPE`\n   - `SOURCEGEN_SERIALIZER_ELIGIBLE` and `SOURCEGEN_DESERIALIZER_ELIGIBLE`\n   - the fallback reasons\n   - `SOURCEGEN_SERIALIZER_CLASS` and `SOURCEGEN_DESERIALIZER_CLASS`\n4. `@SerdeableGenerated(required=true)` turns an ineligible class into a `ProcessingException` (`:1167`).\n5. `SerdeSourceGenVisitor.visitClass` (`:94`) skips the class if `sourceGenerator` is null, or if the element is private, primitive or an array. It builds a `ClassDef` via the `generate` method (`:122`), using record, bean or enum generators chosen by shape kind.\n6. The name is `<package>.Serde<Name>Serializer` or `…Deserializer`. Dots and `$` in the local name become `_` (`SerdeSourceGenClassNaming.java:40-49`).\n\n**Sourcegen (micronaut-sourcegen)**\n- `SourceGenerators.findByLanguage` picks the generator. `SourceGenerator.write` (`sourcegen-generator/.../SourceGenerator.java:71`) marks the definition as generated. It then calls `context.visitGeneratedSourceFile` and `write(def, writer)`.\n- `JavaPoetSourceGenerator` renders the `ClassDef` through JavaPoet's `JavaFile.writeTo` (`JavaPoetSourceGenerator.java:259-260`).\n- The generated class is `@Prototype @Internal @Generated`. It is `@Secondary` when it uses field access (`BeanSerializerSourceGen.java:204-241`). The bean processor then treats it as a normal bean.\n\n**Runtime (`serde-support`)**\n- `DefaultSerdeRegistry` collects `Serializer` and `Deserializer` bean definitions in its constructor (`:126`).\n- Generated serdes have a `(EncoderContext, Argument)` constructor, which marks them as \"specific\". They are instantiated through `SpecificBeanSerializer` and `SpecificBeanDeserializer` (`:353-355`, `:301-302`).\n\n**When the runtime `ObjectSerializer` or `ObjectDeserializer` is used instead**\n- The class was not eligible, so nothing was generated.\n- The language is Kotlin (`SerdeSourceGenVisitor.java:86`).\n- No bean definition matches. The lookup falls back to `objectSerializer` or `objectDeserializer` (`DefaultSerdeRegistry.java:365`, `:313`).\n- A generated serde is used only for its exact type, never for a supertype or subtype (`:376-437`).\n- A hand-written serde declared for exactly that type replaces the generated one (`:405`).\n- A `SerdeDeserializationPreInstantiateCallback` bean is present. Generated deserializers are then dropped (`:286-287`), but generated serializers are not.\n\n```json\n{\"repos\":[\"micronaut-serialization\",\"micronaut-sourcegen\"],\"files\":[\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/SerdeAnnotationVisitor.java\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenClassNaming.java\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/beans/BeanSerializerSourceGen.java\",\"micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java\",\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerator.java\",\"micronaut-sourcegen/sourcegen-generator-java/src/main/java/io/micronaut/sourcegen/JavaPoetSourceGenerator.java\"]}\n```"
+}

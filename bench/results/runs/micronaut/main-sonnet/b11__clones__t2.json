@@ -1,0 +1,54 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b11",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:50:28.924Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.193091,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2668,
+      "output": 217,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00037529999999999996
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 5556,
+      "cacheRead": 104637,
+      "cacheWrite": 31666,
+      "costUsd": 0.1927157
+    }
+  },
+  "firstCallCacheRead": 6347,
+  "wallMs": 37536,
+  "durationMs": 36904,
+  "durationApiMs": 36272,
+  "numTurns": 20,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Read": 4,
+    "Grep": 14,
+    "Glob": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`data-mongodb` pulls in `data-runtime`, `data-document-model` and `data-connection` as `api` dependencies, and it uses `data-document-processor` only as an annotation processor. I did not check the other repositories, such as micronaut-starter or micronaut-platform, for references to `data-mongodb`.\n\n**Build declarations** (`micronaut-data/data-mongodb/build.gradle`)\n- Line 15 puts `projects.micronautDataDocumentProcessor` on `annotationProcessor`, and line 40 does the same for `testAnnotationProcessor`.\n- Lines 20–22 declare `api projects.micronautDataRuntime`, `api projects.micronautDataDocumentModel` and `api projects.micronautDataConnection`. Because they are `api`, they leak to consumers.\n- Lines 24–33 add `micronaut-serde-bson`, `micronaut-serde-support` and the Mongo reactive and sync modules. The Mongo ones exclude the `org.mongodb` and `io.micronaut` groups.\n- `data-document-processor` itself depends on `data-processor` and `data-document-model` through `api` (`data-document-processor/build.gradle:6,9`). It uses `data-mongodb` only as a `testImplementation` (line 18).\n\n**Types taken from each module**\n- **`data-document-model`:**\n  - `MongoQueryBuilder` is set as `queryBuilder` in `@RepositoryConfiguration` on `MongoRepository` (`data-mongodb/src/main/java/io/micronaut/data/mongodb/annotation/MongoRepository.java:22,39`).\n  - `MongoQueryBuilder.QUERY_PARAMETER_PLACEHOLDER` is the query placeholder. `DefaultMongoStoredQuery.java:91,357,463` uses it, along with the `NEGATE` and `RECIPROCATE` constants (lines 472, 507).\n  - The `@DocumentProcessorRequired` annotation constant is applied at `MongoRepository.java:21,49`.\n  - The serde marker interfaces `IdSerializer`, `IdDeserializer`, `CustomConverterSerializer` and `OneRelationDeserializer` are imported by `DataEncoderContext.java:24-26` and `DataDecoderContext.java:24-27`. `data-document-model` ships the default implementations, such as `DefaultIdSerializer`.\n- **`data-connection`:**\n  - `MongoConnectionOperationsImpl` extends `io.micronaut.data.connection.support.AbstractConnectionOperations<ClientSession>` (`session/MongoConnectionOperationsImpl.java:24,30`).\n  - `MongoTransactionOperationsImpl` extends `AbstractDefaultTransactionOperations<ClientSession>` from `io.micronaut.transaction.support`. It also imports `ConnectionOperations` and `SynchronousConnectionManager` (`transaction/MongoTransactionOperationsImpl.java:26-31,39`). The transaction base class comes from the micronaut-core transaction package, and I did not trace which module supplies it.\n- **`data-runtime`:**\n  - `DefaultMongoStoredQuery` extends `DefaultBindableParametersStoredQuery` (`operations/DefaultMongoStoredQuery.java:50,89`).\n  - `DefaultMongoRepositoryOperations` pulls in `io.micronaut.data.runtime.operations.*`, the `model.runtime.*` types and the `AbstractSyncEntitiesOperations` and `AbstractSyncEntityOperations` base classes (`operations/DefaultMongoRepositoryOperations.java:46-85`).\n\n**Making sure the right processor compiles a `@MongoRepository`**\n- `@MongoRepository` is meta-annotated with `@DocumentProcessorRequired` (`MongoRepository.java:49`). That annotation lives in `data-document-model/.../document/annotation/DocumentProcessorRequired.java:38`.\n- `data-processor`'s `RepositoryTypeElementVisitor` sets `IS_DOCUMENT_ANNOTATION_PROCESSOR`. It is true when `io.micronaut.data.document.processor.mapper.MappedEntityMapper` is on the processor classpath (`data-processor/.../visitors/RepositoryTypeElementVisitor.java:141`).\n- If a repository has that stereotype and the flag is false, the visitor throws `ProcessingException` with \"Repository is required to be processed by the data-document-processor…\" (same file, line 258–260). The build fails instead of silently using the SQL path.\n- `data-document-processor` supplies the Mongo-specific parts. It registers its mappers and method matchers through `META-INF/services` files (`MethodMatcher` and `AnnotationMapper`). The matchers include `MongoRawQueryMethodMatcher` and `MongoExecutorQueryMethodMatcher`.\n\n**Modules that depend on `data-mongodb`** (in Gradle build files)\n- `data-document-processor` (test only).\n- `jakarta-data-tck/support` (`compileOnly`) and `jakarta-data-tck/mongodb` (`testImplementation`).\n- `benchmarks/benchmark-micronaut-data-mongodb`.\n- Eleven `doc-examples/mongo-*` projects, each with an `implementation` dependency.\n\n```json\n{\"repos\": [\"micronaut-data\"], \"files\": [\"micronaut-data/data-mongodb/build.gradle\", \"micronaut-data/data-mongodb/src/main/java/io/micronaut/data/mongodb/annotation/MongoRepository.java\", \"micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/RepositoryTypeElementVisitor.java\", \"micronaut-data/data-document-processor/build.gradle\", \"micronaut-data/data-mongodb/src/main/java/io/micronaut/data/mongodb/operations/DefaultMongoStoredQuery.java\", \"micronaut-data/data-mongodb/src/main/java/io/micronaut/data/mongodb/session/MongoConnectionOperationsImpl.java\", \"micronaut-data/data-mongodb/src/main/java/io/micronaut/data/mongodb/transaction/MongoTransactionOperationsImpl.java\", \"micronaut-data/data-mongodb/src/main/java/io/micronaut/data/mongodb/serde/DataEncoderContext.java\"]}\n```"
+}

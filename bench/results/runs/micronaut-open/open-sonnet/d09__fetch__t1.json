@@ -1,0 +1,65 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "d09",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:42:16.802Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0762954,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1723,
+      "output": 34,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018930000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3214,
+      "cacheRead": 42261,
+      "cacheWrite": 9929,
+      "costUsd": 0.07610610000000001
+    }
+  },
+  "firstCallCacheRead": 4451,
+  "wallMs": 34581,
+  "durationMs": 33687,
+  "durationApiMs": 22769,
+  "numTurns": 10,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 3,
+    "Read": 3
+  },
+  "fetched": [
+    "micronaut-sql",
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read the Micronaut Data method and the Jdbi and jOOQ adapters. The line numbers are in hand, so I'm writing up the answer now.\n\n**What breaks: Jdbi only, not jOOQ**\n\nThe only external caller of `findTransactionStatusInternal()` is Jdbi's adapter. It is in the `micronaut-sql` repo, module `jdbi`, class `MicronautDataTransactionHandler`. The method is declared `public final Optional<T> findTransactionStatusInternal()` at `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java:70`.\n\nThe failing code is the private `getRequiredTxStatus()` (`micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:123-126`). It calls `transactionManager.findTransactionStatusInternal()` on a `DataSourceTransactionManager` and needs a `DefaultTransactionStatus<Connection>` back. That type is the only one that has `getConnectionStatus()` and `setSavepoint`/`getSavepoint`.\n\n- **Protected:** the call no longer compiles, because the handler isn't a subclass. It is a separate class in another package.\n- **Plain `TransactionStatus`:** the return type no longer converts to `DefaultTransactionStatus<Connection>`, so it fails to compile.\n\nJdbi operations affected:\n- `commit` (line 61) and `rollback` (line 66) fail, because both call `getRequiredTxStatus()`. This hits manual `handle.begin()`/`commit()`/`rollback()`.\n- `savepoint` (line 95), `rollbackToSavepoint` (line 106) and `releaseSavepoint` (line 116) fail. They need the raw `Connection` from `getConnectionStatus().getConnection()` and the savepoint stored on the status, which a plain `TransactionStatus` can't give them.\n\nJdbi operations that don't use that method and keep working:\n- `begin` (line 55).\n- `isInTransaction` (line 70), which uses the public `findTransactionStatus()`.\n- Both `inTransaction` overloads (lines 75 and 80), which use `execute(...)`.\n\n**jOOQ**\n\n`jooq/.../MicronautTransactionProvider.java:58-79` doesn't call `findTransactionStatusInternal()`. It keeps the `TransactionStatus<Connection>` returned by `getTransaction`, stores it in `MicronautTransaction` and in `context.configuration().data()` under `TX_KEY`, and uses `commit` and `rollback` with it. So jOOQ's `begin`, `commit` and `rollback` are not affected by this change.\n\n**How it shows up**\n\nBoth integrations declare Micronaut Data as `compileOnly` (`micronaut-sql/jdbi/build.gradle:26` and `:28`, `micronaut-sql/jooq/build.gradle:33-34`). So `micronaut-sql` itself only breaks when it is compiled against the changed `micronaut-data` version, for example through the `mnData` catalog or the platform BOM. The Jdbi module's build then fails with a compile error. The `txTest` source set (`jdbi/build.gradle:50-57`) is also compiled against it.\n\nAn application that already has a released `micronaut-sql-jdbi` and upgrades `micronaut-data` gets no build error. The bean is `@EachBean(DataSourceTransactionManager)`. The failure comes at run time, on the first `commit`, `rollback` or savepoint call, as `IllegalAccessError` or `NoSuchMethodError` from the changed signature. I haven't run this.\n\n**Not affected**\n\n- jOOQ's JDBC transaction provider.\n- The Hibernate modules, which use `tx.hibernate`.\n- The plain JDBC pool modules (Hikari, DBCP, UCP, Tomcat), whose tests only add `tx.jdbc`.\n- `jdbc-sqlite`, which uses only `connection.jdbc`.\n- The R2DBC/reactive jOOQ and Hibernate test repositories.\n- `AbstractTransactionOperations` inside `micronaut-data` itself. It is in the same hierarchy and calls its own `findTransactionStatusInternal()` at lines 131 and 172.\n\nI didn't check other repositories, such as `micronaut-data`'s own JDBC and JPA modules, for further callers.\n\n```json\n{\"repos\": [\"micronaut-sql\", \"micronaut-data\"], \"files\": [\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\", \"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java\", \"micronaut-sql/jdbi/build.gradle\", \"micronaut-sql/jooq/build.gradle\"]}\n```"
+}

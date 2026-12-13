@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d04",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:05:33.504Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1254959,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2774,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00029140000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3740,
+      "cacheRead": 82405,
+      "cacheWrite": 19885,
+      "costUsd": 0.1252045
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 25392,
+  "durationMs": 24476,
+  "durationApiMs": 24383,
+  "numTurns": 14,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Checking the validator, the `@Indexed` writer and the runtime index code now. Everything I need is in hand, so I'm writing up the answer.\n\n**Lookup order in `DefaultConstraintValidators.findConstraintValidator`** (micronaut-validation)\n\nThe class is `validation/src/main/java/io/micronaut/validation/validator/constraints/DefaultConstraintValidators.java`. Each step below is a line in that file.\n\n1. `validatorCache` is checked first, using the key `ValidatorKey(constraintType, targetType)` (`:129-135`). The constructor pre-fills this cache with the built-in validators (`:120`).\n2. `internalValidators.get(key)` is an exact-key lookup on the built-ins (`:137`).\n3. `findInternalConstraintValidator` scans the built-ins for a compatible type pair, using `TypeArgumentQualifier.areTypesCompatible` (`:142`, `:174-184`). A hit is cached.\n4. If `beanContext != null`, it asks the bean context (`:148-158`):\n   - It builds `Argument.of(ConstraintValidator.class)`.\n   - It builds the qualifier `Qualifiers.byTypeArguments(constraintType, targetType)`. `targetType` has already been converted to its wrapper type at `:130`.\n   - It calls `beanContext.findBean(argument, qualifier)`. A hit is cached.\n5. If `beanContext == null`, it calls the protected hook `findLocalConstraintValidator` (`:160-167`). The default returns `Optional.empty()` (`:195-198`).\n\n**Nothing found.** The code stores the sentinel `ConstraintValidator.VALID` in `validatorCache` under the key (`:169`) and returns `Optional.empty()` (`:171`). So the miss is cached, but only as a side effect.\n\n- The cache is read at `:132-134` and returned as `Optional.of(...)`. A repeat call for the same key therefore returns the `VALID` sentinel, not an empty `Optional`.\n- That means the second and later calls behave differently from the first.\n- I did not check how the callers treat that sentinel.\n\n**Compile time** (micronaut-core, `BeanDefinitionWriter`)\n\n`ConstraintValidator` carries `@Indexed(ConstraintValidator.class)` (micronaut-validation `validation/.../constraints/ConstraintValidator.java:36`). In `core-processor/src/main/java/io/micronaut/inject/writer/BeanDefinitionWriter.java:2506-2529`:\n\n- The writer reads `getAnnotationValuesByType(Indexed.class)`.\n- If there are any, it generates a `private static final Class[] $INDEXES` field.\n- The field is initialised in a try/catch. If a class is missing, it falls back to an empty array.\n- It also overrides `getIndexes()` to return that array.\n\n**Runtime** (micronaut-core, `DefaultBeanDefinitionService`)\n\nThe file is `inject/src/main/java/io/micronaut/context/beans/DefaultBeanDefinitionService.java`.\n\n- The index is `Beans.beanIndex`, a `Map<Class, List<BeanDefinitionProducer>>`.\n- Each reference is added under every one of its `getExposedTypes()`. This is at `:700-702`, and the equivalent runtime-registration path is at `:212-217`.\n- It is then also added under each `getIndexes()` type not already exposed (`:704-707`, `:221-225`). This applies even when the bean does not implement that type.\n- `resolveProducersForBeanType` uses `beanIndex.get(type)` and returns an empty list on a miss (`:408-419`). `Object` returns `all`.\n- `getBeanDefinitions(Argument)` therefore enumerates beans indexed by `ConstraintValidator`.\n\n**Filtering in `DefaultBeanContext`**\n\n- `getBeanDefinitions(qualifier)` can take a shortcut. If a `FilteringQualifier` reports an `indexedArgument` and `isIndexExhaustive` is true, it uses the index instead of filtering every reference (`DefaultBeanContext.java:2955-2962`). `isIndexExhaustive` is true only if every reference matching the qualifier lists that type in `getIndexes()`.\n- That result is cached per type and per epoch (`:3029-3057`).\n- Instantiation and injection go through `isInjectableCandidate` (`:6749`). A bean that is only indexed by the type, and doesn't implement it, can be listed but is not injectable as that type (`:6739-6742`).\n\n**Not established:** I did not trace `findBean` itself, or how `Qualifiers.byTypeArguments` exposes `getIndexedArgument`.\n\n```json\n{\"repos\":[\"micronaut-validation\",\"micronaut-core\"],\"files\":[\"micronaut-validation/validation/src/main/java/io/micronaut/validation/validator/constraints/DefaultConstraintValidators.java\",\"micronaut-validation/validation/src/main/java/io/micronaut/validation/validator/constraints/ConstraintValidator.java\",\"micronaut-core/core-processor/src/main/java/io/micronaut/inject/writer/BeanDefinitionWriter.java\",\"micronaut-core/inject/src/main/java/io/micronaut/context/beans/DefaultBeanDefinitionService.java\",\"micronaut-core/inject/src/main/java/io/micronaut/context/DefaultBeanContext.java\"]}\n```"
+}

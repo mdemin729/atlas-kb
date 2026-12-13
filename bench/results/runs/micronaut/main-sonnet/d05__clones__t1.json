@@ -1,0 +1,53 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d05",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T03:57:17.952Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0891045,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2709,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002854
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 3368,
+      "cacheRead": 32991,
+      "cacheWrite": 12956,
+      "costUsd": 0.08881910000000001
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 21071,
+  "durationMs": 20424,
+  "durationApiMs": 20638,
+  "numTurns": 11,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`@Indexed(ClientResourcesMutator.class)` makes every mutator bean enumerable as a `List<ClientResourcesMutator>`. The Redis client factories inject that list, and each mutator then changes a `ClientResources.Builder`. I did not open the `@Indexed` annotation declaration itself, `DefaultBeanContext`'s collection resolution, or any tests.\n\n**1. Compiler output (micronaut-core)**\n- `BeanDefinitionWriter` reads `declaredAnnotationMetadata.getAnnotationValuesByType(Indexed.class)` (`micronaut-core/core-processor/src/main/java/io/micronaut/inject/writer/BeanDefinitionWriter.java:2506`).\n- If any are present, it emits a static field `$INDEXES` holding one class expression per `@Indexed` value (`:2509-2525`).\n- It also overrides `BeanDefinitionReference.getIndexes()` to return that field (`:2527`).\n- A missing indexed type does not fail the bean (comment at `:2514`).\n- I did not check how the annotation on an interface reaches the implementing classes' metadata.\n\n**2. Startup indexing (micronaut-core)**\n- `DefaultBeanDefinitionService.addBeanDefinition` (`micronaut-core/inject/src/main/java/io/micronaut/context/beans/DefaultBeanDefinitionService.java:198-226`) indexes each producer under its exposed types and its bean type.\n- It then loops over `reference.getIndexes()` and adds the producer under each indexed type that isn't already covered (`:221-225`).\n- The same logic appears for `indexByType` at `:700-717`.\n- `isIndexedBy` (`:848`, `:864`, `:899-906`) lets a bean pass candidate filtering when it is indexed by the requested type.\n\n**3. Obtaining the mutators (micronaut-redis)**\n- `ClientResourcesMutator` is declared at `micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/ClientResourcesMutator.java:26`. Its method is `mutate(ClientResources.Builder, AbstractRedisConfiguration)`.\n- The factories take `@Nullable List<ClientResourcesMutator> mutators`:\n  - `DefaultRedisClientFactory.java:59`\n  - `DefaultRedisClusterClientFactory.java:68`\n  - `NamedRedisClientFactory.java:73`\n\n**4. Applying them**\n- `AbstractRedisClientFactory.configureClientResources` (`AbstractRedisClientFactory.java:103-109`) starts from `clientResources.mutate()` when a bean exists.\n- With no `ClientResources` bean, it starts from `ClientResources.builder()`.\n- It runs each mutator on the builder if the list is non-null, then calls `build()`. `redisClient` passes the result to `RedisClient.create` (`:68-77`).\n- The `clientResources == null` fallback at `:72` is unreachable, because `build()` never returns null.\n- `DefaultRedisClusterClientFactory` repeats the same logic at `:73-77`.\n- `NamedRedisClientFactory` first looks for a `ClientResources` bean with the config's name and falls back to the primary one (`:130-131`).\n\n**5. Mutators in redis-lettuce-core**\n- **`ThreadPoolClientResourceMutator`** (`@Singleton`) sets `ioThreadPoolSize` and `computationThreadPoolSize` on the builder, but only when the config values are non-null (`ThreadPoolClientResourceMutator.java:31-37`).\n- **`MetricsClientResourceMutator`** is `@Singleton` and `@Requires(beans = MeterRegistry.class)`.\n  - It sets `commandLatencyRecorder` to a `MicrometerCommandLatencyRecorder` (`MetricsClientResourceMutator.java:51-58`).\n  - The recorder options come from the named `RedisCommandLatencyRecorderConfiguration` when the config isn't `default`, otherwise from the primary one.\n\n```json\n{\"repos\":[\"micronaut-redis\",\"micronaut-core\"],\"files\":[\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/ClientResourcesMutator.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/AbstractRedisClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClusterClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/NamedRedisClientFactory.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/MetricsClientResourceMutator.java\",\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/ThreadPoolClientResourceMutator.java\",\"micronaut-core/core-processor/src/main/java/io/micronaut/inject/writer/BeanDefinitionWriter.java\",\"micronaut-core/inject/src/main/java/io/micronaut/context/beans/DefaultBeanDefinitionService.java\"]}\n```"
+}

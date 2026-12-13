@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b08",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:28:39.943Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0969293,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2786,
+      "output": 34,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002956
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3431,
+      "cacheRead": 90757,
+      "cacheWrite": 13305,
+      "costUsd": 0.09663369999999999
+    }
+  },
+  "firstCallCacheRead": 8326,
+  "wallMs": 25734,
+  "durationMs": 24920,
+  "durationApiMs": 24709,
+  "numTurns": 10,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The annotation chain, the interceptor logic and the commit sequence are confirmed in code. One thing is not confirmed: how the status for a joined REQUIRED transaction is built (see the end).\n\n**How the annotation reaches the interceptor**\n- `@TransactionalEventListener` is meta-annotated with `@Adapter(ApplicationEventListener.class)`, `@Indexed(ApplicationEventListener.class)` and `@TransactionalEventAdvice` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java:70-72`).\n- `@TransactionalEventAdvice` is `@Around` with `@Type(TransactionalEventInterceptor.class)` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/annotation/TransactionalEventAdvice.java:37-38`).\n- The method therefore becomes an adapted `ApplicationEventListener`, and each call goes through `TransactionalEventInterceptor.intercept`. Its order is `InterceptPhase.TRANSACTION.getPosition() - 10` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalEventInterceptor.java:58-60`).\n\n**Transaction manager and cache**\n- On the first call per `ExecutableMethod`, `intercept` reads `transactionManager` and the phase from the annotation (`TransactionalEventInterceptor.java:65-70`). The phase defaults to `AFTER_COMMIT`.\n- It then resolves a `TransactionOperations` bean through `BeanLocator`, using `Qualifiers.byName(qualifier)` when a qualifier is set (`:72`).\n- The cache is `ConcurrentHashMap<ExecutableMethod, TransactionEventInvocation>`, holding the resolved manager and the phase (`:51`, `:119`).\n- The transaction is looked up with the synchronous `TransactionOperations.findTransactionStatus()` (`:77-78`). Reactive managers are not supported.\n\n**Deferral and phase mapping**\n- If a status exists, the interceptor registers an anonymous `TransactionSynchronization` and returns `null` without invoking the method (`:81`, `:116`). The method runs later through `context.proceed()`.\n- `BEFORE_COMMIT` runs in `beforeCommit(readOnly)` (`:84-88`).\n- `AFTER_ROLLBACK` runs in `afterCompletion` when the status is `ROLLED_BACK` (`:93-97`).\n- `AFTER_COMMIT` runs in `afterCompletion` when the status is `COMMITTED`, not in `afterCommit()` (`:98-102`).\n- `AFTER_COMPLETION` runs in every `afterCompletion`: `ROLLED_BACK`, `COMMITTED` and the default branch, which covers `UNKNOWN` (`:103-107`).\n\n**When the callbacks fire**\n`AbstractTransactionOperations` commits in this order (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java:419-457`):\n1. `triggerBeforeCommit()`, which fires `BEFORE_COMMIT` listeners while the transaction is still open.\n2. `triggerBeforeCompletion()`.\n3. `doCommit`, or the resource commit.\n4. `triggerAfterCommit()`.\n5. `triggerAfterCompletion(COMMITTED)`, which fires `AFTER_COMMIT` and `AFTER_COMPLETION` listeners.\n\nRollback calls `triggerAfterCompletion(ROLLED_BACK)` (`:481`, `:515`). A failed commit can pass `UNKNOWN` (`:441`, `:477`). The triggers live in `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/AbstractInternalTransaction.java:80-131`. Each one iterates the registered synchronizations, which are kept in a `CopyOnWriteArrayList` and sorted by order (`:146-149`).\n\n**Joined outer transaction**\n`findTransactionStatus()` returns the current transaction in the context. The annotation's Javadoc states that a listener published inside a joined `REQUIRED` transaction is bound to the outer transaction and runs when that one completes. A `REQUIRES_NEW` listener runs when the inner transaction completes (`TransactionalEventListener.java:43-45`). I did not trace how the joined status is built (`AbstractTransactionOperations.java:131` and `:172`), so the outer-transaction binding rests on the Javadoc.\n\n**No active transaction**\nThe event is dropped. The method is not invoked, and a debug message is logged: \"No active transaction, skipping event\" (`TransactionalEventInterceptor.java:111-115`).\n\n```json\n{\"repos\":[\"micronaut-data\"],\"files\":[\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalEventInterceptor.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/annotation/TransactionalEventAdvice.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/AbstractInternalTransaction.java\"]}\n```"
+}

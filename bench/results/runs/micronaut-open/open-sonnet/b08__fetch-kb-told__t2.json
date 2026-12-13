@@ -1,0 +1,74 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "b08",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T06:00:30.597Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1155162,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1744,
+      "output": 30,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018940000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 3622,
+      "cacheRead": 93188,
+      "cacheWrite": 17439,
+      "costUsd": 0.11532680000000001
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 31990,
+  "durationMs": 31183,
+  "durationApiMs": 24554,
+  "numTurns": 14,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 2,
+    "Read": 8
+  },
+  "fetched": [
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A `@TransactionalEventListener` method doesn't run when the event is published. It registers a `TransactionSynchronization` on the active transaction and runs at the chosen phase. All of this is in `micronaut-data/data-tx`.\n\n**How the annotation reaches the interceptor**\n- `TransactionalEventListener` is meta-annotated with `@TransactionalEventAdvice`, `@Adapter(ApplicationEventListener.class)` and `@Indexed` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java:70-72`).\n- `@TransactionalEventAdvice` is `@Around` with `@Type(TransactionalEventInterceptor.class)` (`.../interceptor/annotation/TransactionalEventAdvice.java:37-38`).\n- So the adapted listener method is intercepted by the singleton `TransactionalEventInterceptor`. Its order is `InterceptPhase.TRANSACTION.getPosition() - 10` (`.../interceptor/TransactionalEventInterceptor.java:58-60`).\n\n**Transaction manager and cache**\n- The `transactionManager` attribute is read from the annotation. The interceptor then calls `beanLocator.getBean(TransactionOperations.class, Qualifiers.byName(...))`, or uses no qualifier when the value is null (`TransactionalEventInterceptor.java:66-73`).\n- The attribute defaults to `\"\"` (`TransactionalEventListener.java:90`). I did not check whether `stringValue(...)` returns an empty string or nothing for that default, so I can't say whether it takes the by-name or the unqualified path.\n- A `ConcurrentHashMap<ExecutableMethod, TransactionEventInvocation>` caches the resolved manager and the phase for each method (`:51`, `:65`, `:119`). The phase defaults to `AFTER_COMMIT`.\n\n**Registration**\n- `intercept` calls `findTransactionStatus()` on that manager. If a status exists, it calls `registerSynchronization` with an anonymous `TransactionSynchronization` (`:77-81`).\n- It returns `null` immediately, so the method is not invoked at publish time (`:116`).\n- `context.proceed()` is only called later from the callbacks.\n\n**Phase mapping** (`:83-109`)\n- `BEFORE_COMMIT` runs in `beforeCommit(readOnly)`.\n- `AFTER_COMMIT` runs in `afterCompletion` when the status is `COMMITTED`.\n- `AFTER_ROLLBACK` runs in `afterCompletion` when the status is `ROLLED_BACK`.\n- `AFTER_COMPLETION` runs in `afterCompletion` for any status, including `UNKNOWN`.\n- `AFTER_COMMIT` does not use `afterCommit()`.\n\n**Joined outer transaction**\n- When the publisher joined an outer transaction, the status is a joined status whose `registerSynchronization` delegates to `existingTransaction` (`.../impl/DefaultTransactionStatus.java:213-217`).\n- The listener is therefore bound to the outer transaction and fires when that one completes.\n- With `REQUIRES_NEW`, a new transaction is created, so it fires when the inner one completes (`.../support/AbstractTransactionOperations.java:140-152`).\n\n**Where callbacks fire in the commit** (`AbstractTransactionOperations.java:415-462`)\n1. `triggerBeforeCommit` fires first, then `triggerBeforeCompletion`. This happens before the resource commit, so `BEFORE_COMMIT` listeners run inside the open transaction. An exception there rolls it back.\n2. The resource commit runs next.\n3. `triggerAfterCommit` runs, and then `triggerAfterCompletion(COMMITTED)` runs in a `finally`.\n\nOn rollback, `triggerAfterCompletion(ROLLED_BACK)` fires (`:481`, `:515`). `UNKNOWN` is used when the rollback or commit itself fails (`:441`, `:477`, `:512`).\n\n**No active transaction**\n- The interceptor logs at debug on the `TransactionalEventListener` logger and skips the event (`:111-115`).\n- The method is never invoked and it returns `null`.\n\n**Which transaction is \"active\"**\n- `findTransactionStatus` reads the `TransactionStatus` entries in the `PropagatedContext` and keeps those the manager manages (`.../support/AbstractPropagatedStatusTransactionOperations.java:70-75`).\n\n```json\n{\"repos\":[\"micronaut-data\"],\"files\":[\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/TransactionalEventListener.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/annotation/TransactionalEventAdvice.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/interceptor/TransactionalEventInterceptor.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/DefaultTransactionStatus.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/impl/AbstractInternalTransaction.java\"]}\n```"
+}

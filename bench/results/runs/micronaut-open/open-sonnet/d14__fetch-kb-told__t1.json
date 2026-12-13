@@ -1,0 +1,77 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "d14",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:22:33.521Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2558999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1724,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018490000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 24,
+      "output": 6390,
+      "cacheRead": 308230,
+      "cacheWrite": 40236,
+      "costUsd": 0.255715
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 53012,
+  "durationMs": 52183,
+  "durationApiMs": 42567,
+  "numTurns": 24,
+  "modelCalls": 12,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Glob": 1,
+    "Read": 8,
+    "Grep": 9
+  },
+  "fetched": [
+    "micronaut-cache",
+    "micronaut-data",
+    "micronaut-serialization"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced the put and get from `OracleSyncCache` down to the JDBC call. I did not open the PL/SQL body of `_CACHE_PUT_BLOCKING`, so the blocking path's duplicate-key behaviour rests on the statuses the Java code checks. \"Non-blocking\" below means `configuration.isBlocking()` is false (plain `save`), not a reactive API.\n\n**Key to id**\n- `OracleSyncCache.put` and `get` call `OracleKeySerializer.serialize` (`micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java:49`).\n- The serialized object is a list. `ParametersKey.ZERO_ARG_KEY` becomes an empty list, a `ParametersKey` becomes its parameter array, and any other key becomes a one-element list (`:54-62`).\n- The mapper is `OracleJdbcJsonBinaryObjectMapper`, so the payload is Oracle binary JSON (OSON) bytes.\n- `OracleCacheFactory.oracleKeySerializer` builds that mapper from a cloned `SerdeRegistry` (`OracleCacheFactory.java:54-66`). The clone sorts properties alphabetically and writes sorted map entries (`:98`, `:114`). The other settings are copied from the global `SerializationConfiguration`.\n- The id is `CacheEntryId(cacheName, keyHash)`, where `keyHash` is the SHA-256 of the key payload bytes (`OracleKeySerializer.java:51`, `:64`). The payload is also stored in `KEY_PAYLOAD`.\n\n**Value encoding**\n- `encodeValue` uses the shared `OracleJdbcJsonBinaryObjectMapper` bean, the same OSON format (`OracleSyncCache.java:478`). The mapper itself is in `micronaut-serialization/serde-oracle-jdbc-json/.../OracleJdbcJsonBinaryObjectMapper.java:42`, with `createJsonBinaryGenerator` at `:66`.\n- `decodeValue` reads the bytes back with `readValue(payload, requiredType)` (`:486`). A failure there throws `IllegalStateException`.\n\n**Put**\n- Non-blocking: `entryRepository.save(entity)` (`OracleSyncCache.java:264`).\n- Blocking: `blockingPut` calls `OracleCacheEntryRepository.blockingPut` (`:296`). That method is declared with `@Procedure(\"…_CACHE_PUT_BLOCKING\")` and returns a `String` status (`OracleCacheEntryRepository.java:80`). `put` passes `insertOnly = 0` and `putIfAbsent` passes `1`.\n\n**How `@Procedure` becomes a JDBC call**\n- At compile time, `ProcedureMethodMatcher` builds the query `CALL <name>(?,…)`. It adds one extra `?` for a non-void return (`micronaut-data/data-processor/.../ProcedureMethodMatcher.java:117-120`).\n- At runtime, `DefaultJdbcRepositoryOperations.execute` sees `isProcedure()` and calls `callProcedure` (`micronaut-data/data-jdbc/.../DefaultJdbcRepositoryOperations.java:669`).\n- `callProcedure` runs `prepareCall`, binds the parameters, and registers an OUT parameter at index `bindings.size() + 1`. It then calls `execute()` and reads the OUT value with `columnIndexCallableResultReader.readDynamic` (`:680-703`).\n\n**Get**\n- It calls `findById`, then:\n  - If no row exists, it returns a miss.\n  - If the row is expired (`expiresAt` before now), it calls `delete(id)` and returns a miss (`:139-146`).\n  - If the payload is empty, it returns a miss.\n  - Otherwise it calls `update(id, now, nextExpiry)` to refresh access metadata and decodes the value as a hit (`:151-159`).\n\n**Duplicate key**\n- Non-blocking `put`: on a duplicate key (ORA-00001, tested by `isDuplicateKeyViolation`), it deletes the row and saves again (`:266-272`).\n- Non-blocking `putIfAbsent`: it reads the existing entry and returns it.\n- Blocking mode: the procedure returns `INSERTED`, `UPDATED_PAYLOAD` or `UPDATED`. For `putIfAbsent`, `INSERTED` or `UPDATED_TIMESTAMP` is expected, and any other status throws `IllegalStateException` (`:198`, `:259-261`).\n\n**Database failure**\n- `handleRepositoryFailure` rethrows the exception unless `failOpen` is set.\n- With `failOpen`, it marks the cache unavailable for `failOpenRetryInterval`. During that time `shouldBypassCache()` skips the repository, so a get misses or runs the supplier and a put does nothing (`:430-448`).\n\n```json\n{\"repos\":[\"micronaut-cache\",\"micronaut-data\",\"micronaut-serialization\"],\"files\":[\"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java\",\"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java\",\"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java\",\"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java\",\"micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/finders/ProcedureMethodMatcher.java\",\"micronaut-data/data-jdbc/src/main/java/io/micronaut/data/jdbc/operations/DefaultJdbcRepositoryOperations.java\",\"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java\"]}\n```"
+}

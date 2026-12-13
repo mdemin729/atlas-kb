@@ -1,0 +1,72 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "b13",
+  "arm": "fetch-kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:12:01.584Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1515564,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1731,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001861
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3737,
+      "cacheRead": 77683,
+      "cacheWrite": 26551,
+      "costUsd": 0.1513703
+    }
+  },
+  "firstCallCacheRead": 0,
+  "wallMs": 32541,
+  "durationMs": 31733,
+  "durationApiMs": 24828,
+  "numTurns": 11,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 4,
+    "Read": 5
+  },
+  "fetched": [
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The change touches four files, in `data-tx`, `data-tx-jdbc` and `data-r2dbc`. All paths are under `micronaut-data`. I did not run anything. I also did not check the tests or docs for assertions on HIGH.\n\n**Files that must change**\n- **`data-tx/.../annotation/OracleTransactional.java:168`**: `priority() default Priority.HIGH` is the annotation default.\n- **`data-tx/.../support/TransactionUtil.java:85-87`**: `getTransactionDefinition` also hard-codes `.orElse(Priority.HIGH)`. It then always stores `ORACLE_PRIORITY` in the definition properties. Change both defaults together. If the new default means \"unset\", don't put the property, or use a nullable value. The listeners only act when `containsKey(ORACLE_PRIORITY)` is true (JDBC listener line 52, R2DBC listener line 56).\n- **`data-tx-jdbc/.../OracleTransactionPriorityTransactionExecutionListener.java`**: `resetOracleTxnPriority` (lines 85-92) hard-codes `\"HIGH\"`.\n- **`data-r2dbc/.../OracleTransactionPriorityReactiveTransactionExecutionListener.java`**: `resetOracleTxnPriority` (lines 91-98) hard-codes `\"HIGH\"`.\n\n**When the priority is applied and reset today**\n- **JDBC:** `afterBegin` (line 51) runs `ALTER SESSION SET \"txn_priority\"=...` (lines 62-64). It then registers a `ConnectionSynchronization` (lines 66-71). Its `executionComplete()` runs the reset to HIGH. The reset runs synchronously.\n- **R2DBC:** `beforeBegin` (line 55) applies the priority, so it is set before the transaction begins. `registerOracleTxnPriorityReset` (lines 119-145) registers a `ReactiveConnectionSynchronization`. Its `onComplete`, `onError` and `onCancel` all reset to HIGH. Without a `ReactiveConnectionStatus` it falls back to `executionComplete()` with `.block()`.\n\n**Restoring the previous value**\nTo restore the previous value, each listener has to read the session's current `txn_priority` before applying the new one. Read it before the `ALTER SESSION`, in `afterBegin` for JDBC and `beforeBegin` for R2DBC. Capture it in the synchronization and use it in the reset. I did not find how to query it. That needs a Oracle-specific query, for example `SYS_CONTEXT` or a `V$` view, and I couldn't confirm which.\n\nIf the read fails or returns nothing, you have to choose a fallback. Keep ORA-02248 handling (`isOracleTxnPriorityUnsupported`) on the read as well. Both reset paths must stay symmetric.\n\n**Related code to keep consistent**\n- **Parsing:** `TransactionUtil.getOraclePriority` (lines 104-116) accepts the enum, a String, or another Enum. `parseOraclePriority` (lines 199-205) trims, upper-cases and throws `CannotCreateTransactionException`. A null or absent default must still return `null`.\n- **Rollback detection:** this is independent of the priority value, so it needs no change.\n  - `TransactionUtil.isOraclePriorityRollback` (lines 124-155) matches ORA-63300 and ORA-63302.\n  - It is used by `DataSourceTransactionManager.java:267-281`, `DefaultR2dbcReactorTransactionOperations.java:128-153`, and the `OracleTransactionPriorityException` mapping in `AbstractTransactionOperations` and `AbstractReactorTransactionOperations`.\n- **Listener conditions:** they exist only when Oracle classes are on the classpath (`@Requires(classes = OracleConnection.class)` for JDBC, `OracleR2dbcOptions.class` for R2DBC). They also need the `ORACLE_PRIORITY` property and an Oracle product name.\n\n```json\n{\"repos\":[\"micronaut-data\"],\"files\":[\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractReactorTransactionOperations.java\"]}\n```"
+}

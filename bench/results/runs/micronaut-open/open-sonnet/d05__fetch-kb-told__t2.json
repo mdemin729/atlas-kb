@@ -1,0 +1,75 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "d05",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:11:58.705Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13102170000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1721,
+      "output": 32,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018810000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4321,
+      "cacheRead": 110756,
+      "cacheWrite": 19129,
+      "costUsd": 0.13083360000000002
+    }
+  },
+  "firstCallCacheRead": 6736,
+  "wallMs": 46961,
+  "durationMs": 46256,
+  "durationApiMs": 28056,
+  "numTurns": 20,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 8,
+    "Read": 7
+  },
+  "fetched": [
+    "micronaut-redis",
+    "micronaut-core"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Compile time (micronaut-core).** `ClientResourcesMutator` is declared `@Indexed(ClientResourcesMutator.class)` (`micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/ClientResourcesMutator.java:26`). When `BeanDefinitionWriter` writes a bean definition, it reads the `@Indexed` values from the bean's annotation metadata (`micronaut-core/core-processor/src/main/java/io/micronaut/inject/writer/BeanDefinitionWriter.java:2506`). If there are any, it generates:\n- a `private static final Class[] $INDEXES` field, initialised in a try/catch so a missing class gives an empty array;\n- an override of `getIndexes()` that returns that field (`BeanDefinitionWriter.java:2509-2527`).\n\nI did not trace how the `@Indexed` on the interface gets onto the implementing beans' metadata. Presumably this happens through annotation inheritance.\n\n**Startup (micronaut-core).** `DefaultBeanDefinitionService` builds a `Map<Class, List<BeanDefinitionProducer>>` called `indexByType` (`inject/src/main/java/io/micronaut/context/beans/DefaultBeanDefinitionService.java:634`). `indexBean` (line 690) registers each bean under every exposed type. It then also registers it under each `reference.getIndexes()` type that isn't already exposed (lines 704-707). A bean annotated this way is therefore found when someone asks for `ClientResourcesMutator`, even if it doesn't implement that type. Disabled beans get empty index entries (`indexDisabledBean`, lines 711-718), so a lookup miss doesn't trigger a scan. `DefaultBeanContext` uses `getIndexes()` for lookup filtering (`isIndexedBy`, line 3050) and for invalidating its lookup caches when a bean is registered (lines 3116-3128).\n\n**Factories (micronaut-redis, `redis-lettuce-core`).** Each factory takes `@Nullable List<ClientResourcesMutator> mutators` as a bean-method parameter, so the context injects every indexed mutator.\n- `DefaultRedisClientFactory.redisClient` (line 59) takes `@Nullable @Primary ClientResources` and delegates to `AbstractRedisClientFactory.redisClient` (lines 68-78).\n- `NamedRedisClientFactory.redisClient` (line 73) passes `getClientResources(config)`. That is the `ClientResources` bean named after the server, or else the default one (lines 130-132).\n- `DefaultRedisClusterClientFactory` (lines 67-77) builds the same builder inline.\n\n**Applying them.** `AbstractRedisClientFactory.configureClientResources` (lines 103-109) works as follows:\n1. It starts from `clientResources.mutate()` if a `ClientResources` bean exists. If none exists, it starts from `ClientResources.builder()`.\n2. It calls `mutate(builder, config)` on each mutator, if the list is non-null.\n3. It calls `build()`.\n\nSo a mutator-built `ClientResources` is always created, even with no mutators and no bean. The `clientResources == null` fallback at line 72 is effectively dead code. The cluster factory does the same inline.\n\n**Built-in mutators.** Both are `@Singleton`.\n- `ThreadPoolClientResourceMutator` sets `ioThreadPoolSize` and `computationThreadPoolSize` from the config, but only when those values are non-null.\n- `MetricsClientResourceMutator` is active only with `@Requires(beans = MeterRegistry.class)`. It sets `commandLatencyRecorder` to a `MicrometerCommandLatencyRecorder`. The recorder's options come from the `RedisCommandLatencyRecorderConfiguration` named after the server. For the default name, or when no named one exists, it uses the `@Primary` default configuration.\n\n```json\n{\"repos\": [\"micronaut-redis\", \"micronaut-core\"], \"files\": [\n\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/ClientResourcesMutator.java\",\n\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/AbstractRedisClientFactory.java\",\n\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/NamedRedisClientFactory.java\",\n\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClusterClientFactory.java\",\n\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/MetricsClientResourceMutator.java\",\n\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/ThreadPoolClientResourceMutator.java\",\n\"micronaut-core/core-processor/src/main/java/io/micronaut/inject/writer/BeanDefinitionWriter.java\",\n\"micronaut-core/inject/src/main/java/io/micronaut/context/beans/DefaultBeanDefinitionService.java\"]}\n```"
+}

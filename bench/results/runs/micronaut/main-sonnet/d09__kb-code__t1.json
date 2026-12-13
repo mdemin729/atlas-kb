@@ -1,0 +1,64 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d09",
+  "arm": "kb-code",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:11:52.830Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.09047650000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2814,
+      "output": 32,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002974
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2805,
+      "cacheRead": 46171,
+      "cacheWrite": 14373,
+      "costUsd": 0.09017910000000001
+    }
+  },
+  "firstCallCacheRead": 4527,
+  "wallMs": 22566,
+  "durationMs": 21825,
+  "durationApiMs": 20337,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 2,
+    "mcp__atlas__search_code": 4,
+    "mcp__atlas__read_file": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What breaks**\n\nOnly the Jdbi integration breaks. It is in the `jdbi` module of micronaut-sql, in `MicronautDataTransactionHandler`.\n\n- `jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:123-126`: the private `getRequiredTxStatus()` calls `transactionManager.findTransactionStatusInternal()`.\n- That call needs the method to be public, and it needs the result typed as `DefaultTransactionStatus<Connection>`. The declaration is at `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java:70`.\n- If the method becomes protected, the call no longer compiles, because the handler is not a subclass and is in a different package.\n- If the method returns plain `TransactionStatus`, the handler's return type `DefaultTransactionStatus<Connection>` no longer matches, so it does not compile either.\n\n**Which Jdbi operations stop working**\n\nThese are the three savepoint callbacks:\n\n- `savepoint` (lines 93-101)\n- `rollbackToSavepoint` (lines 104-111)\n- `releaseSavepoint` (lines 114-121)\n\nThey need the Micronaut-specific `DefaultTransactionStatus<Connection>` for three things:\n\n- `getConnectionStatus().getConnection()` to reach the JDBC `Connection`.\n- `setSavepoint(...)` to store the savepoint on the status.\n- `getSavepoint()` to read the stored savepoint back.\n\nThe plain `TransactionStatus` interface doesn't give access to those.\n\n`commit` (line 61) and `rollback` (line 66) also call `getRequiredTxStatus()`, so they stop compiling too. The failure is the shared helper, not their own logic.\n\nIf the helper were rewritten to return the plain status, `commit` and `rollback` would probably be fine, because they only pass it to the manager. I haven't checked the `commit` and `rollback` signatures in the manager. The three savepoint methods would still have no way to get the connection or the savepoint.\n\n**How it shows up**\n\n- micronaut-sql declares micronaut-data as `compileOnly(mnData.micronaut.data.tx)` and `compileOnly(mnData.micronaut.data.tx.jdbc)` (`micronaut-sql/jdbi/build.gradle:26,28`).\n- The data version comes from the BOM, `micronaut-data = \"5.1.5\"` (`micronaut-sql/gradle/libs.versions.toml:10`). This checkout of micronaut-data is v5.2.5.\n- Nothing fails while micronaut-sql stays on 5.1.5, and it isn't pinned by a compile-time check against the new data release.\n- The failure appears when the data BOM moves to the release with the change. Then the `jdbi` module fails to compile.\n- Users running a prebuilt jdbi artifact against the newer data-tx get a runtime `NoSuchMethodError` or `IllegalAccessError`, but only when a savepoint, commit or rollback runs. `compileOnly` means the dependency isn't enforced at runtime, and the handler is a bean that is created only when `DataSourceTransactionManager` is on the classpath (`@Requires`, `@EachBean`).\n\n**Not affected**\n\n- The jOOQ integration (`jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java`, `MicronautTransaction.java`, `DSLContextFactory.java`). It uses only `DataSourceTransactionManager` and the plain `TransactionStatus`. No `findTransactionStatusInternal` call showed up anywhere in the jooq main sources.\n- The Hibernate-JPA, Hibernate-reactive and SQLite integrations. Their only references to micronaut-data transactions are `ConnectionCapabilities` and the reactive `TxManager` test class. I didn't read their sources in full.\n- The `txTest` sources, which use only the `TransactionOperations` interface.\n\n**Not established**\n\n- I didn't check whether anything in micronaut-sql other than the `jdbi` module's main code, `MicronautDataTransactionHandler`, uses the internal method.\n- I didn't check how the handler's `commit` and `rollback` would behave if you retyped the helper to the plain status.\n\n```json\n{\"repos\": [\"micronaut-sql\", \"micronaut-data\"], \"files\": [\"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\", \"micronaut-sql/jdbi/build.gradle\", \"micronaut-sql/gradle/libs.versions.toml\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java\"]}\n```"
+}

@@ -1,0 +1,65 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "b01",
+  "arm": "fetch",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:41:24.427Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0932134,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1611,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017360000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3237,
+      "cacheRead": 54378,
+      "cacheWrite": 13802,
+      "costUsd": 0.0930398
+    }
+  },
+  "firstCallCacheRead": 5149,
+  "wallMs": 29776,
+  "durationMs": 29095,
+  "durationApiMs": 22596,
+  "numTurns": 9,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Glob": 1,
+    "Read": 4,
+    "Grep": 1
+  },
+  "fetched": [
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read all the relevant code and am writing up the answer now.\n\n**Choosing the operations bean** (all in `micronaut-data`)\n\n`ConnectableInterceptor.intercept` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java:89`) does the following:\n\n- **Tenant:** if a `ConnectionDataSourceTenantResolver` is present, it calls `resolveTenantDataSourceName()` (`:91-95`).\n- **Return type:** `InterceptedMethod.of(...).resultType()` selects the kind of operations (`:151-173`):\n  - `PUBLISHER` uses `ReactiveStreamsConnectionOperations`. If that bean is also a `ReactorConnectionOperations`, the interceptor uses `withConnectionMono` or `withConnectionFlux`, depending on `isSingleResult()` (`:114-120`).\n  - `COMPLETION_STAGE` uses `AsyncConnectionOperations`.\n  - Anything else uses synchronous `ConnectionOperations`. A `SYNCHRONOUS` result calls `operations.execute(definition, c -> context.proceed())` (`:133`).\n- **Data source name:** the tenant data source wins. Otherwise it uses `@Connectable`'s string value (`:148`).\n- **Bean lookup:** `DefaultConnectionOperationsRegistry.provideSynchronous`, `provideReactive` and `provideAsync` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java:47-94`) look up the bean. A null name gets the default bean (`getBean(type, null)`). A non-null name uses `Qualifiers.byName`. A missing bean throws `ConfigurationException`.\n\n**Cache**\n\n`connectionInvocationMap` is a `ConcurrentHashMap` (`:58`). Its key is `TenantExecutableMethod(dataSource, targetType, method)`, where `dataSource` is the resolved tenant name and `targetType` is `context.getTarget().getClass()` (`:102`, `:231`). Its value is a `ConnectionInvocation` record holding the operations bean, the `ConnectionDefinition` and the `AnnotationMetadata` (`:201`). The entry is rebuilt if the `AnnotationMetadata` instance differs (`:105`).\n\nThe definition is built from `@Connectable` in `getConnectionDefinition` (`:177-189`). It takes a name of `DeclaringType.method`, plus `propagation` (default `PROPAGATION_DEFAULT`), `timeout` and `readOnly`.\n\n**Propagation**\n\n`AbstractConnectionOperations.getConnection` (`micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java:123-151`) first calls `findConnectionStatus()`. That method looks in `PropagatedContext` for a `ConnectionStatus` that this operations instance manages (`:95-101`). Then it switches on the propagation value:\n\n- **`REQUIRED`:** opens a new connection if none exists, otherwise reuses the existing one.\n- **`MANDATORY`:** reuses the existing connection, or throws `NoConnectionException` if there is none.\n- **`REQUIRES_NEW`:** always opens a new connection. The existing one is not suspended (`:145`).\n- **Anything else:** throws `ConnectionException`.\n\n`openNewConnectionInternal` calls `openConnection` and wraps the result in a `DefaultConnectionStatus` with `isNew=true`. `reuseExistingConnectionInternal` wraps the existing connection with `isNew=false` (`:173-184`).\n\n**Completion**\n\n`execute` (`:104-119`) runs `setupConnection`, applies any `ConnectionCustomizer`s, then runs the callback inside `connection.propagate(...)`. A `finally` block calls `complete(connection)`. That method (`:154-171`) runs these steps, each nested in a `finally` so a failure in one doesn't skip the next:\n\n1. `DefaultConnectionStatus.complete()` runs `executionComplete` on the synchronizations.\n2. `beforeClosed()` runs, but only if the connection is new.\n3. `closeConnection(status)` runs, but only if the connection is new.\n4. `afterClosed()` runs, but only if the connection is new.\n\nThe synchronizations are in `micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java:114-128`. They are sorted by order and run in reverse registration order (`:84-107`). A single exception is rethrown as is. Several are wrapped in an `IllegalStateException` with the rest suppressed.\n\nA reused connection is never closed by the inner call. It still runs `executionComplete`, but only on that call's own synchronizations.\n\n**Not established:** I didn't read the reactive or async `withConnection` implementations. The completion behaviour above is the synchronous path only.\n\n```json\n{\"repos\": [\"micronaut-data\"], \"files\": [\"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/interceptor/ConnectableInterceptor.java\", \"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/AbstractConnectionOperations.java\", \"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/support/DefaultConnectionStatus.java\", \"micronaut-data/data-connection/src/main/java/io/micronaut/data/connection/DefaultConnectionOperationsRegistry.java\"]}\n```"
+}

@@ -1,0 +1,75 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "d09",
+  "arm": "fetch-kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T05:52:47.156Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1123317,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 3399,
+      "cacheRead": 100459,
+      "cacheWrite": 16942,
+      "costUsd": 0.11183590000000002
+    },
+    "claude-haiku-5-5": {
+      "input": 1778,
+      "output": 636,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0004958
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 36508,
+  "durationMs": 35732,
+  "durationApiMs": 26762,
+  "numTurns": 12,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__atlas__search": 1,
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 2,
+    "Grep": 4,
+    "Read": 3
+  },
+  "fetched": [
+    "micronaut-sql",
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The breakage is confined to Jdbi. jOOQ and the other JDBC integrations don't call `findTransactionStatusInternal()`, so they are unaffected.\n\n**What breaks**\n\nThe one external caller is `micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java`. Its private helper `getRequiredTxStatus()` (line 123) calls `transactionManager.findTransactionStatusInternal()` (line 124). It needs the result as `DefaultTransactionStatus<Connection>`, which comes from `T` on `DataSourceTransactionManager` (the method itself is declared at `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java:70`).\n\n- **Making the method protected:** the call at line 124 no longer compiles, because the handler is in another package and isn't a subclass.\n- **Changing the return type to `TransactionStatus`:** `.orElseThrow(...)` then yields a plain `TransactionStatus`. It can't be assigned to `DefaultTransactionStatus<Connection>`, and the compile error is at the same place.\n\nThree Jdbi `TransactionHandler` methods go through `getRequiredTxStatus()`:\n- `commit` (line 61) and `rollback` (line 66) pass the status to `transactionManager.commit/rollback`.\n- `savepoint` (lines 95–97) calls `getConnectionStatus().getConnection().setSavepoint(...)` and then `setSavepoint(...)` on the status.\n- `rollbackToSavepoint` (line 106) and `releaseSavepoint` (line 116) read `getSavepoint()` and the JDBC connection.\n\nSo Jdbi's manual `handle.begin()`/`commit()`/`rollback()` and its savepoint operations (`handle.savepoint`, `rollbackToSavepoint`, `releaseSavepoint`) are what stop working. The reason is that they need Micronaut's own status object, with its connection status and savepoint slot.\n\nThe status type is only needed by `savepoint`, `rollbackToSavepoint` and `releaseSavepoint`, which use `getConnectionStatus()` and `get/setSavepoint`. `commit` and `rollback` could take the plain `TransactionStatus`, but they would still need access to the method.\n\n**How it would show up**\n\n`micronaut-sql/jdbi/build.gradle:26-28` declares `micronaut-data-tx` and `micronaut-data-tx-jdbc` as `compileOnly`. The catalog pins Micronaut Data at 5.1.5 (`gradle/libs.versions.toml:10`).\n\n- **A micronaut-sql build against the changed Data:** it fails at compile time in the Jdbi module.\n- **A released Jdbi jar run against the new Data:** it would already be compiled against the old signature, so it would fail at runtime with `NoSuchMethodError` or `IllegalAccessError`. This happens on the first manual commit, rollback or savepoint call, not at startup.\n- **`@EachBean(DataSourceTransactionManager)`:** Jdbi's handler bean is created without error, which is why the failure is late.\n\n**Not affected**\n\n- **jOOQ:** `MicronautTransactionProvider` (`jooq/.../MicronautTransactionProvider.java:61-78`) uses only `getTransaction`, `commit` and `rollback`. It carries the status as `TransactionStatus<Connection>` through `MicronautTransaction`.\n- **Spring-based jOOQ and Jdbi:** `SpringTransactionProvider` uses Spring's own API.\n- **Jdbi tests:** they use only the public `TransactionOperations` interface.\n- **jOOQ R2DBC tests:** they use `ReactorReactiveTransactionOperations`.\n- **The rest of the micronaut-sql repo:** `jdbc-sqlite` only uses `ConnectionCapabilities`. The Hibernate modules aren't part of this question; I didn't inspect them.\n- **Micronaut Data itself:** inside Data, `AbstractTransactionOperations` (lines 131 and 172) calls the method from within the class hierarchy, so a protected method would still work there.\n\nI checked only the micronaut-sql and micronaut-data repos. Other organisation repos that might call the method were not searched.\n\n```json\n{\"repos\": [\"micronaut-sql\", \"micronaut-data\"], \"files\": [\"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\", \"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\", \"micronaut-sql/jdbi/build.gradle\", \"micronaut-sql/jooq/build.gradle\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransaction.java\", \"micronaut-sql/gradle/libs.versions.toml\"]}\n```"
+}

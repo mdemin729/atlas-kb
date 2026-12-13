@@ -1,0 +1,60 @@
+{
+  "suite": "micronaut-opus",
+  "run": "kbonly-sonnet",
+  "task": "d14",
+  "arm": "kb-only",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T06:04:28.348Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1290849,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2748,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002873
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3526,
+      "cacheRead": 94856,
+      "cacheWrite": 21006,
+      "costUsd": 0.1287976
+    }
+  },
+  "firstCallCacheRead": 6025,
+  "wallMs": 25517,
+  "durationMs": 24691,
+  "durationApiMs": 24969,
+  "numTurns": 12,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__search": 8,
+    "mcp__atlas__read_page": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The wikis don't give line numbers, and they don't cover micronaut-data's procedure internals or the repository method signatures. I cite files without lines and mark those gaps below.\n\n**Key to stored id**\n- `OracleSyncCache` calls `OracleKeySerializer.serialize` (`micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java`).\n- The interceptor key is turned into a list of arguments. A `ParametersKey` becomes its parameters, `ZERO_ARG_KEY` becomes an empty list, and any other key becomes a single element.\n- That list is encoded as OSON bytes, which are stored as `KEY_PAYLOAD`. The bytes are hashed with SHA-256 into `KEY_HASH` (`RAW(32)`). The row id is `CacheEntryId(cacheName, keyHash)`.\n- `OracleCacheFactory` (same module) builds the serializer from a cloned `SerdeRegistry`. That registry forces `sortPropertiesAlphabetically` and `writeSortedMapEntries`, so equal keys produce identical bytes and the same hash.\n- I couldn't establish which mapper class the key serializer itself uses. The wiki says only that keys and values use the same OSON encoding.\n\n**Value encoding**\n- `OracleCacheFactory` passes the application's `OracleJdbcJsonBinaryObjectMapper` to each cache (`micronaut-serialization/serde-oracle-jdbc-json`). It is a binary OSON mapper with `@Order(200)`.\n- Values are written to `VALUE_PAYLOAD` (BLOB) as OSON. A get decodes them to the requested `Argument` type.\n\n**Put**\n- Non-blocking mode (`blocking=false`): `OracleCacheEntryRepository.save` (`@JdbcRepository`, Oracle dialect).\n- Blocking mode (`blocking=true`): `OracleCacheEntryRepository.blockingPut`, which calls `<prefix>_CACHE_PUT_BLOCKING`. Its arguments are the cache name, key hash, key payload, value payload, expiry, weight and `insertOnly` (0 for `put`, 1 for `putIfAbsent`). It also has an OUT `status`.\n- `put(key, null)` deletes the entry instead.\n- How micronaut-data turns `@Procedure` into a JDBC call: `ProcedureMethodMatcher` handles it at compile time. I couldn't establish the runtime classes that build the `CallableStatement`, register the OUT parameter or read the status, and I can't confirm the exact `blockingPut` signature.\n- After the call, `OracleSyncCache` accepts the statuses `INSERTED`, `UPDATED_PAYLOAD` and `UPDATED`. For `putIfAbsent` it also accepts `UPDATED_TIMESTAMP`. Any other status throws `IllegalStateException`.\n\n**Get**\n- `OracleSyncCache.getBySerializedKey` calls `findById(cacheName, keyHash)`.\n- **Expired entry** (`EXPIRES_AT` in the past): the row is deleted and the get reports a miss.\n- **Hit**: it updates `LAST_ACCESS_AT` and `EXPIRES_AT`, then decodes the value. The new expiry is the earlier of created + expire-after-write and now + expire-after-access.\n- `getExecutorService()` returns the blocking executor, so async and reactive callers are offloaded to it.\n- I couldn't establish the names of the non-blocking and blocking repository finder methods beyond `findById`, `save`, `delete` and `update`.\n\n**Duplicate key**\n- Non-blocking `put`: on ORA-00001 it deletes and saves again. `putIfAbsent` returns the existing value.\n- Blocking: the procedure inserts a placeholder row and catches `DUP_VAL_ON_INDEX`. With `insertOnly=1` it refreshes only the timestamps (`UPDATED_TIMESTAMP`). Otherwise it overwrites the payload (`UPDATED_PAYLOAD`).\n\n**Database failure**\n- With `fail-open=true` (the default), any `RuntimeException` from a repository call is logged at debug level. It also sets `unavailableUntilNanos = now + fail-open-retry-interval` (default 30s). Until then, reads behave as unavailable and writes are skipped.\n- With `fail-open=false`, the exception goes to `CacheInterceptor` and its `CacheErrorHandler`.\n- Serialization and decoding errors always propagate.\n- The procedure rolls back to its savepoint on other errors and re-raises them.\n\n```json\n{\"repos\": [\"micronaut-cache\", \"micronaut-serialization\", \"micronaut-data\"], \"files\": [\"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/CacheEntryEntity.java\", \"micronaut-cache/cache-oracle/src/main/resources/db/migration/oracle-cache/V1__oracle_cache_schema.sql\", \"micronaut-serialization/serde-oracle-jdbc-json/src/main/java/io/micronaut/serde/oracle/jdbc/json/OracleJdbcJsonBinaryObjectMapper.java\", \"micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/finders/ProcedureMethodMatcher.java\"]}\n```"
+}

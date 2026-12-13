@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d15",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:29:11.539Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.30955180000000004,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2755,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028750000000000005
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 6163,
+      "cacheRead": 318743,
+      "cacheWrite": 53931,
+      "costUsd": 0.30926430000000005
+    }
+  },
+  "firstCallCacheRead": 8295,
+  "wallMs": 40909,
+  "durationMs": 40149,
+  "durationApiMs": 39295,
+  "numTurns": 21,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 12,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "A `@Serdeable` class gets its generated serializer from a source-generation visitor, and the runtime registry then picks it up as an ordinary `Serializer` bean. I did not find where `SerdeableGenerated` is applied to the generated classes.\n\n**Visitor order** (higher order runs first, per the comment at `micronaut-serialization/serde-processor/.../SerdeSourceGenVisitor.java:216`). Both visitors are registered in `serde-processor/src/main/resources/META-INF/services/io.micronaut.inject.visitor.TypeElementVisitor`.\n1. `SerdeAnnotationVisitor` runs at `IntrospectedTypeElementVisitor.POSITION + 100`, which is 0 (`SerdeAnnotationVisitor.java:1934`; `micronaut-core/core-processor/.../IntrospectedTypeElementVisitor.java:83`).\n2. `SerdeSourceGenVisitor` runs at `POSITION + 50`, which is -50 (`SerdeSourceGenVisitor.java:223`).\n3. `IntrospectedTypeElementVisitor` runs at -100 and writes the introspection.\n\n**Metadata recorded on the class.** `SerdeAnnotationVisitor.visitClassInternal` calls `element.getBeanProperties()` and then annotates the class. The annotations are `@Serdeable` and `@Introspected` with `accessKind` METHOD and FIELD and `visibility` PUBLIC (`SerdeAnnotationVisitor.java:1037-1042`). It also adds `SerdeConfig` data, such as the subtype discriminator members. The visitor does this unless the class already has `Serdeable.Serializable` or `Serdeable.Deserializable`.\n\n**Generation and naming.**\n- `SerdeSourceGenVisitor.start` finds a sourcegen backend with `SourceGenerators.findByLanguage` (`SerdeSourceGenVisitor.java:90`). For Kotlin it sets none, so Kotlin types always use the runtime serdes.\n- `visitClass` skips primitive, array and private types. It also skips types that lack `@Serdeable`, `SerdeableGenerated`, `Serdeable.Serializable`, `Serdeable.Deserializable` or the JAXB annotations it lists (`SerdeSourceGenVisitor.java:95-108`).\n- It then calls `SimpleSerdeShapeAnalyzer.analyze` and builds a `ClassDef` per eligible direction.\n- `SerdeSourceGenClassNaming` names the class `<package>.Serde<Outer_Inner><Serializer|Deserializer>`, with `.` and `$` replaced by `_` (`SerdeSourceGenClassNaming.java:40-48`).\n- `BeanSerializerSourceGen` builds the class as a `@Prototype`, `@Internal` class that implements `Serializer<T>` and `ObjectSerializer<T>`. It adds `@Secondary` when properties use field access (`BeanSerializerSourceGen.java:204-242`). Record and enum generators sit alongside it.\n\n**Source and compilation.** `SourceGenerator.write(def, context, element)` marks the class as generated and calls `context.visitGeneratedSourceFile(...)`. It then writes the source through the language backend (`micronaut-sourcegen/sourcegen-generator/.../SourceGenerator.java:58-82`, `JavaPoetSourceGenerator.java:93`). The Java compiler compiles that file, and the Micronaut bean processing then handles the generated class like any other bean.\n\n**Runtime lookup.** `DefaultSerdeRegistry` collects `BeanDefinition<Serializer>` and `BeanDefinition<Deserializer>` (`DefaultSerdeRegistry.java:77-78`). `findSerializer` and `findDeserializer` filter them with `MatchArgumentQualifier` and cache the result per `TypeKey` (`DefaultSerdeRegistry.java:282`, `337`). A generated serde has a constructor of `(EncoderContext, Argument)` or `(DecoderContext, Argument)`, so the registry wraps it in `SpecificBeanSerializer` or `SpecificBeanDeserializer`.\n\n**When the runtime object serde is used instead.**\n- **Analysis fallbacks.** `SimpleSerdeShapeAnalyzer` rejects a direction for a skipped type, an unsupported shape or annotation, and subtyped types (`SerSubtyped`, a subtyped supertype or subtyped property types). It has other checks I did not read. When a direction is rejected the visitor emits nothing for it.\n- **Kotlin.** No generated serde exists for Kotlin types.\n- **Specific for another type.** A generated serde is dropped when the lookup is for a different type, such as a supertype or subtype (`DefaultSerdeRegistry.java:376-397`).\n- **Hand-written serde.** A hand-written serde declared for exactly the looked-up type replaces the generated one (`DefaultSerdeRegistry.java:405-425`).\n- **Pre-instantiate callback.** If a pre-instantiate callback is registered, generated deserializers are filtered out (`DefaultSerdeRegistry.java:286`).\n- **No match.** With no candidate, the registry falls back to `objectSerializer` or `objectDeserializer` (`DefaultSerdeRegistry.java:313`, `365`).\n\n```json\n{\"repos\":[\"micronaut-serialization\",\"micronaut-sourcegen\",\"micronaut-core\"],\"files\":[\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/SerdeAnnotationVisitor.java\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenClassNaming.java\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SimpleSerdeShapeAnalyzer.java\",\"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/beans/BeanSerializerSourceGen.java\",\"micronaut-serialization/serde-support/src/main/java/io/micronaut/serde/support/DefaultSerdeRegistry.java\",\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerator.java\",\"micronaut-core/core-processor/src/main/java/io/micronaut/inject/beans/visitor/IntrospectedTypeElementVisitor.java\"]}\n```"
+}

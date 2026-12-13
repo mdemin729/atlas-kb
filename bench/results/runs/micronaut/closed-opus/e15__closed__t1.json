@@ -1,0 +1,46 @@
+{
+  "suite": "micronaut",
+  "run": "closed-opus",
+  "task": "e15",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-10T14:46:51.991Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0880902,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2695,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 3537,
+      "cacheRead": 1711,
+      "cacheWrite": 2090,
+      "costUsd": 0.08781019999999999
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 30397,
+  "durationMs": 29777,
+  "durationApiMs": 30196,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** I can't confirm line numbers at these commits, so citations name files and identifiers only. Points marked *unverified* are from memory of the 4.x code line.\n\n**Login (`POST /login`).** micronaut-security's `LoginController` (`micronaut-security/security/src/main/java/io/micronaut/security/endpoints/LoginController.java`) authenticates via `Authenticator`. It publishes `LoginSuccessfulEvent` and calls `LoginHandler.loginSuccess`. In session mode that handler is `SessionLoginHandler`:\n\n- It calls `SessionForRequest.find(request)`, which reads the request attribute `HttpSessionFilter.SESSION_ATTRIBUTE`.\n- Otherwise it calls `SessionForRequest.create(sessionStore, request)`, which does `sessionStore.newSession()` and sets that attribute.\n- It puts the `Authentication` into the session under `SecurityFilter.AUTHENTICATION` (`\"micronaut.AUTHENTICATION\"`).\n- It returns a 303 redirect to the configured login-success URL.\n\nAs far as I can establish, an existing session is **reused, not regenerated**. I could not confirm any session-fixation ID rotation at this commit; check this first.\n\n**Storing and the cookie.** The handler does not save anything. `HttpSessionFilter` (micronaut-session) does it on the response path after `chain.proceed`:\n\n- If the request attribute holds a session that is new or modified, it calls `SessionStore.save` (`InMemorySessionStore`).\n- It then calls each `HttpSessionIdEncoder`. `CookieHttpSessionIdStrategy.encodeId` writes a cookie named by `HttpSessionConfiguration`, default `SESSION`.\n- The cookie value is the session id, a UUID from the id generator.\n- The cookie uses the configured path, domain, `HttpOnly` and `Secure` settings, with max-age only when remember-me is set.\n- Whether the value is additionally Base64-encoded is *unverified*.\n\n**Next request.**\n\n1. Filter order: `HttpSessionFilter` is ordered at `ServerFilterPhase.SESSION`, and `SecurityFilter` at `ServerFilterPhase.SECURITY`. Since SESSION precedes SECURITY, the session filter runs first.\n2. `CookieHttpSessionIdStrategy.resolveIds` reads the `SESSION` cookie.\n3. `sessionStore.findSession(id)` loads the session, and the filter stores it in the request attribute.\n4. `SecurityFilter` runs its `AuthenticationFetcher`s. `SessionAuthenticationFetcher` reads the session from the attribute (`SessionForRequest.find`) and returns `session.get(SecurityFilter.AUTHENTICATION, Authentication.class)`.\n5. The security rules then evaluate that `Authentication`. If none is found, the request is anonymous and the rejection handler redirects to the configured URL.\n\n**Expiry.**\n\n- `InMemorySession.isExpired()` compares `lastAccessedTime + maxInactiveInterval` with now.\n- `InMemorySessionStore.findSession` returns empty for an expired session and invalidates it.\n- The store's Caffeine cache also evicts entries after access based on `max-inactive-interval`. The exact mechanism here is *unverified*.\n- An empty result means no attribute is set, so `SessionAuthenticationFetcher` yields nothing. A new session is only created if something writes to it.\n\n```json\n{\"repos\": [\"micronaut-security\", \"micronaut-session\"], \"files\": [\"micronaut-security/security/src/main/java/io/micronaut/security/endpoints/LoginController.java\", \"micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionLoginHandler.java\", \"micronaut-security/security-session/src/main/java/io/micronaut/security/session/SessionAuthenticationFetcher.java\", \"micronaut-security/security/src/main/java/io/micronaut/security/filters/SecurityFilter.java\", \"micronaut-session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java\", \"micronaut-session/src/main/java/io/micronaut/session/http/CookieHttpSessionIdStrategy.java\", \"micronaut-session/src/main/java/io/micronaut/session/InMemorySessionStore.java\", \"micronaut-session/src/main/java/io/micronaut/session/http/SessionForRequest.java\"]}\n```"
+}

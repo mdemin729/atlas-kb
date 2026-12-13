@@ -1,0 +1,76 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "d11",
+  "arm": "fetch-kb",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T06:05:11.095Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1456769,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 24,
+      "output": 5628,
+      "cacheRead": 174935,
+      "cacheWrite": 17886,
+      "costUsd": 0.1453655
+    },
+    "claude-haiku-5-5": {
+      "input": 1674,
+      "output": 288,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003114
+    }
+  },
+  "firstCallCacheRead": 5928,
+  "wallMs": 52044,
+  "durationMs": 51325,
+  "durationApiMs": 40342,
+  "numTurns": 31,
+  "modelCalls": 12,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 3,
+    "Grep": 13,
+    "Read": 7,
+    "Glob": 6
+  },
+  "fetched": [
+    "micronaut-sourcegen",
+    "micronaut-serialization",
+    "micronaut-data"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "If `findByLanguage` threw `IllegalStateException` when no generator is registered, Java and Groovy compilations would be unaffected. Kotlin would be unaffected in serde-processor and would fail in both data processors. I read the code and build files only and ran no compilation. I did not check how Micronaut's Kotlin processor, KSP, handles an exception thrown from a visitor.\n\n**Which generators are registered**\n- `micronaut-sourcegen/sourcegen-generator-java/.../META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator:1-2` registers `JavaPoetSourceGenerator` for JAVA and `GroovyPoetSourceGenerator` for GROOVY.\n- `KotlinPoetSourceGenerator` (KOTLIN) lives in `sourcegen-generator-kotlin`.\n- Bytecode generators exist in `sourcegen-generator-bytecode` and `sourcegen-generator-bytecode-jdk`. I did not establish which language they report.\n- `SourceGenerators.findByLanguage` is at `micronaut-sourcegen/sourcegen-generator/.../SourceGenerators.java:54-56`.\n\n**Build declarations**\n- `micronaut-serialization/serde-processor/build.gradle.kts:10-11` and `micronaut-data/data-processor/build.gradle:24-25` add only `sourcegen.generator` and `sourcegen.generator.java`. `micronaut-data/data-jpa-metamodel-processor/build.gradle:30-31` does the same.\n- None of the three depends on `sourcegen-generator-kotlin`.\n- I did not check whether a user's own build adds a Kotlin backend, as the comment at `SerdeSourceGenVisitor.java:82-85` suggests can happen.\n\n**Per processor**\n- **serde-processor** (`SerdeSourceGenVisitor.start`, `micronaut-serialization/serde-processor/.../SerdeSourceGenVisitor.java:86-90`):\n  - **Kotlin:** unchanged. It returns early with `sourceGenerator = null` before `findByLanguage` is reached, so Kotlin types keep using the runtime serdes.\n  - **Java/Groovy:** a generator is found, so nothing changes.\n  - **Failure case:** `start()` runs once per compilation, before any class is visited. If neither the Java nor Groovy backend were on the classpath, the exception would fail the whole compilation, even with no `@Serdeable` classes.\n- **data-jpa-metamodel-processor** (`JpaMetamodelProcessorVisitor.visitClass`, `micronaut-data/data-jpa-metamodel-processor/.../JpaMetamodelProcessorVisitor.java:112-115`):\n  - **Kotlin:** with no Kotlin generator on the classpath, the null-and-return branch becomes dead code. Each Kotlin class that reaches line 112 would throw `IllegalStateException`.\n  - Only classes that pass `isEnabled`, `supportedClass`, `jakartaPersistenceIsPresent` and the `processed` check reach that line (`:100-104`).\n  - The surrounding `catch (Exception)` at `:120-122` wraps it, so the error would read `ProcessingException: Failed to generate a @<JAKARTA_STATIC_METAMODEL>: <message>`, reported on that element.\n  - **Java/Groovy:** unchanged.\n- **data-processor** (`GenerateJakartaDataMetamodelVisitor.visitClass`, `micronaut-data/data-processor/.../GenerateJakartaDataMetamodelVisitor.java:111-122`):\n  - **Kotlin:** the same failure as above, with the message `Failed to generate a @<JAKARTA_DATA_STATIC_METAMODEL>: ...` (`:128-129`).\n  - It reaches line 119 for any class that has `@MappedEntity` or `@Embeddable`. The `processed` term in the guard at `:111` is ANDed in, so it doesn't narrow that. I did not check the visitor's `query()`, so I can't say whether the visitor runs for every Kotlin build or only some.\n  - **Java/Groovy:** unchanged.\n\nThe two data visitors build the `ClassDef` before the lookup, so the failure would come after that work.\n\n```json\n{\"repos\": [\"micronaut-sourcegen\", \"micronaut-serialization\", \"micronaut-data\"], \"files\": [\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java\", \"micronaut-sourcegen/sourcegen-generator-java/src/main/resources/META-INF/services/io.micronaut.sourcegen.generator.SourceGenerator\", \"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java\", \"micronaut-serialization/serde-processor/build.gradle.kts\", \"micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java\", \"micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java\", \"micronaut-data/data-processor/build.gradle\", \"micronaut-data/data-jpa-metamodel-processor/build.gradle\"]}\n```"
+}

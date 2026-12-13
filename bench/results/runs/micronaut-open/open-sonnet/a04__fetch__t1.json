@@ -1,0 +1,64 @@
+{
+  "suite": "micronaut-open",
+  "run": "open-sonnet",
+  "task": "a04",
+  "arm": "fetch",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T04:26:51.898Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__workspace__fetch_repository",
+    "mcp__workspace__list_repositories"
+  ],
+  "mcpServers": [
+    {
+      "name": "workspace",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.15596100000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1611,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001741
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 3992,
+      "cacheRead": 114069,
+      "cacheWrite": 26107,
+      "costUsd": 0.1557869
+    }
+  },
+  "firstCallCacheRead": 4451,
+  "wallMs": 51820,
+  "durationMs": 50981,
+  "durationApiMs": 29593,
+  "numTurns": 17,
+  "modelCalls": 8,
+  "toolCalls": {
+    "mcp__workspace__list_repositories": 1,
+    "mcp__workspace__fetch_repository": 1,
+    "Grep": 4,
+    "Read": 10
+  },
+  "fetched": [
+    "micronaut-core"
+  ],
+  "denials": 0,
+  "retries": 0,
+  "answer": "All of this is in `micronaut-core`. The `Pool49.openConnection` body (`Pool49.java:242`) was not read.\n\n**Where the component comes from.** `RetainedClientConnections` is an `@Internal` interface (`http-client/.../netty/RetainedClientConnections.java:42`). The only implementation is `DevClientConnections` (`dev/src/main/java/io/micronaut/dev/http/DevClientConnections.java:83`). It is a `@Singleton` that requires `DevEventLoopGroups`, `DevRuntime` and `@DevelopmentActive`. It is also `@Retain`ed, so it survives restarts until the client, TLS, event-loop or Netty configuration changes. `DefaultNettyHttpClientRegistry.java:696` looks it up with `findBean(...).orElse(null)` and passes it to the builder. Outside dev mode it is null, and clients close their connections as usual.\n\n**Which clients are eligible.** `ConnectionManager.retainedClient` (`ConnectionManager.java:376-394`) returns null, so nothing is retained, if any of these holds:\n- the client owns its event-loop group (`shutdownGroup`);\n- it uses HTTP/3, pcap logging or `connectTtl`;\n- it has a proxy address, selector or proxy SSL configuration;\n- its pool version isn't V4_9 (Pool40 can't take back connections);\n- it has customizers, or `resolverGroupMode` is null;\n- `isRetainable` is false because a component's classloader is a `GenerationClassLoader` (`DevClientConnections.java:126-134`).\n\nOnly HTTP/1.1 connections on retained event loops are kept (`DevClientConnections.java:140`).\n\n**Identity.**\n- It is the string `serviceId|configClass|dnsMode|plaintextMode|alpnProtocols|digest` (`ConnectionManager.java:391`).\n- The digest is an HMAC-SHA256 of the TLS settings (`ConnectionSettingsDigest.of`, `ConnectionSettingsDigest.java:57-82`). The key is random per `DevClientConnections` instance (`DevClientConnections.java:109-111`).\n- The digest is null, and so is the identity, if there is a ready `SSLContext`, a key or trust name, a hostname verifier, a key or trust store while TLS is enabled, or a proxy.\n- `refresh()` resets the identity to null and then recomputes it (`ConnectionManager.java:425,443`).\n\n**Shutdown.** `PoolHolder.shutdown` (`ConnectionManager.java:2058-2077`) closes every connection unless the client has an identity and no customizers and the connection is HTTP/1. For those, `Http1ConnectionHolder.retainOrClose` (`ConnectionManager.java:2458-2473`) runs on the connection's event loop. It closes the connection if any of these holds:\n- a request is live;\n- the connection is winding down;\n- the identity is null or differs from the one the connection was made with;\n- the channel is inactive;\n- `detachHandlers` finds a foreign handler;\n- `retain` returns false.\n\nOtherwise `detachHandlers` strips every handler except the transport write tracker and the TLS handler (`ConnectionManager.java:2481-2496`), and `retain` stores a `Kept` entry. `windDownIdlePools` also leaves such idle connections open (`ConnectionManager.java:819-839`).\n\n**Adoption.**\n- *At start-up:* the constructor calls `adoptRetained` (`ConnectionManager.java:360-363,404-418`). For each `retained(client)` entry it gets or creates the pool for that remote and calls `pool.openConnection(eventLoop)`. It then waits up to `ADOPTION_TIMEOUT_MILLIS` unless it is on an event loop.\n- *When the pool asks for a connection:* `openNewConnection` (`ConnectionManager.java:1939-1957`) calls `adopt(client, requestKey, eventLoop)`. A match needs the same identity, remote and event loop. If nothing matches, it connects normally.\n- *Taking the channel:* `adoptOrConnect` (`ConnectionManager.java:1969-1978`) closes the channel and opens a new connection if the channel is inactive, on a different loop, or the identity changed. Otherwise it re-adds the write tracker, runs `initHttp1`, and wraps the channel in a new `Http1ConnectionHolder`.\n\n**Expiry.** `generationEnded` closes kept connections that no client took back during one full generation (`DevClientConnections.java:186-199`). `close()` closes all of them, and `Kept.onClose` drops any the remote closes.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/RetainedClientConnections.java\", \"micronaut-core/dev/src/main/java/io/micronaut/dev/http/DevClientConnections.java\", \"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java\", \"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java\", \"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/DefaultNettyHttpClientRegistry.java\", \"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/Pool.java\", \"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/Pool40.java\"]}\n```"
+}
