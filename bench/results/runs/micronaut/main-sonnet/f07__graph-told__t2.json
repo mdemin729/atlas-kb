@@ -1,0 +1,69 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f07",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T19:32:19.448Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1075257,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2749,
+      "output": 244,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003969
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3444,
+      "cacheRead": 64128,
+      "cacheWrite": 16564,
+      "costUsd": 0.1071288
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 45873,
+  "durationMs": 22206,
+  "durationApiMs": 22527,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 6,
+    "Grep": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Applicability and exclusion**\n- `OpenTelemetryServerFilter` is annotated `@Filter(SERVER_PATH)` (`micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java:51`). `SERVER_PATH` is `${tracing.http.server.path:/**}`, defined in `AbstractOpenTelemetryFilter.java:34`, so by default it matches every path.\n- It also needs a `Tracer` bean (`@Requires(beans = Tracer.class)`, line 52). Its order is `ServerFilterPhase.TRACING` (line 73).\n- Exclusion uses `otel.exclusions`, a list of regexes, in `OpenTelemetryExclusionsConfiguration` (`micronaut-tracing/tracing-opentelemetry/src/main/java/io/micronaut/tracing/opentelemetry/instrument/util/OpenTelemetryExclusionsConfiguration.java:31-71`). `exclusionTest()` returns null when the list is empty. Otherwise it returns a predicate that needs a full `matches()` against the request path.\n- `AbstractOpenTelemetryFilter.shouldExclude(path)` (lines 56-58) applies that predicate. `doFilter` calls it with `request.getPath()` at line 81. An excluded request goes straight to `chain.proceed`.\n\n**Instrumenter** (`MicronautHttpServerTelemetryFactory.java:68-85`)\n- It is a `@Prototype` bean named `micronautHttpServerTelemetryInstrumenter`, requiring `OpenTelemetry`. The instrumentation name is `io.micronaut.http.server`.\n- The span name comes from `HttpSpanNameExtractor.create(MicronautHttpServerAttributesGetter.INSTANCE)`.\n- The route comes from the `HttpServerRoute.create(...)` context customizer. The getter (`MicronautHttpServerAttributesGetter.java:81-92`) uses the `UriRouteInfo` match template from `HttpAttributes.ROUTE_INFO`. If that is absent, it falls back to `HttpAttributes.URI_TEMPLATE`.\n- Attributes come from the `@Server`-qualified `AttributesExtractor` beans. The one defined here is `HttpServerAttributesExtractor` (lines 92-103). Captured request and response headers come from `OpenTelemetryHttpServerConfig`, if that bean exists.\n- Status uses `HttpSpanStatusExtractor`. Metrics use `HttpServerMetrics.get()`.\n- The instrumenter is built with `buildServerInstrumenter(HttpRequestGetter.INSTANCE)`. That `TextMapGetter` reads the incoming request headers (`HttpRequestGetter.java:24-39`), so the parent context is extracted from them by the configured propagators.\n- In the filter, `Context.current()` is passed as the parent context (`OpenTelemetryServerFilter.java:87`).\n\n**Start, propagation and end** (`OpenTelemetryServerFilter.java:77-112`)\n- The filter checks `instrumenter.shouldStart`, then calls `instrumenter.start(parentContext, request)`.\n- It makes the span current by adding `new OpenTelemetryPropagationContext(context)` to `PropagatedContext` and calling `propagate()` in a try-with-resources scope. It also writes the captured `PropagatedContext` into the Reactor context with `ReactorPropagation.addPropagatedContext`, so downstream operators see it.\n- In `doOnNext`, a response with `HttpAttributes.EXCEPTION` or a code of 400 or more goes to `onError`. Any other response calls `instrumenter.end(context, request, response, null)`.\n- `doOnError` also calls `onError`.\n\n**Error marking**\n- `onError` (lines 114-123) sets `StatusCode.ERROR` and calls `recordException` if there is a throwable. It then calls `instrumenter.end` and sets the `CONTINUE` attribute on the request.\n\n**No second span**\n- On entry the filter sets the request attribute `...-applied` (line 85). If `APPLIED` is already set and `CONTINUE` is not, it skips tracing (line 81). This guard covers a re-run of the filter for the same request.\n- `CONTINUE` is set only after an error response has ended the span. A re-run after an error, such as error-route handling, therefore starts a new span.\n\nI did not check how `HttpServerRoute` or `HttpSpanStatusExtractor` behave internally, because they are in the OpenTelemetry library.\n\n```json\n{\"repos\": [\"micronaut-tracing\"], \"files\": [\"micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/OpenTelemetryServerFilter.java\", \"micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/MicronautHttpServerTelemetryFactory.java\", \"micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/AbstractOpenTelemetryFilter.java\", \"micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/MicronautHttpServerAttributesGetter.java\", \"micronaut-tracing/tracing-opentelemetry-http/src/main/java/io/micronaut/tracing/opentelemetry/instrument/http/server/HttpRequestGetter.java\", \"micronaut-tracing/tracing-opentelemetry/src/main/java/io/micronaut/tracing/opentelemetry/instrument/util/OpenTelemetryExclusionsConfiguration.java\"]}\n```"
+}

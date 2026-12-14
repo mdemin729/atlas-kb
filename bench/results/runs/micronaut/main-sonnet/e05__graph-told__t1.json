@@ -1,0 +1,68 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "e05",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T19:02:15.406Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.16067320000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2776,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002921
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4978,
+      "cacheRead": 160491,
+      "cacheWrite": 23630,
+      "costUsd": 0.1603811
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 49328,
+  "durationMs": 30933,
+  "durationApiMs": 30522,
+  "numTurns": 19,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 10
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Static files are served by Micronaut itself on all three runtimes unless Jetty's native handler is opted into. Servlet-side, each `micronaut.router.static-resources` entry only adds a servlet mapping. I did not open core's `RequestLifecycle` source. That the `findFile` hook is core's is inferred from the override.\n\n**Two beans per entry**\n- Core's `StaticResourceConfiguration` is an `@EachProperty` class on `micronaut.router.static-resources` (`micronaut-core/router/src/main/java/io/micronaut/web/router/resource/StaticResourceConfiguration.java:40-46`). It holds `enabled`, `paths`, `mapping` and the core-only `preCompressed`/`cacheMaxEntries` settings. `getResourceLoaders()` rejects a bare `classpath:` and unknown path schemes (`:112-129`).\n- Servlet's `ServletStaticResourceConfiguration` is an `@EachProperty` interface on the same prefix, with `mapping`, `paths`, `enabled` and `cacheControl` (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java:30-64`).\n- `@Indexed(ServletStaticResourceConfiguration.class)` (`:31`) adds the bean to core's bean index under that type. That lets `List<ServletStaticResourceConfiguration>` be injected without scanning every `Toggleable`. It also keeps the servlet beans apart from core's class beans, which are collected by `StaticResourceResolverFactory.build(List<StaticResourceConfiguration>)`.\n\n**Filtering and validation**\n- `ServletServerFactory` (`servlet-core/.../server/ServletServerFactory.java:70-80`) keeps only enabled entries.\n- It throws `ConfigurationException` if a path is exactly `classpath:`.\n- `servlet-engine` has an older, deprecated copy of the interface and factory (`servlet-engine/.../ServletStaticResourceConfiguration.java:30-33`). The three runtime factories import the `servlet-core` types.\n\n**Per runtime**\n- **Tomcat** (`http-server-tomcat/.../TomcatFactory.java:166-168`) and **Undertow** (`http-server-undertow/.../UndertowFactory.java:392-394`) only call `MicronautServletInitializer.addMicronautServletMapping(config.getMapping())`. That adds the mapping to the Micronaut servlet (`servlet-engine/.../MicronautServletInitializer.java:301-305`). The paths and `cacheControl` are not used.\n- **Jetty** does the same by default. Only when `jettyConfiguration.isNativeStaticResources()` is true does `configureServletInitializer` build a `ContextHandler` per entry through `toHandler` (`JettyFactory.java:386-397`).\n  - `toHandler` resolves `classpath:` or file paths and throws if one is missing (`:472-491`).\n  - It trims a trailing `/**` from the mapping, disallows directory listings, and adds CORS handling if enabled (`:493-511`).\n\n**Who serves a file by default**\n`ServletHttpHandler` gets core's `StaticResourceResolver` bean (`servlet-core/.../ServletHttpHandler.java:139`). Its inner `ServletRequestLifecycle` extends core's `RequestLifecycle` and overrides `findFile(HttpRequest)` (`:718-721`). That calls `matchFile(path)`, which runs `staticResourceResolver.resolve(path)` and returns a `SystemFile` for a readable `file:` URL, or a `StreamedFile` otherwise (`:647-667`). So core's `StaticResourceResolver` and the `RequestLifecycle.findFile` hook do the serving, and the servlet only forwards the mapping.\n\n**cache-control**\nThe `cacheControl` member (default `private,max-age=60`) is read only in Jetty's native path, where it goes to `ResourceHandler.setCacheControl` if non-empty (`JettyFactory.java:503-505`). In the default path it has no effect. The interface Javadoc says the header there is governed by `micronaut.server.responses.file` (`ServletStaticResourceConfiguration.java:54-58`). I did not check that property's implementation.\n\n```json\n{\"repos\": [\"micronaut-servlet\", \"micronaut-core\"], \"files\": [\"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java\", \"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletServerFactory.java\", \"micronaut-servlet/http-server-jetty/src/main/java/io/micronaut/servlet/jetty/JettyFactory.java\", \"micronaut-servlet/http-server-tomcat/src/main/java/io/micronaut/servlet/tomcat/TomcatFactory.java\", \"micronaut-servlet/http-server-undertow/src/main/java/io/micronaut/servlet/undertow/UndertowFactory.java\", \"micronaut-servlet/servlet-engine/src/main/java/io/micronaut/servlet/engine/initializer/MicronautServletInitializer.java\", \"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java\", \"micronaut-core/router/src/main/java/io/micronaut/web/router/resource/StaticResourceConfiguration.java\"]}\n```"
+}

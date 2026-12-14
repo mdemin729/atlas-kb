@@ -1,0 +1,66 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b13",
+  "arm": "graph-only",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T19:52:10.567Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.060844699999999995,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2753,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028779999999999995
+    },
+    "claude-sonnet-5-5": {
+      "input": 6,
+      "output": 2061,
+      "cacheRead": 22629,
+      "cacheWrite": 9418,
+      "costUsd": 0.0605569
+    }
+  },
+  "firstCallCacheRead": 4527,
+  "wallMs": 38215,
+  "durationMs": 18309,
+  "durationApiMs": 15325,
+  "numTurns": 5,
+  "modelCalls": 3,
+  "toolCalls": {
+    "mcp__graphify__query_graph": 1,
+    "mcp__graphify__get_node": 2,
+    "mcp__graphify__get_neighbors": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Only the graph's file and symbol structure was available to me, not the source text. I could not confirm the priority default, the exact SQL, the rollback detection or the string parsing. Where I name those, I'm inferring from method names.\n\n**Files that must change**\n- **`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java`**\n  - The nested enum `Priority` (L56) has `LOW` (L57), `MEDIUM` (L58) and `HIGH` (L59).\n  - This is where \"no priority given\" is defined, so the default must change here. I did not see the attribute declaration or its default.\n  - The Javadoc must change too. If the default becomes \"leave the session's priority unchanged\", the enum needs a sentinel value or the attribute needs to become optional. A sentinel would also need handling in the two listeners.\n- **`micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java`** (JDBC)\n  - `afterBegin()` (L50) is the apply point. It calls `applyOracleTxnPriority()` (L80).\n  - `executionComplete()` (L67) is the reset point. It calls `resetOracleTxnPriority()` (L85).\n  - `executeOracleTxnPriorityStatement()` (L94) runs the SQL.\n  - `isOracleTxnPriorityUnsupported()` (L113) is the error check.\n- **`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java`** (R2DBC)\n  - `beforeBegin()` (L54) is the apply point. It uses `isOracleConnection()` (L76) and `applyOracleTxnPriority()` (L84).\n  - `registerOracleTxnPriorityReset()` (L119) registers a `ReactiveConnectionSynchronization` (L121) with `onComplete` (L122), `onError` (L127) and `onCancel` (L132). These are the reset points.\n  - `executionComplete()` (L140) is a second hook, and `resetOracleTxnPriority()` (L91) is the reset method.\n  - `executeOracleTxnPriorityStatement()` (L100) runs the SQL.\n  - `isOracleTxnPriorityUnsupported()` (L147) is the error check.\n\n**What changes in each listener**\n- **Capture before apply:** Each listener must read the current `txn_priority` before applying the new one. I did not see how today's code reads the session value.\n- **Where to keep it:** The JDBC listener must carry the captured value from `afterBegin` to `executionComplete`. The R2DBC listener must carry it from `beforeBegin` into the synchronization callbacks.\n- **Reset statement:** `resetOracleTxnPriority()` in both listeners must set the captured value instead of HIGH. The reset is hard-coded to HIGH today, per your description.\n- **Reactive paths:** The reactive reset runs on complete, error and cancel, and `executionComplete` may overlap with these. The restore must happen exactly once on every path.\n\n**Must stay consistent (not verified)**\n- **Rollback detection:** Both listeners' `isOracleTxnPriorityUnsupported()` probably recognizes a failing priority statement. The restore statement can fail the same way, so check that the new restore path goes through the same check.\n- **String parsing:** The property is probably parsed from a string, possibly in `executeOracleTxnPriorityStatement()` or the unsupported check. Reading the current value back will need to parse the same format. I could not locate this code.\n- **Listener conditions:** The R2DBC class carries `@Requires` (L45) and references `oracle.r2dbc.OracleR2dbcOptions`. I did not see the JDBC class's conditions. The two classes must keep matching conditions, and the new capture/restore logic must not need beans the conditions don't cover.\n- **Tests:** I did not look for existing tests or docs that assert HIGH.\n\n```json\n{\"repos\": [\"micronaut-data\"], \"files\": [\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java\", \"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java\", \"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java\"]}\n```"
+}

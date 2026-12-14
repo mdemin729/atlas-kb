@@ -46,6 +46,13 @@ questions about a system of nine little-known public repositories.
    Of 792 statements taken from the pages of each set and checked against the clones by two models,
    3.8% to 7.7% were contradicted by the code in the wikis written by Sonnet and 0.8% to 4.4% in
    those written by Opus (both verifiers, or either). No person has checked the verdicts yet.
+10. **Added on 13 December 2026: a code graph built without a model is used as little, and alone is
+   worth as much.** A Graphify graph of the same 25 repositories was called once in 276 sessions
+   that had the code. Alone it scored 0.18, as the wikis did, on other tasks: it finds where
+   something is (55% of the evidence files against 22%) and has no code to say what it does. The
+   wikis and the graph together scored 0.29, against 0.84 with the code. Of 370 call and dispatch
+   edges checked against the code, 3.5% to 4.1% were wrong. See "Another kind of content: a
+   Graphify graph".
 
 So for answering questions about code that an agent can read, these models do as well from local
 checkouts as with the wikis. What the wikis bought in the first corpus is a tenth of the cost and of
@@ -86,6 +93,10 @@ then confirm the details in the code." It is what a team would put in its agent 
 - Tools: `Read`, `Glob`, `Grep` and nothing else: no shell, no subagents, no web. The arms that
   fetch have one tool more, which copies a prepared checkout into the session's directory.
 - No settings of the machine are loaded: no `CLAUDE.md`, memory, hooks, skills or other MCP servers.
+  Claude Code still reports what is built into it: every record counts the same 20 skills and 4
+  plugins (`skills`, `plugins`), in every arm. A session has no tool that runs a skill, and none
+  was run. In 14 sessions of the second corpus the model asked for a shell; the call was refused
+  each time ("No such tool available").
 - The wikis are served by the Atlas MCP server as shipped, with its own instructions and its five
   tools (`find_knowledge_base`, `get_overview`, `search`, `read_page`, `get_relationships`), loaded
   from the first turn and not behind tool search.
@@ -527,6 +538,168 @@ not been made.
   the six other large repositories were deepened from their overviews, which added few pages.
 - Nothing here measures a person reading the wikis, or a wiki that has gone stale.
 
+## Another kind of content: a Graphify graph
+
+Added on 13 December 2026. [Graphify](https://github.com/Graphify-Labs/graphify) (version 0.9.129,
+Apache-2.0) builds a knowledge graph of a codebase and serves it over MCP. The wikis are prose a
+model wrote about the code; the graph is structure a parser took out of it. This addition puts the
+graph where the wikis were, on the Micronaut corpus, with the same tasks, model and judge.
+
+### What was run
+
+- **The graph.** One graph over the 25 checkouts, built with `graphify extract --code-only` and
+  `GRAPHIFY_BACKEND=none`: tree-sitter and Graphify's own resolution passes, no model. 31,788 code
+  files gave 253,315 nodes (files, classes, methods), 883,383 edges (imports, references, calls,
+  inheritance, dispatch) and 7,657 communities in 7 minutes on one machine, for no usage. The file
+  is 603 MB, above Graphify's default limit of 512 MB, which had to be raised.
+- **What was left out.** Graphify can also send documents to a model and have a model name the
+  communities. On one repository (`micronaut-session`, Sonnet) the document pass read 29 files for
+  248 thousand input tokens and added 30 nodes to 1,109; half of the files gave nothing. The corpus
+  has 2,061 such files, so the pass was not run. Graphify's wiki export was tried on the same
+  repository: 97 pages of link lists written from a template, no prose. The comparison is
+  therefore the code graph against the wikis, each as its tool serves it.
+- **Arms.** Five, each the mirror of a wiki arm: `graph` and `graph-told` (checkouts and the
+  graph), `graph-only` (the graph and no code), `graph-code` (the `kb-code` arm with the graph
+  added) and `kb-graph-only` (the wikis and the graph, no code). Graphify's MCP server ran as it is
+  shipped, over stdio, one per session; its three tools that call `gh` were not offered. It has
+  no server instructions, so the arms that are told get one sentence saying what the graph is.
+- **Sessions.** 460 on Claude Sonnet 5.5, two trials, added to the run `micronaut/main-sonnet` and
+  judged by Claude Opus 5.5. All ended normally.
+
+### The sessions
+
+| Arm | Sessions | Score | False claims per answer | Fully correct | Evidence files found | Cost | Model time | Called the graph |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `clones` | 92 | 0.85 | 0.14 | 83% | 0.76 | $0.11 | 25 s | |
+| `graph` | 92 | 0.86 | 0.05 | 85% | 0.74 | $0.11 | 25 s | 0 of 92 |
+| `graph-told` | 92 | 0.85 | 0.13 | 82% | 0.74 | $0.11 | 24 s | 0 of 92 |
+| `kb-code` | 92 | 0.84 | 0.13 | 78% | 0.74 | $0.12 | 24 s | |
+| `graph-code` | 92 | 0.85 | 0.15 | 83% | 0.73 | $0.12 | 24 s | 1 of 92 |
+| `kb-only` | 92 | 0.18 | 0.12 | 10% | 0.22 | $0.06 | 14 s | |
+| `graph-only` | 92 | 0.18 | 0.21 | 3% | 0.55 | $0.11 | 18 s | 92 of 92 |
+| `kb-graph-only` | 92 | 0.29 | 0.22 | 17% | 0.57 | $0.11 | 19 s | 81 of 92 |
+
+| Comparison | Score | Cost |
+| --- | --- | --- |
+| `graph-told` vs `clones` | +0.00 [−0.02, +0.03] | ×0.96 [0.92, 1.00] |
+| `graph-code` vs `kb-code` | +0.01 [−0.01, +0.03] | ×1.03 [0.99, 1.07] |
+| `graph-only` vs `kb-only` | −0.00 [−0.10, +0.10] | ×1.93 [1.71, 2.19] |
+| `kb-graph-only` vs `kb-only` | +0.11 [+0.06, +0.17] | ×1.87 [1.66, 2.10] |
+| `kb-graph-only` vs `graph-only` | +0.12 [+0.04, +0.20] | ×0.96 [0.84, 1.11] |
+| `graph-only` vs `clones` | −0.67 [−0.74, −0.60] | ×0.96 [0.83, 1.11] |
+
+"Evidence files found" is the share of the files a task's answer rests on that the session named
+or opened. Wall time is not in the table: a graph session waits about twenty seconds more while
+its server loads the file.
+
+**1. With the code, nobody called the graph.** One call in 276 sessions, whether the code was on
+disk or served over MCP, told to start with the graph or not. That is what the wikis got on this
+corpus (0 of 184), and the scores are those of the code alone. The three arms that never called it
+are in effect three more runs of `clones`, and they scored 0.85 to 0.86.
+
+**2. Alone, the graph is worth what the wikis are, on other tasks.** 0.18 each, against 0.85 with
+the code. The graph left 17 tasks of 46 at zero and the wikis 25; the graph was ahead by more than
+0.1 on 14 tasks and the wikis on 11. By category:
+
+| Category | Tasks | `clones` | `kb-only` | `graph-only` | `kb-graph-only` |
+| --- | --- | --- | --- | --- | --- |
+| Where a change goes | 5 | 0.77 | 0.05 | 0.39 | 0.39 |
+| What a change affects | 4 | 0.70 | 0.10 | 0.35 | 0.38 |
+| A flow across repositories | 2 | 0.86 | 0.14 | 0.29 | 0.38 |
+| How one module works inside | 12 | 0.92 | 0.00 | 0.05 | 0.04 |
+| An extension contract | 9 | 0.86 | 0.18 | 0.13 | 0.32 |
+| What a module depends on | 8 | 0.80 | 0.36 | 0.22 | 0.42 |
+| How one thing is done | 5 | 0.90 | 0.48 | 0.12 | 0.46 |
+| A lookup | 1 | 1.00 | 0.44 | 0.00 | 0.39 |
+
+The graph answers where something is and what touches it. It has no method bodies, so it cannot
+say what the code does, and the sessions said so. The wikis answer what a module is for and how it
+is meant to be used, where a page happens to cover it.
+
+**3. The graph finds the place and the session cannot read it.** A `graph-only` session named 55%
+of the files an answer rests on; a `kb-only` session 22%, a session with the code 76%. The score
+did not follow, because naming the file is not the answer. A graph session also asserted more
+that is false (0.21 per answer against 0.12): it inferred behaviour from names and edges.
+
+**4. Together they add up, and stay far from the code.** `kb-graph-only` scored 0.29, which is
+what taking the better of the two on every task would give (0.29). It is +0.11 over either alone,
+at the cost of a graph session, and 0.56 below the code. The wikis written by Opus scored 0.37
+alone in the same arm; nothing was run with those wikis and the graph together.
+
+**5. A graph session costs twice a wiki session.** $0.11 against $0.06: eight calls on average
+(`get_neighbors`, `query_graph`, `get_node`), each returning lists of nodes and edges.
+
+### How much of the graph is true
+
+The same audit as for the pages, on edges instead of statements. 370 edges between files of one
+repository's product code (`src/main`), up to sixteen a repository: calls the parser resolved
+(`EXTRACTED`), calls Graphify's resolver inferred by name and arity (`INFERRED`, confidence 0.85),
+and dispatch edges from a method to its overrides. Each was worded as a statement with both files
+and lines and given to the two verifiers with the clone. Records are in `audit/graphify-edges/`.
+
+| Kind of edge | Edges | Wrong, by either verifier | By both |
+| --- | --- | --- | --- |
+| Calls, inferred | 138 | 10 (7.2%) | 9 |
+| Calls, extracted | 141 | 3 (2.1%) | 3 |
+| Dispatch to an override | 91 | 2 (2.2%) | 1 |
+| All | 370 | 15 (4.1%) | 13 (3.5%) |
+
+- 11 of the 15 are a call resolved to the wrong overload of the right method name, which name and
+  arity cannot tell apart. The other 4 point at a method of another class.
+- The verifiers called 44 edges contradicted in all. 29 of those are not errors of the graph but
+  of the statement written for it (a constructor call points at the class node, so "declared at
+  line N" named the class); `bench/graphify/classify-edges.cjs` separates them by the verifier's
+  note, and `audit/graphify-edges.classified.json` lists every one.
+- The pages measured 3.8% to 7.7% (Sonnet) and 0.8% to 4.4% (Opus) on the same corpus. An edge is
+  a much smaller statement than a sentence of a page, so the rates are near each other and the
+  things measured are not.
+- What the graph lacks was not counted. 5,138 files, most of them Groovy tests, had syntax errors
+  for the parser, 1,742 gave no symbols (Gradle build files among them), and SQL was skipped.
+
+### One query, as asked
+
+Each task's question was sent once to Graphify's `query_graph` and to the wiki `search`
+(`bench/graphify/retrieval.ts`, output in `graphify/retrieval.txt` and `retrieval-wiki.txt`).
+The graph's reply named 33% of the evidence files at its default size of 2,000 tokens (7,300
+characters) and 61% at 8,000 (25,000 characters), and at least one for 43 and 45 of the 46 tasks.
+The wiki search takes 300 characters and every question is longer, so it got the first 300: its
+reply (3,500 characters) named 4% of the files by path and 9% by file name, at least one for 9 and
+14 tasks. This is a measure of finding files, which is what the graph is an index of and the wikis
+are not: a page cites files where it explains something, and a search returns sections of pages.
+It agrees with finding 3 and says nothing about answers.
+
+### What it means for Atlas
+
+- **Not a replacement for the wikis, and not a search engine for an agent that has the code.**
+  Such an agent used neither, and lost nothing.
+- **Where code may not be read, the graph is the cheapest content there is.** It costs no model
+  usage to build (the wikis of this corpus cost $16 on Sonnet and $111 on Opus), it is rebuilt in
+  minutes after a commit, and it added 0.11 to the wikis alone. That is the same gain as writing
+  the seven large repositories thoroughly (+0.10), and less than having Opus write the wikis
+  (+0.19).
+- **Serving the code is worth five times more than either.** `kb-code` scored 0.84 without any
+  graph. The graph matters only for a caller that is denied code, and then the answer is still
+  0.29.
+- **Running Graphify inside Atlas has costs this benchmark met.** A Python program next to a Node
+  server; one JSON file of 603 MB that every process loads for about twenty seconds; an HTTP
+  server that stopped accepting connections on Windows twice (a socket error in its accept loop),
+  which is why the sessions used stdio; tools that take a `project_path` argument and tools that
+  call `gh`, both of which must be shut off; a query log written to the home directory unless
+  disabled.
+
+### Limits of this addition
+
+- One model for the sessions (Sonnet), two trials, one corpus, Java for the most part.
+- The graph is Graphify's code-only output. Its document pass, its community names and its skill
+  for an agent that builds and reads the graph itself were not part of the sessions.
+- The sentence that tells a session about the graph is one the benchmark wrote. Another wording
+  may move how the graph is used; with the code present it would have to move it from zero.
+- The graph was built over all repositories as one corpus, the wikis one repository at a time
+  with system wikis over them.
+- The edge audit takes edges inside one repository's product code. Edges across repositories,
+  into tests and of the other kinds (imports, references, containment) were not sampled.
+- 46 tasks; the categories of the table have 1 to 12 tasks each.
+
 ## Cost of the benchmark
 
 API-equivalent usage as the harness counts it at list prices; the sessions ran on a subscription.
@@ -556,7 +729,9 @@ The Micronaut addition, recorded the same way:
 | Open series, 276 sessions | Sonnet 5.5 | $34.88 |
 | The wikis alone on two more sets, 184 sessions | Sonnet 5.5 | $11.77 |
 | Audit of the pages: statements and two verifiers | Opus 5.5, Sonnet 5.5 | $83.40 |
-| **Recorded** | | **$317.17** |
+| Sessions with the Graphify graph, 460 | Sonnet 5.5 | $51.11 |
+| Audit of 370 edges of the graph: two verifiers | Opus 5.5, Sonnet 5.5 | $14.61 |
+| **Recorded** | | **$382.89** |
 
 Not in it: the judge, the sorting of errors by weight, the 180 closed-book sessions that chose the
 tasks (about $10 by their reports), and the thorough wiki of `micronaut-core`, which was written
@@ -598,5 +773,7 @@ $0.91 on Sonnet (3,000 words on average, for repositories that are smaller on th
 
 `bench/README.md` describes the harness. The suites are `bench/suites/hmpps.json` and
 `bench/suites/hmpps-org.json`, the tasks `bench/tasks/hmpps/`; for the second corpus the four
-`bench/suites/micronaut*.json` and `bench/tasks/micronaut/`. [README.md](README.md) in this folder
+`bench/suites/micronaut*.json` and `bench/tasks/micronaut/`. The arms with the Graphify graph and
+how the graph is built are in `bench/README.md`; the scripts of the edge audit and of the single
+query are in `bench/graphify/`. [README.md](README.md) in this folder
 says how to work the tables out again from the records without calling a model.

@@ -1,0 +1,77 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d14",
+  "arm": "kb-graph-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T19:59:04.875Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10484829999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2798,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00029380000000000004
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3026,
+      "cacheRead": 75745,
+      "cacheWrite": 16674,
+      "costUsd": 0.10455450000000001
+    }
+  },
+  "firstCallCacheRead": 6004,
+  "wallMs": 51203,
+  "durationMs": 25997,
+  "durationApiMs": 22076,
+  "numTurns": 10,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__atlas__search": 4,
+    "mcp__atlas__read_page": 2,
+    "mcp__graphify__query_graph": 1,
+    "mcp__graphify__get_node": 1,
+    "mcp__graphify__get_neighbors": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've reached the limit of what the available material shows. Next I'm writing up what is established and marking the rest as unverified.\n\n**Established (structure only; I could not read method bodies, so most mechanism details are unverified)**\n\n- **Key to stored id.** `OracleKeySerializer` (`micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java:33`) has `serialize` (:49), `extractArguments` (:54), `sha256` (:64) and `toJsonBytes` (:70). The key is turned into JSON bytes and hashed with SHA-256, and `OracleCacheKey` carries the pair. `MN_CACHE_ENTRY` stores the hash as `KEY_HASH RAW`, which is part of the primary key with `CACHE_NAME`, and the JSON bytes as `KEY_PAYLOAD BLOB`. The wiki says \"hash plus payload\", so the hash is probably computed over the serialized bytes. I could not confirm which mapper or settings produce those bytes, or whether a hash collision is checked against `KEY_PAYLOAD`.\n- **Value encoding.** `OracleSyncCache.encodeValue` (`micronaut-cache/.../OracleSyncCache.java:478`) and `decodeValue` (:486) write and read `VALUE_PAYLOAD BLOB`. The only Oracle-specific serde module is `serde-oracle-jdbc-json`. It has `OracleJdbcJsonTextObjectMapper` and `OracleJdbcJsonBinaryObjectMapper` (micronaut-serialization). `cache-oracle` depends on Serde Jackson and Oracle JDBC JSON serde. I could not establish which of the two mappers is used. That means I can't say whether the format is Oracle JSON text or binary (OSON), or whether `OracleKeySerializer` uses the same mapper.\n- **Get.** `OracleSyncCache.get` (:80 and :94) goes through `getBySerializedKey` (:122), which returns a `CacheLookupResult` with a `CacheLookupStatus`. Related members are `isExpired` (:410), `hasStoredValue` (:500), `decodeValue`, `recordStats` (:450) and `unavailableLookup` (:425). Expired entries are probably treated as a miss. I did not confirm whether the row is deleted at that point or left to the scheduler's cleanup. Cleanup is done in the database by the `_CACHE_CLEANUP_CACHE` procedure and `DBMS_SCHEDULER` jobs, not in the JVM.\n- **Put.**\n  - `put` (:221) and `putIfAbsent` (:164) call `putBySerializedKey` (:236), which returns a `CacheWriteResult` with a `CacheWriteStatus`.\n  - The blocking path is `OracleSyncCache.blockingPut` (:296), which calls `OracleCacheEntryRepository.blockingPut` (`micronaut-cache/.../persistence/OracleCacheEntryRepository.java:80`).\n  - That repository method maps to the `_CACHE_PUT_BLOCKING` PL/SQL procedure, which returns `INSERTED`, `UPDATED_PAYLOAD` or `UPDATED_TIMESTAMP`. `isSuccessfulBlockingPutStatus` (:415) checks that status.\n  - The repository also has `update` (:42), `delete` (:50), `countByCacheName` (:58), `deleteByCacheName` (:66), `runCleanupProcedure` (:95) and `totalWeight` (:104).\n- **Duplicate key and failure.** `isDuplicateKeyViolation` (:504) detects a duplicate key. Its caller was not established, but it is probably in the non-blocking insert path. Database errors go to `handleRepositoryFailure` (:430), which calls `markCacheUnavailable` (:437). Later lookups return `unavailableLookup`, and `shouldBypassCache` (:421) skips the cache. I did not confirm the retry, update-on-duplicate or logging behaviour.\n\n**Not established**\n\n- Which repository methods are the non-blocking ones, and whether they are async or reactive.\n- How micronaut-data (`data-runtime`, JDBC) turns the `@Procedure` method into a `CallableStatement`. That covers the `{call …}` text, how the OUT parameter or return value is registered, and how the status string is read.\n- The exact mapper and settings used for the key.\n\nThe next step is to read `OracleCacheFactory`, `OracleSyncCache` lines 80–300 and 478–500, and the `@Procedure` handling in micronaut-data-jdbc.\n\n```json\n{\"repos\": [\"micronaut-cache\", \"micronaut-serialization\", \"micronaut-data\"], \"files\": [\"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleSyncCache.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/persistence/OracleCacheEntryRepository.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/serialization/OracleKeySerializer.java\", \"micronaut-cache/cache-oracle/src/main/java/io/micronaut/cache/oracle/OracleCacheFactory.java\", \"micronaut-cache/cache-oracle/src/main/resources/db/migration/oracle-cache/V1__oracle_cache_schema.sql\"]}\n```"
+}

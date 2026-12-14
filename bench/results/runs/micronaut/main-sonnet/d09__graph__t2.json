@@ -1,0 +1,68 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d09",
+  "arm": "graph",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T19:06:12.731Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0611962,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2768,
+      "output": 32,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002928
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2525,
+      "cacheRead": 42574,
+      "cacheWrite": 7845,
+      "costUsd": 0.060903399999999996
+    }
+  },
+  "firstCallCacheRead": 8647,
+  "wallMs": 35947,
+  "durationMs": 17689,
+  "durationApiMs": 17165,
+  "numTurns": 7,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Jdbi's savepoint handling breaks. jOOQ doesn't.\n\n**What breaks**\n\nThe only micronaut-sql caller of `findTransactionStatusInternal()` is the private `getRequiredTxStatus()` in the `jdbi` module. It lives in `micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java:123-126`. The call is `transactionManager.findTransactionStatusInternal().orElseThrow(...)`, and its result type is `DefaultTransactionStatus<Connection>`.\n\nToday the method is `public final Optional<T>` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java:70`). Here `T` is the manager's status type, so the call compiles without a cast.\n\n- **Making it protected:** `MicronautDataTransactionHandler` is not a subclass of the manager, so `getRequiredTxStatus()` no longer compiles.\n- **Returning plain `TransactionStatus`:** the result can't be assigned to `DefaultTransactionStatus<Connection>` without a cast. The Jdbi code also depends on `DefaultTransactionStatus`-specific members, `getConnectionStatus().getConnection()` and `setSavepoint`/`getSavepoint`, so it would need a downcast.\n\n**Methods affected in `MicronautDataTransactionHandler`**\n\n`getRequiredTxStatus()` is called by:\n- `commit` (line 61)\n- `rollback` (line 65)\n- `savepoint` (lines 93-101)\n- `rollbackToSavepoint` (lines 104-111)\n- `releaseSavepoint` (lines 114-121)\n\nSo these Jdbi operations stop working:\n- Manual `Handle.begin()`/`commit()`/`rollback()`. `begin()` itself does not use the status, but the matching commit and rollback do.\n- Jdbi savepoints: `savepoint`, `rollbackToSavepoint` and `releaseSavepoint`.\n\nThey need the concrete status to reach the JDBC `Connection` and to store the `Savepoint` on the status.\n\n**How it shows up**\n\nmicronaut-sql declares micronaut-data as `compileOnly` in `jdbi/build.gradle:26,28` (`mnData.micronaut.data.tx` and `.tx.jdbc`), with `txTest*` variants at lines 50-57. It takes no runtime dependency on data-tx.\n\n- **When the data version is bumped:** compiling micronaut-sql's `jdbi` module fails, either with \"findTransactionStatusInternal() has protected access\" or with an incompatible-types error. The `jdbi` module's `txTest` source set, which uses the real data-tx, would fail the same way.\n- **With an already-built micronaut-sql jar on a newer micronaut-data:** the break is at runtime. Making the method protected gives an `IllegalAccessError` in the handler's commit, rollback and savepoint methods. Changing the return type gives a `NoSuchMethodError`, because the erased method descriptor changes. Neither would appear as a startup failure, since the bean is created normally.\n\n**Not affected**\n\n- **jOOQ:** `jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java` uses only `getTransaction`, `commit` and `rollback`. It holds its own `TransactionStatus<Connection>` (lines 61 and 76), so it never calls the internal method.\n- **Jdbi's other paths:** `isInTransaction` uses the public `findTransactionStatus()`, and `inTransaction` uses `execute(...)`.\n- **Other modules:** the Hibernate and R2DBC test modules don't call this method. I only checked that by searching for the method name, and I didn't read those modules.\n\nI did not compile or run anything.\n\n```json\n{\"repos\": [\"micronaut-data\", \"micronaut-sql\"], \"files\": [\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractPropagatedStatusTransactionOperations.java\", \"micronaut-sql/jdbi/src/main/java/io/micronaut/configuration/jdbi/transaction/micronaut/MicronautDataTransactionHandler.java\", \"micronaut-sql/jooq/src/main/java/io/micronaut/configuration/jooq/MicronautTransactionProvider.java\", \"micronaut-sql/jdbi/build.gradle\", \"micronaut-sql/jooq/build.gradle\"]}\n```"
+}

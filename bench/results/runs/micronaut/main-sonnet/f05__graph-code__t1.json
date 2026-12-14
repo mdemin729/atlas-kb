@@ -1,0 +1,78 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f05",
+  "arm": "graph-code",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T18:59:59.840Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0898456,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2747,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002887
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 2855,
+      "cacheRead": 86749,
+      "cacheWrite": 13076,
+      "costUsd": 0.0895569
+    }
+  },
+  "firstCallCacheRead": 7110,
+  "wallMs": 38676,
+  "durationMs": 20514,
+  "durationApiMs": 20901,
+  "numTurns": 8,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__find_files": 2,
+    "mcp__atlas__read_file": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`HttpSessionFilter` is a server filter with two parts: a `@RequestFilter` that loads the session and a `@ResponseFilter` that saves it and writes its id. I read the filter and the two id strategies directly. I did not check the `HttpSessionConfiguration` defaults or the `HttpSessionIdStrategy` interface. I am assuming it combines `HttpSessionIdResolver` and `HttpSessionIdEncoder`.\n\n**Which requests it handles**\n- The filter is `@ServerFilter(\"/**\")` and is enabled unless the enabled property is `false` (`micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java:53-54`).\n- `filterRequest` skips any request whose path doesn't fully match the configured `regexPattern`. A null pattern means the default, so every request matches (`HttpSessionFilter.java:100-102,117-120,145-147`).\n- A matching request gets the attribute `HttpSessionFilter.class.getName()=true`. `filterResponse` returns the response unchanged unless that attribute is set (`HttpSessionFilter.java:136-138,154`).\n\n**Attaching the session to the request** (`HttpSessionFilter.java:153-178`)\n- It asks each resolver in order for ids and takes the first id of the first non-empty list.\n- If an id is found, it calls `sessionStore.findSession(id)`. A hit is stored in the request attribute `micronaut.SESSION` (`SESSION_ATTRIBUTE`). A miss leaves the request without a session.\n- An `IllegalArgumentException` from resolution becomes `HttpStatusException(400, message)`.\n\n**Resolving the id**\n- Cookies (`CookieHttpSessionStrategy.resolveIds`): every cookie whose name equals `getCookieName()` ignoring case contributes an id (`CookieHttpSessionStrategy.java:70-87`).\n- Cookie value encoding (`CookieHttpSessionIdGenerator.java:71-101`):\n  - When `isBase64Encode()` is set, the value is Base64-decoded on read and encoded on write.\n  - An optional prefix is prepended on write.\n  - On read the prefix is stripped with `substring(prefix.length())`, but only when `len < prefix.length()` (`CookieHttpSessionIdGenerator.java:80-81`). That condition looks inverted. A longer value is never stripped, and a shorter one would throw `StringIndexOutOfBoundsException`. I did not check whether tests cover this.\n- A malformed Base64 cookie makes `Base64.getDecoder().decode` throw `IllegalArgumentException`, which the filter turns into a 400.\n- Headers (`HeadersHttpSessionIdStrategy.resolveIds`): it returns all values of the first configured header name that has any (`HeadersHttpSessionIdStrategy.java:64-72`).\n\n**Creating and saving a session** (`encodeSessionInResponse`, `HttpSessionFilter.java:180-203`)\n- If the request has a session and its method has `@SessionValue` with a response body, the body is put into the session under the annotation's name. The session is then saved with `sessionStore.save` if `isNew()` or `isModified()`.\n- If the request has no session and the method has `@SessionValue` with a body, `sessionStore.newSession()` creates one and stores the body. It is then saved.\n- A new session is created only in that last case. Otherwise no session is created or saved.\n- After a save, `encodeId` runs on the saved session. If the session is unchanged, `encodeId` runs on the existing session. If there is no session, nothing is written.\n\n**`@SessionValue`** (`getSessionAttr`, `HttpSessionFilter.java:205-224`)\n- It is read from the target method of a `MethodBasedRouteInfo`, and only when there is a response body.\n- An empty annotation value throws `InternalServerException(\"@SessionValue on a return type must specify an attribute name\")`.\n\n**Writing the id**\n- Every encoder is called (`HttpSessionFilter.java:236-244`).\n- Cookie (`CookieHttpSessionStrategy.encodeId`, `CookieHttpSessionStrategy.java:90-118`):\n  - An expired session gets a cookie with an empty value and `maxAge(0)`.\n  - Otherwise the value is `cookieValueFromSession(session)`. `maxAge` is `Integer.MAX_VALUE` when `isRememberMe()` is set, else `getCookieMaxAge()` if present.\n  - Both cases set `httpOnly(true)` and `secure(isCookieSecure().orElse(request.isSecure()))`.\n  - `path`, `domain` and `sameSite` are set only if configured.\n- Header (`HeadersHttpSessionIdStrategy.encodeId`, `HeadersHttpSessionIdStrategy.java:75-82`): it adds the first configured header name with `session.getId()`, or `\"\"` if the session is expired.\n\n```json\n{\"repos\": [\"micronaut-session\"], \"files\": [\"micronaut-session/session/src/main/java/io/micronaut/session/http/HttpSessionFilter.java\", \"micronaut-session/session/src/main/java/io/micronaut/session/http/CookieHttpSessionStrategy.java\", \"micronaut-session/session/src/main/java/io/micronaut/session/http/CookieHttpSessionIdGenerator.java\", \"micronaut-session/session/src/main/java/io/micronaut/session/http/HeadersHttpSessionIdStrategy.java\"]}\n```"
+}

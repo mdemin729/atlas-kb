@@ -1,0 +1,68 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "c12",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T19:40:21.378Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1111584,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2812,
+      "output": 33,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002977
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3829,
+      "cacheRead": 70387,
+      "cacheWrite": 16378,
+      "costUsd": 0.11086069999999999
+    }
+  },
+  "firstCallCacheRead": 8691,
+  "wallMs": 48599,
+  "durationMs": 24661,
+  "durationApiMs": 24782,
+  "numTurns": 10,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Changing the default means editing one line in `starter-aws-cdk`, removing a conditional in `starter-core`, and bumping a version pin before generated projects see it.\n\n**Where the default is decided today**\n- `micronaut-starter/starter-aws-cdk/src/main/java/io/micronaut/aws/cdk/function/MicronautFunction.java:59-61`: the private `runtime(boolean graalVMNative)` returns `PROVIDED_AL2023` for native and `Runtime.JAVA_21` otherwise.\n- `create(...)` (lines 42-57) calls it for both `ApplicationType.DEFAULT` and `FUNCTION`.\n- Only `DEFAULT` sets the handler, to `DefaultAwsLambdaHandlerProvider.MICRONAUT_LAMBDA_HANDLER` (line 49).\n- The change is `JAVA_21` → `JAVA_25`. I did not check that the pinned `aws-cdk-lib` has `Runtime.JAVA_25`. `starter-aws-cdk/build.gradle.kts:7` pins `2.243.0`. The generated template already emits `Runtime.JAVA_25`, but it is built against `aws-cdk-lib` 2.253.1 from `gradle/templates.versions.toml:17`.\n\n**Generated AppStack (starter-core)**\n- `starter-core/src/main/java/io/micronaut/starter/feature/aws/Cdk.java:174-188` renders `cdkappstack.template(...)`. It passes the handler from `HandlerClassFeature.resolveHandler` and `generatorContext.getJdkVersion()`.\n- `starter-core/src/rocker/io/micronaut/starter/rocker/feature/aws/template/cdkappstack.rocker.raw:139-154` calls `MicronautFunction.create(...)` and then overrides the settings:\n  - If the app is not native and the JDK is 25, it emits `.runtime(Runtime.JAVA_25)` (lines 147-150).\n  - If the app is native, it emits `.runtime(Runtime.PROVIDED_AL2023)` (line 152).\n  - It always emits `.handler(\"@(handler)\")` (line 154), including for `DEFAULT`.\n- For JDK 17 or 21 the template emits no runtime line, so those projects inherit the library default.\n- To rely on the default, delete the `JDK_25` branch (lines 147-150) and probably the native `else` branch too, since `create` already handles native. The `jdkVersion` argument then becomes unused in the template's `@args` (line 9) and in the `Cdk.java:188` call.\n- If the library default becomes 25, JDK 17/21 projects would silently get Java 25. Decide whether that is acceptable.\n\n**How projects get the library, and when a change reaches them**\n- `Cdk.java:111-119` adds `io.micronaut.starter:micronaut-starter-aws-cdk` as a compile dependency. It excludes `aws-cdk-lib`, which is added separately at `Cdk.java:209-215`.\n- The version comes from `coordinateResolver.resolve(\"micronaut-starter-aws-cdk\")` (`Cdk.java:113`). That reads `gradle/templates.versions.toml:71`, pinned at `4.10.12`.\n- A generated project therefore picks up a library change only after `starter-aws-cdk` is released and that pin is bumped. Until then, new projects keep resolving 4.10.12 with `JAVA_21`.\n- If you remove the template override before the bump, projects generated in between would run on Java 21 without the project's JDK 25 choice being respected.\n\n**Tests that pin current behaviour**\n- `starter-aws-cdk/src/test/groovy/io/micronaut/aws/cdk/function/MicronautFunctionSpec.groovy:47,49`: the `JAVA_21` rows must become `JAVA_25`.\n- `starter-core/src/test/groovy/io/micronaut/starter/feature/aws/CdkFeatureSpec.groovy:71`: it asserts `.runtime(Runtime.JAVA_<javaVersion>)` in the generated `AppStack.java`. This must change to assert that no `.runtime(` appears for non-native builds. I did not work out which JDK `createOptions` uses.\n- The same spec at lines 86 and 119 asserts the `micronaut-starter-aws-cdk` dependency; these are unaffected.\n- `MavenSpec.groovy:58`, `CreateAwsLambdaScheduledEventSpec.groovy:38` and the chatbot specs (`BasecampAwsChatBotSpec.groovy:55`, `TelegramAwsChatBotSpec.groovy:56`) generate with the `aws-cdk` feature. I did not check whether they assert the runtime.\n\n**Docs**\n- `src/main/docs/guide/cdk/micronautFunction.adoc` describes `MicronautFunction`, and `starter-aws-cdk/src/test/java/io/micronaut/docs/aws/cdk/function/AppStack.java` is the docs example. I did not check either for a Java 21 mention.\n\n```json\n{\"repos\":[\"micronaut-starter\"],\"files\":[\"micronaut-starter/starter-aws-cdk/src/main/java/io/micronaut/aws/cdk/function/MicronautFunction.java\",\"micronaut-starter/starter-core/src/rocker/io/micronaut/starter/rocker/feature/aws/template/cdkappstack.rocker.raw\",\"micronaut-starter/starter-core/src/main/java/io/micronaut/starter/feature/aws/Cdk.java\",\"micronaut-starter/gradle/templates.versions.toml\",\"micronaut-starter/starter-aws-cdk/src/test/groovy/io/micronaut/aws/cdk/function/MicronautFunctionSpec.groovy\",\"micronaut-starter/starter-core/src/test/groovy/io/micronaut/starter/feature/aws/CdkFeatureSpec.groovy\",\"micronaut-starter/starter-aws-cdk/build.gradle.kts\"]}\n```"
+}
