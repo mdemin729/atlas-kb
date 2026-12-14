@@ -1,0 +1,77 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f04",
+  "arm": "kb-graph-only",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T20:08:51.207Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.07524890000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2756,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00028910000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2506,
+      "cacheRead": 51958,
+      "cacheWrite": 11171,
+      "costUsd": 0.0749598
+    }
+  },
+  "firstCallCacheRead": 6004,
+  "wallMs": 47825,
+  "durationMs": 21543,
+  "durationApiMs": 17789,
+  "numTurns": 7,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 1,
+    "mcp__atlas__search": 2,
+    "mcp__atlas__read_page": 1,
+    "mcp__graphify__query_graph": 1,
+    "mcp__graphify__get_node": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I could only partly establish this. The wiki and code index gave me class names, line anchors and a short summary. They did not give me the method bodies of the registrars or `TypedRedisConnectionBeanDefinition`. Everything below is therefore either a documented fact or an inference, and I label which.\n\n**Established**\n- Configuration keys are in `micronaut-redis/redis-lettuce-core/.../RedisSetting.java`: `redis.uri`, `redis.uris`, `redis.replica-uris`, `redis.read-from` and `redis.servers.<name>`.\n- `DefaultRedisClientFactory` is active when `redis.uris` is missing and builds `@Primary` beans.\n  - With both `redis.uri` and `redis.replica-uris`, it connects through `MasterReplica.connect` and applies `read-from`. That is the master/replica setup.\n  - With only `redis.uri`, it is the plain single-server setup.\n- `DefaultRedisClusterClientFactory` is active when `redis.uris` is set. It builds a `RedisClusterClient` and throws `ConfigurationException(\"Redis URIs must be specified\")` if the list is empty. Cluster connections are `StatefulRedisClusterConnection`, not `StatefulRedisConnection`.\n- `DefaultRedisCodecFactory` supplies the primary `RedisCodec`. This is the default String codec.\n- `NamedRedisClientFactory` is `@EachBean(NamedRedisServersConfiguration)`, one set of beans per `redis.servers.<name>`.\n  - It looks for a `RedisCodec` and `ClientResources` bean with the same name qualifier, and falls back to the primary ones.\n  - So a `RedisCodec` bean named after the server wins for that server. Otherwise the default codec is used.\n- The beans carry `preDestroy` hooks (`shutdown` or `close`) for the client-level beans.\n- The test sources `ByteArrayCodecFactory` and `ByteArrayCodecReplacementFactory` in `redis-lettuce-core/src/test/groovy/...` show the pattern of a factory method returning a `RedisCodec` bean.\n\n**Inferred from names and anchors, not verified**\n- Typed injection is done by `TopLevelRedisConnectionRegistrar` and `TopLevelRedisClusterConnectionRegistrar`.\n  - Each has `registerBeans()` (line 55 in the non-cluster class), `registerConnection()` (71), `registerPubSubConnection()` (79), `createConnection()` (87), `createPubSubConnection()` (111) and `closeConnections()` (120).\n  - They most likely run at startup, as a context-scoped bean, and register a `TypedRedisConnectionBeanDefinition` for each user-supplied `RedisCodec<K,V>` bean. That class extends the runtime bean definition API (`RuntimeBeanDefinition`) and has `of()` (line 71) and `isCandidateBean()` (79).\n  - So an application would inject `StatefulRedisConnection<K,V>` by declaring a non-String `RedisCodec<K,V>` bean. The generic arguments then select the matching definition.\n- `closeConnections()` suggests the registrar closes the typed connections it created when it shuts down. I did not confirm this or its trigger.\n\n**Not established**\n- Which `RedisCodec` beans are ignored. I'd guess the default String codec and named-server codecs are skipped, but I did not read the filter.\n- What an unparameterised injection receives. The `@Primary` String connection from the default factory is likely, but this is unverified.\n- Exactly when registration runs.\n- Whether cluster typed connections follow the same pattern.\n- How `RedisConnectionPoolFactory` interacts with typed connections.\n\nBefore relying on any of this, read `TopLevelRedisConnectionRegistrar.java:55-125`, `TypedRedisConnectionBeanDefinition.java:71-111`, and `TypedRedisConnectionBeanDefinitionSpec.groovy`. The last is the quickest way to see the intended behaviour.\n\n```json\n{\"repos\": [\"micronaut-redis\"], \"files\": [\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisConnectionRegistrar.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisClusterConnectionRegistrar.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TypedRedisConnectionBeanDefinition.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClusterClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/NamedRedisClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisCodecFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/RedisSetting.java\"]}\n```"
+}

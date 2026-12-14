@@ -1,0 +1,78 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "d11",
+  "arm": "graph-code",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-13T19:01:51.511Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "mcp__atlas__find_files",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_file",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search",
+    "mcp__atlas__search_code",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    },
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.22078680000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2787,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00029319999999999997
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 5295,
+      "cacheRead": 234836,
+      "cacheWrite": 36006,
+      "costUsd": 0.22049360000000004
+    }
+  },
+  "firstCallCacheRead": 9973,
+  "wallMs": 55401,
+  "durationMs": 37008,
+  "durationApiMs": 35089,
+  "numTurns": 22,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__atlas__find_knowledge_base": 3,
+    "mcp__atlas__search_code": 7,
+    "mcp__atlas__read_file": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Under the proposed change, the only compilations that would newly fail are Kotlin/KSP builds that process data entities. Java and Groovy builds are unaffected, and so is serde for every language. I did not look at how micronaut-data wires these processors for KSP, so the Kotlin case is inferred.\n\n**What decides it**\n- `SourceGenerators.findByLanguage` (`micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java:54`) filters the `SoftServiceLoader` list of `SourceGenerator` services by `getLanguage()`.\n- `sourcegen-generator-java` registers `JavaPoetSourceGenerator` for `JAVA` (`.../JavaPoetSourceGenerator.java:88`) and `GroovyPoetSourceGenerator` for `GROOVY` (`.../GroovyPoetSourceGenerator.java:31`).\n- A `KOTLIN` generator comes only from `sourcegen-generator-kotlin`.\n- All three processors declare `implementation sourcegen.generator` and `sourcegen.generator.java`, and none declares the Kotlin backend:\n  - `micronaut-serialization/serde-processor/build.gradle.kts:10-11`\n  - `micronaut-data/data-processor/build.gradle:24-25`\n  - `micronaut-data/data-jpa-metamodel-processor/build.gradle:30-31`\n- `micronaut-serialization/doc-examples/example-kotlin-ksp/build.gradle.kts:15` adds the Kotlin backend to its own `ksp` configuration. Any consumer that does the same would no longer hit the missing-backend case.\n\n**serde-processor: nothing changes**\n- `SerdeSourceGenVisitor.start` returns before the lookup when the language is `KOTLIN` (`micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java:86-89`). The lookup at line 90 only runs for `JAVA` and `GROOVY`, where the backend is always present.\n- If the language were something else, `start` would throw. I don't know of any other value.\n\n**data-processor: Kotlin only**\n- `GenerateJakartaDataMetamodelVisitor.visitClass` runs for classes annotated `@MappedEntity` or `@Embeddable` (`micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java:111`). It also runs for classes already in `processed`.\n- It builds the `ClassDef` first, then calls `findByLanguage` at line 119.\n- The call sits inside `try`, and `catch (Exception)` at lines 127-129 wraps the exception. Kotlin/KSP builds without a Kotlin backend would therefore fail with `ProcessingException`: \"Failed to generate a @<JAKARTA_DATA_STATIC_METAMODEL>: <IllegalStateException message>\", reported on the entity element.\n- Today those builds skip silently via `orElse(null)` at lines 120-122. I did not check how micronaut-data wires this visitor for KSP, so whether a Kotlin build reaches it is an inference.\n\n**data-jpa-metamodel-processor: Kotlin only, with more guards**\n- `JpaMetamodelProcessorVisitor.visitClass` returns early unless all of these hold (`micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java:100-105`):\n  - The metamodel option `JPA_METAMODEL_ENABLED_FLAG` is on. It defaults to `true` (line 148).\n  - The class is not inner and carries one of the `SUPPORTED_ANNOTATIONS`: `@Entity`, `@MappedSuperclass`, `@Embeddable`, or Micronaut `@MappedEntity` (`JpaMetamodelProcessor.java:156-160, 244-245`).\n  - `jakarta.persistence` is on the classpath (lines 151-161).\n  - The class is not already processed.\n- For a class that passes all of these under Kotlin, the lookup at line 112 would throw. It is also wrapped into `ProcessingException` \"Failed to generate a @…\" (lines 120-122).\n\n**Unchanged**\n- `JAVA` and `GROOVY` compilations, because the Java backend is always on the processor classpath.\n- Classes that don't match the annotation guards. They return before the lookup in the data visitors (and before generation in serde).\n\n**Not established:** whether any build puts `sourcegen-generator-kotlin` on the KSP path for the data processors.\n\n```json\n{\"repos\": [\"micronaut-sourcegen\", \"micronaut-serialization\", \"micronaut-data\"], \"files\": [\"micronaut-sourcegen/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/SourceGenerators.java\", \"micronaut-serialization/serde-processor/src/main/java/io/micronaut/serde/processor/sourcegen/SerdeSourceGenVisitor.java\", \"micronaut-serialization/serde-processor/build.gradle.kts\", \"micronaut-data/data-processor/src/main/java/io/micronaut/data/processor/visitors/GenerateJakartaDataMetamodelVisitor.java\", \"micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/visitor/JpaMetamodelProcessorVisitor.java\", \"micronaut-data/data-processor/build.gradle\", \"micronaut-data/data-jpa-metamodel-processor/build.gradle\", \"micronaut-data/data-jpa-metamodel-processor/src/main/java/io/micronaut/data/processor/jpa/metamodel/JpaMetamodelProcessor.java\"]}\n```"
+}
