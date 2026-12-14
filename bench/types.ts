@@ -58,7 +58,21 @@ export interface Task {
 }
 
 /** What a session is given. The model, the prompt and the limits are the same in every arm. */
-export type ArmId = "closed" | "clones" | "kb" | "fetch" | "fetch-kb" | "kb-told" | "fetch-kb-told" | "kb-only" | "kb-code";
+export type ArmId =
+  | "closed"
+  | "clones"
+  | "kb"
+  | "fetch"
+  | "fetch-kb"
+  | "kb-told"
+  | "fetch-kb-told"
+  | "kb-only"
+  | "kb-code"
+  | "graph"
+  | "graph-told"
+  | "graph-only"
+  | "graph-code"
+  | "kb-graph-only";
 
 export interface Arm {
   id: ArmId;
@@ -79,6 +93,11 @@ export interface Arm {
    * those tools existed.
    */
   code?: boolean;
+  /**
+   * A Graphify MCP server is attached: a graph of the symbols of the same checkouts (classes, methods,
+   * calls, imports, inheritance) built by tree-sitter without a model. It serves no code and no prose.
+   */
+  graph?: boolean;
 }
 
 export type RunStatus = "ok" | "max_turns" | "max_budget" | "error";

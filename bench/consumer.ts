@@ -25,6 +25,10 @@ export const MCP_SERVER = "atlas";
 const MCP_PREFIX = `mcp__${MCP_SERVER}__`;
 /** The tools of the server that read a repository's code; the others read the wikis. */
 export const CODE_TOOLS = ["search_code", "read_file", "find_files"].map((name) => `${MCP_PREFIX}${name}`);
+/** The Graphify server of the arms that have a graph, and its tools that reach GitHub through `gh`. */
+export const GRAPH_SERVER = "graphify";
+const GRAPH_PREFIX = `mcp__${GRAPH_SERVER}__`;
+const GRAPH_NETWORK_TOOLS = ["list_prs", "get_pr_impact", "triage_prs"].map((name) => `${GRAPH_PREFIX}${name}`);
 export const FETCH_TOOL_NAME = `mcp__${WORKSPACE_SERVER}__${FETCH_TOOL}`;
 export const LIST_TOOL_NAME = `mcp__${WORKSPACE_SERVER}__${LIST_TOOL}`;
 
@@ -34,6 +38,12 @@ export interface ConsumerRun {
   /** Working directory: the workspace with the checkouts, or an empty directory. */
   cwd: string;
   mcpUrl: string;
+  /**
+   * For an arm with a graph: the `graph.json` a Graphify MCP server is started on, one per session and
+   * over stdio. Its HTTP transport served one graph to every session until the first connection that
+   * was reset, which ends its accept loop on Windows.
+   */
+  graph?: string;
   /** For an arm that fetches: the repositories it may ask for and the folder their checkouts are copied from. */
   checkouts?: { names: string[]; from: string };
   /** For an open suite: what the tool that lists the repositories returns. */
@@ -113,6 +123,10 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
     // path outside the workspace (the wikis and the reference answers are on this disk too) is refused.
     canUseTool: async (tool, input) => {
       if (run.arm.mcp && tool.startsWith(MCP_PREFIX)) return { behavior: "allow", updatedInput: input };
+      // The graph is read as the server was started with it: `project_path` would point it at another folder.
+      if (run.arm.graph && tool.startsWith(GRAPH_PREFIX) && !GRAPH_NETWORK_TOOLS.includes(tool) && input.project_path === undefined) {
+        return { behavior: "allow", updatedInput: input };
+      }
       if (run.arm.fetch && tool === FETCH_TOOL_NAME) return { behavior: "allow", updatedInput: input };
       if (run.listing && tool === LIST_TOOL_NAME) return { behavior: "allow", updatedInput: input };
       if (files && READ_TOOLS.includes(tool) && (await guard.mayRead(resolveToolPath(rawPath(input), run.cwd)))) {
@@ -123,12 +137,26 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
     settingSources: SETTING_SOURCES,
     skills: [],
     strictMcpConfig: true,
+    // A session has no network: the tools of the graph server that call `gh` are not offered.
+    ...(run.arm.graph ? { disallowedTools: GRAPH_NETWORK_TOOLS } : {}),
     // `alwaysLoad` puts the five tool definitions in the prompt from the first turn. Left to tool
     // search, whether a tool is deferred depends on the model and the version of the harness.
     mcpServers: {
       // Only the arm that is about them gets the server's code tools. The others decline them, so
       // that they are given exactly what the arms of the earlier runs were given.
       ...(run.arm.mcp ? { [MCP_SERVER]: { type: "http" as const, url: run.arm.code ? run.mcpUrl : `${run.mcpUrl}?code=off`, alwaysLoad: true } } : {}),
+      ...(run.arm.graph
+        ? {
+            [GRAPH_SERVER]: {
+              type: "stdio" as const,
+              command: process.env.ATLAS_BENCH_GRAPH_COMMAND ?? "graphify-mcp",
+              args: [run.graph!],
+              // No model, no log of the questions outside the run, and a graph of this size is over the default limit.
+              env: { ...agentEnv(), GRAPHIFY_BACKEND: "none", GRAPHIFY_QUERY_LOG_DISABLE: "1", GRAPHIFY_MAX_GRAPH_BYTES: "4GB", PYTHONHASHSEED: "0" },
+              alwaysLoad: true,
+            },
+          }
+        : {}),
       ...(run.arm.fetch || run.listing ? { [WORKSPACE_SERVER]: workspaceServer(run, fetched) } : {}),
     },
     systemPrompt: { type: "preset", preset: "claude_code" },
@@ -191,6 +219,10 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
         // The code tools must be there for the arm that has them, and for no other.
         if (run.arm.mcp && attached && CODE_TOOLS.every((name) => out.tools.includes(name)) !== !!run.arm.code) {
           out.error = run.arm.code ? "The MCP server did not offer its code tools when the session started." : "The MCP server offered its code tools to an arm that declines them.";
+          abortController.abort();
+        }
+        if (run.arm.graph && !(out.mcpServers.some((s) => s.name === GRAPH_SERVER && s.status === "connected") && out.tools.some((t) => t.startsWith(GRAPH_PREFIX)))) {
+          out.error = "The Graphify MCP server was not connected when the session started.";
           abortController.abort();
         }
         // The same for a session that could not get at any code.

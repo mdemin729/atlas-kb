@@ -32,6 +32,46 @@ the knowledge base's repository). No settings file
 of the machine is loaded, so no `CLAUDE.md`, memory, hook or other MCP server is in a session; set
 `ATLAS_BENCH_SETTINGS=user` on a machine that keeps its model provider in `~/.claude/settings.json`.
 
+### Arms with another tool: a Graphify graph
+
+Five more arms put [Graphify](https://github.com/Graphify-Labs/graphify) where the other arms have
+the wikis: a graph of the symbols of the same checkouts (classes, methods, calls, imports,
+inheritance), built by tree-sitter without a model, and served by Graphify's own MCP server under
+the name `graphify`. It serves no code and no prose.
+
+| Arm | Checkouts | Atlas MCP | Graphify MCP | The arm it mirrors |
+| --- | --- | --- | --- | --- |
+| `graph` | yes | no | yes | `kb` |
+| `graph-told` | yes | no | yes | `kb-told` |
+| `graph-only` | no | no | yes | `kb-only` |
+| `graph-code` | no | yes, with its code tools | yes | `kb-code`, with the graph as one more way to find the place |
+| `kb-graph-only` | no | yes | yes | `kb-only` and `graph-only` together |
+
+The graph is built outside the harness, once, over the workspace `prepare` made, so that its paths
+are the `repos/<name>/...` a session sees, and a run is told where it is:
+
+```bash
+uv tool install --python 3.12 "graphifyy[mcp,leiden]==0.9.129"   # the PyPI name has two y; pin it
+cd <ATLAS_BENCH_WORKDIR>/<suite>/workspace
+GRAPHIFY_BACKEND=none graphify extract . --code-only --out <folder outside the workspace>
+ATLAS_BENCH_GRAPH=<folder>/graphify-out/graph.json npm run bench -- run --arms graph-only ...
+```
+
+`GRAPHIFY_BACKEND=none` keeps Graphify from calling any model. Every session starts a server of its
+own over stdio (`ATLAS_BENCH_GRAPH_COMMAND` names the executable when it is not on the path), which
+loads the graph at its first call: for a graph of 600 MB that is some twenty seconds of wall time and
+none of model time, so compare these arms by model time. The server's HTTP transport would serve
+one loaded graph to every session, but on Windows its accept loop ends at the first connection that
+is reset. A session is not offered the three tools of the server that call `gh`, and a call that
+passes `project_path` (another folder to read a graph from) is refused. Unlike Atlas, the server
+gives a session no instructions, only its tool descriptions.
+
+`bench/graphify/` has three scripts that go with these arms and are not part of the harness.
+`sample-edges.py` takes call and dispatch edges out of the graph and writes them as the claims
+`bench/audit.ts` verifies, `classify-edges.cjs` sorts the edges a verifier contradicted into errors
+of the graph and artefacts of the wording, and `retrieval.ts` sends every question once to
+`query_graph` and to the wiki search and counts the evidence files each reply names.
+
 ## Open suites
 
 A suite with `"open": true` asks the same tasks without saying which repositories they concern. It

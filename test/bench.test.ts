@@ -88,9 +88,9 @@ test("a judge's reply is accepted only when it rules on every statement", () => 
 });
 
 test("words that give the arm away are replaced before judging", () => {
-  const { text, hits } = scrub("The Atlas wiki says so; the knowledge base agrees, and mcp too.");
-  assert.equal(hits, 4);
-  assert.doesNotMatch(text, /atlas|wiki|knowledge base|mcp/i);
+  const { text, hits } = scrub("The Atlas wiki says so; the knowledge base agrees, and mcp too. Graphify and its knowledge graph as well.");
+  assert.equal(hits, 6);
+  assert.doesNotMatch(text, /atlas|wiki|knowledge base|mcp|graphify|knowledge graph/i);
 });
 
 test("the sign-flip test is exact for a handful of tasks", () => {
@@ -140,11 +140,14 @@ test("only the arm that reads code through the MCP server is told that the code 
     const prompt = taskPrompt(suite, manifest, task, arm);
     assert.equal(prompt.includes("and so is their code"), arm.id === "kb-code", arm.id);
     // It has no checkout and is not told that it has no access to the code, which it has.
-    if (arm.id === "kb-code") assert.ok(prompt.includes("None of them is checked out in this session.") && !prompt.includes("no access to their code"));
+    if (arm.code) assert.ok(prompt.includes("None of them is checked out in this session.") && !prompt.includes("no access to their code"));
+    // An arm with the Graphify graph that is told is told about the graph, and no other arm is.
+    assert.equal(prompt.includes("`graphify` tools"), !!(arm.graph && arm.told), arm.id);
+    if (arm.graph && arm.id !== "kb-graph-only") assert.ok(!prompt.includes("wikis"), arm.id);
   }
   assert.deepEqual(
     Object.values(ARMS).filter((arm) => arm.code).map((arm) => arm.id),
-    ["kb-code"],
+    ["kb-code", "graph-code"],
     "every other arm declines the code tools, and is given what the recorded runs were given",
   );
 });

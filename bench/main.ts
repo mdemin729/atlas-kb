@@ -26,7 +26,8 @@ const USAGE = `Usage: npm run bench -- <command> [options]
 Options:
   --suite <id>            suite in bench/suites (default: pilot)
   --run <name>            name of the run; records go to bench/data/runs/<suite>/<name> (default: default)
-  --arms <list>           closed, clones, kb, fetch, fetch-kb, kb-told, fetch-kb-told, kb-only, kb-code (default: clones,kb)
+  --arms <list>           closed, clones, kb, fetch, fetch-kb, kb-told, fetch-kb-told, kb-only, kb-code,
+                          graph, graph-told, graph-only, graph-code, kb-graph-only (default: clones,kb)
   --trials <n>            trials per task and arm (default: 1)
   --tasks <list>          task ids (default: all)
   --model <id>            model of the benchmarked sessions (default: the harness's own)
@@ -114,6 +115,9 @@ export async function main(argv: string[]) {
     mkdirSync(dir, { recursive: true });
     if (arms.some((arm) => arm.code)) await prepareSources(suite, manifest);
     const store = arms.some((arm) => arm.mcp) ? await startStore(suite) : null;
+    // The graph is built outside the harness (bench/README.md says how); a run is told where it is.
+    const graph = process.env.ATLAS_BENCH_GRAPH ? path.resolve(process.env.ATLAS_BENCH_GRAPH) : undefined;
+    if (arms.some((arm) => arm.graph) && !(graph && existsSync(graph))) throw new Error("An arm with a graph needs ATLAS_BENCH_GRAPH, the path of a graph.json built by Graphify.");
     const limit = values["max-total"] ? Number(values["max-total"]) : Infinity;
     let spent = 0;
     try {
@@ -139,10 +143,11 @@ export async function main(argv: string[]) {
               prompt: taskPrompt(suite, manifest, task, arm),
               cwd: own ?? (arm.clones ? workspace : emptyDir(suite)),
               mcpUrl: store?.mcpUrl ?? "",
+              graph: arm.graph ? graph : undefined,
               checkouts: arm.fetch ? { names: suite.repos, from: path.join(workspace, "repos") } : undefined,
               // In an open suite every session that has anything to look at can ask which repositories there are.
               listing:
-                suite.open && (arm.clones || arm.fetch || arm.mcp)
+                suite.open && (arm.clones || arm.fetch || arm.mcp || arm.graph)
                   ? [...suite.repos].sort().map((name) => ({ name, description: suite.descriptions?.[name] ?? "" }))
                   : undefined,
               model: values.model ?? null,
@@ -164,7 +169,7 @@ export async function main(argv: string[]) {
             writeJson(file, record);
             if (own) rmSync(own, { recursive: true, force: true, maxRetries: 3 });
             spent += record.costUsd ?? 0;
-            const calls = Object.entries(record.toolCalls).map(([tool, n]) => `${tool.replace(/^mcp__atlas__/, "kb:").replace(/^mcp__workspace__fetch_repository$/, "fetch").replace(/^mcp__workspace__list_repositories$/, "list")}x${n}`).join(" ");
+            const calls = Object.entries(record.toolCalls).map(([tool, n]) => `${tool.replace(/^mcp__atlas__/, "kb:").replace(/^mcp__graphify__/, "graph:").replace(/^mcp__workspace__fetch_repository$/, "fetch").replace(/^mcp__workspace__list_repositories$/, "list")}x${n}`).join(" ");
             console.log(
               `${task.id} ${arm.id.padEnd(6)} t${trial} ${record.status.padEnd(10)} $${(record.costUsd ?? 0).toFixed(2)} ${Math.round(record.wallMs / 1000)}s ` +
                 `${record.modelCalls} calls ${calls}${record.error ? ` | ${record.error}` : ""}`,
