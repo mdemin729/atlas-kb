@@ -1,0 +1,62 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "b13",
+  "arm": "graph-installed-strict",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-14T04:43:58.479Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13477509999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2721,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002846
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4088,
+      "cacheRead": 75345,
+      "cacheWrite": 21513,
+      "costUsd": 0.1344905
+    }
+  },
+  "firstCallCacheRead": 7270,
+  "wallMs": 51206,
+  "durationMs": 50454,
+  "durationApiMs": 25629,
+  "numTurns": 12,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 3,
+    "mcp__graphify__run": 1,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 1,
+  "retries": 0,
+  "answer": "I've read the listeners, `TransactionUtil` and the annotation, and I'm now writing up the answer.\n\n**Files that must change**\n\n- **data-tx, `OracleTransactional.java`:** `priority()` defaults to `Priority.HIGH` (`micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java:168`). Change or remove that default. The `Priority` enum is at line 56. Without a default, the annotation has no value for \"unspecified\".\n- **data-tx, `TransactionUtil.java`:** `getTransactionDefinition` falls back with `.orElse(OracleTransactional.Priority.HIGH)` at `micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java:85-87`. It then always stores `ORACLE_PRIORITY`. This is the second place that supplies the default. Both places must change together. Otherwise one of them keeps HIGH.\n- **data-tx-jdbc, `OracleTransactionPriorityTransactionExecutionListener.java`:** `resetOracleTxnPriority` hardcodes `ALTER SESSION SET \"txn_priority\"=\"HIGH\"` and logs \"HIGH\" (`micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java:85-88`).\n- **data-r2dbc, `OracleTransactionPriorityReactiveTransactionExecutionListener.java`:** the same hardcoded HIGH reset is in `resetOracleTxnPriority` (`micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java:91-97`).\n\n**When the priority is applied and reset today**\n\n- **JDBC:** `afterBegin` (line 51) runs after the transaction has begun. It checks for the `ORACLE_PRIORITY` property and the Oracle product name. It then calls `applyOracleTxnPriority`. If that returns true, it registers a `ConnectionSynchronization` whose `executionComplete()` calls the reset (lines 62-71).\n- **R2DBC:** `beforeBegin` (line 55) applies the priority before the transaction begins. If the statement was applied, it calls `registerOracleTxnPriorityReset` (lines 63-71). The reset then runs in a `ReactiveConnectionSynchronization`, in `onComplete`, `onError` and `onCancel` (lines 119-136). If the status isn't reactive, it falls back to `executionComplete()` with `.block()` (lines 139-144).\n\n**Implementing \"restore\"**\n\nThe previous value has to be captured before the `ALTER SESSION` in both listeners. In JDBC that is in `afterBegin`; in R2DBC it is in `beforeBegin`. The captured value must then be passed into the reset closure. I did not establish how to read the current `txn_priority` from the session, so you need to choose that query yourself. Reading it adds a failure mode, and ORA-02248 handling (lines 105 and 111) should cover it too.\n\n**Related code to keep consistent**\n\n- **String parsing:** `getOraclePriority` and `parseOraclePriority` handle `Priority`, `String` and `Enum` values (`TransactionUtil.java:104-116, 199-205`). A missing property returns null, and both listeners then skip. If the default becomes \"none\", that is the natural path. The `containsKey` guards (JDBC line 52, R2DBC line 56) must still match what `getTransactionDefinition` stores.\n- **Priority rollback detection:** `TransactionUtil.isOraclePriorityRollback` (lines 124-155) is unaffected by the default. It is used by `DataSourceTransactionManager.java:267-281` and `DefaultR2dbcReactorTransactionOperations.java:128-140`. It is also used by `AbstractTransactionOperations.java:349-383` and `AbstractReactorTransactionOperations.java:450-461`, which build `OracleTransactionPriorityException`. A failed restore after a priority rollback shouldn't mask that exception.\n- **When the listeners exist:** the JDBC listener is `@Requires(classes = OracleConnection.class)` (line 43). The R2DBC listener is `@Requires(classes = OracleR2dbcOptions.class)` (line 47). Both are `@Singleton` and check the Oracle product name at runtime. Keep the two listeners identical in behavior.\n\n```json\n{\"repos\":[\"micronaut-data\"],\"files\":[\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/annotation/OracleTransactional.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/TransactionUtil.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/OracleTransactionPriorityTransactionExecutionListener.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/OracleTransactionPriorityReactiveTransactionExecutionListener.java\",\"micronaut-data/data-tx-jdbc/src/main/java/io/micronaut/transaction/jdbc/DataSourceTransactionManager.java\",\"micronaut-data/data-r2dbc/src/main/java/io/micronaut/data/r2dbc/transaction/DefaultR2dbcReactorTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractTransactionOperations.java\",\"micronaut-data/data-tx/src/main/java/io/micronaut/transaction/support/AbstractReactorTransactionOperations.java\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 1
+}

@@ -1,0 +1,62 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "a04",
+  "arm": "graph-installed-strict",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-14T05:31:40.916Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.12260879999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2650,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002785
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3743,
+      "cacheRead": 91603,
+      "cacheWrite": 18929,
+      "costUsd": 0.1223303
+    }
+  },
+  "firstCallCacheRead": 7199,
+  "wallMs": 48269,
+  "durationMs": 47610,
+  "durationApiMs": 23628,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Grep": 2,
+    "Read": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Idle HTTP/1.1 connections are handed to a `RetainedClientConnections` bean when their client shuts down, and the next client with the same identity takes them back. I did not read how `shutdown()` calls `PoolHolder.shutdown(List)`. I also did not read the internals of `DevClientConnections` beyond its class-level docs and annotations.\n\n**Where the instance comes from**\n- `DefaultNettyHttpClientRegistry` passes `beanContext.findBean(RetainedClientConnections.class).orElse(null)` to the builder (`micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/DefaultNettyHttpClientRegistry.java:696`).\n- The builders carry it through (`DefaultHttpClientBuilder.java:250`, `NettyHttpClientBuilder.java:294`), and `ConnectionManager` stores it (`ConnectionManager.java:355`).\n- The only implementation I found is `DevClientConnections` in micronaut-core's `dev` module (`micronaut-core/dev/src/main/java/io/micronaut/dev/http/DevClientConnections.java:70-83`). It is a singleton that is active only in development mode, and it needs `DevEventLoopGroups` and `DevRuntime`.\n- Without the bean the value is null and clients close their connections as before.\n\n**Eligibility and identity**\n- `retainedClient()` (`ConnectionManager.java:376-394`) returns null in these cases:\n  - The client owns its event loop group.\n  - It uses HTTP/3.\n  - PCAP logging is set, or `connectTtl` is set.\n  - A proxy, proxy selector or proxy SSL is configured.\n  - The pool version is not `V4_9`.\n  - Any customizer is present, or the resolver group mode is null.\n  - `isRetainable(...)` rejects the configuration, the SSL builder, the SSL factory or the channel factory.\n  - `ConnectionSettingsDigest.of` returns null.\n- `ConnectionSettingsDigest.of` returns null when any of these is set (`ConnectionSettingsDigest.java:57-66`):\n  - A ready `SSLContext`, a key name or a trust name.\n  - A hostname verifier, or key/trust stores when SSL is enabled.\n  - A proxy.\n- The identity is `informationalServiceId|configClass|resolverGroupMode|plaintextMode|alpnProtocols|digest`. The digest is an HMAC-SHA256 of the TLS settings, keyed by `identityMac()`, so it is only comparable within one `RetainedClientConnections` instance.\n- `refresh()` sets the identity to null and then recomputes it (`ConnectionManager.java:425,443`).\n\n**On shutdown**\n- Each connection is offered only if all of these hold (`ConnectionManager.java:2066-2075`):\n  - The client has an identity and no customizers.\n  - The connection is an `Http1ConnectionHolder`.\n- `retainOrClose()` runs on the connection's event loop (`:2458-2473`) and closes the connection unless all of these hold:\n  - It has no live request and is not winding down.\n  - Its identity still equals the client's.\n  - It is active.\n  - `detachHandlers()` succeeds. That requires every handler to be in `RETAINABLE_HANDLERS` or a `LoggingHandler`, and it removes all handlers except the write tracker and the SSL handler.\n  - `retain(client, requestKey, channel)` returns true.\n- HTTP/2 connections are always closed. `windDownIdlePools()` leaves idle HTTP/1 connections open when retention is on (`:819-839`).\n\n**Adoption**\n- At start-up (`ConnectionManager.java:360-363`, `adoptRetained` at `:404-418`):\n  - For each entry from `retained(client)`, the client creates the pool for that remote and calls `pool.openConnection(eventLoop)` (`Pool.java:98`).\n  - If the caller is not on an event loop, it waits up to 2000 ms (`ADOPTION_TIMEOUT_MILLIS`).\n- When a pool needs a connection (`PoolHolder.openNewConnection`, `:1939-1956`):\n  - It calls `adopt(client, requestKey, eventLoop)`.\n  - A non-null channel goes to `adoptOrConnect` (`:1969-1978`).\n  - `adoptOrConnect` closes the channel and opens a new connection if it is inactive, on the wrong loop, or its identity no longer matches.\n  - Otherwise it re-adds the write tracker and the client's own handlers, then wraps the channel in a new `Http1ConnectionHolder`.\n  - A null result falls through to `connectNew`.\n\n```json\n{\"repos\":[\"micronaut-core\"],\"files\":[\"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionManager.java\",\"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/RetainedClientConnections.java\",\"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/ConnectionSettingsDigest.java\",\"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/DefaultNettyHttpClientRegistry.java\",\"micronaut-core/http-client/src/main/java/io/micronaut/http/client/netty/Pool.java\",\"micronaut-core/dev/src/main/java/io/micronaut/dev/http/DevClientConnections.java\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 0
+}

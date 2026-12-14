@@ -5,7 +5,7 @@ import type { AgentBackendId } from "../shared/types.ts";
 import { runConsumer } from "./consumer.ts";
 import { cuts } from "./cuts.ts";
 import { judge } from "./judge.ts";
-import { emptyDir, loadSuite, loadTasks, runDir, sessionDir } from "./paths.ts";
+import { emptyDir, graphOnlyDir, loadSuite, loadTasks, runDir, sessionDir } from "./paths.ts";
 import { ARMS, taskPrompt } from "./prompt.ts";
 import { report, type Row } from "./report.ts";
 import { parseAnswer, score } from "./scoring.ts";
@@ -27,7 +27,8 @@ Options:
   --suite <id>            suite in bench/suites (default: pilot)
   --run <name>            name of the run; records go to bench/data/runs/<suite>/<name> (default: default)
   --arms <list>           closed, clones, kb, fetch, fetch-kb, kb-told, fetch-kb-told, kb-only, kb-code,
-                          graph, graph-told, graph-only, graph-code, kb-graph-only (default: clones,kb)
+                          graph, graph-told, graph-only, graph-code, kb-graph-only, graph-installed,
+                          graph-installed-strict, graph-installed-only (default: clones,kb)
   --trials <n>            trials per task and arm (default: 1)
   --tasks <list>          task ids (default: all)
   --model <id>            model of the benchmarked sessions (default: the harness's own)
@@ -118,6 +119,11 @@ export async function main(argv: string[]) {
     // The graph is built outside the harness (bench/README.md says how); a run is told where it is.
     const graph = process.env.ATLAS_BENCH_GRAPH ? path.resolve(process.env.ATLAS_BENCH_GRAPH) : undefined;
     if (arms.some((arm) => arm.graph) && !(graph && existsSync(graph))) throw new Error("An arm with a graph needs ATLAS_BENCH_GRAPH, the path of a graph.json built by Graphify.");
+    // An installed Graphify keeps its graph in the project: `bench/graphify/place.ts` puts it there.
+    for (const arm of arms.filter((candidate) => candidate.installed)) {
+      const project = arm.clones ? workspace : graphOnlyDir(suite);
+      if (!existsSync(path.join(project, "graphify-out", "graph.json"))) throw new Error(`Arm ${arm.id} needs a graph in ${path.join(project, "graphify-out")}: bench/README.md says how it is placed.`);
+    }
     const limit = values["max-total"] ? Number(values["max-total"]) : Infinity;
     let spent = 0;
     try {
@@ -141,13 +147,13 @@ export async function main(argv: string[]) {
             const result = await runConsumer({
               arm,
               prompt: taskPrompt(suite, manifest, task, arm),
-              cwd: own ?? (arm.clones ? workspace : emptyDir(suite)),
+              cwd: own ?? (arm.clones ? workspace : arm.installed ? graphOnlyDir(suite) : emptyDir(suite)),
               mcpUrl: store?.mcpUrl ?? "",
               graph: arm.graph ? graph : undefined,
               checkouts: arm.fetch ? { names: suite.repos, from: path.join(workspace, "repos") } : undefined,
               // In an open suite every session that has anything to look at can ask which repositories there are.
               listing:
-                suite.open && (arm.clones || arm.fetch || arm.mcp || arm.graph)
+                suite.open && (arm.clones || arm.fetch || arm.mcp || arm.graph || arm.installed)
                   ? [...suite.repos].sort().map((name) => ({ name, description: suite.descriptions?.[name] ?? "" }))
                   : undefined,
               model: values.model ?? null,

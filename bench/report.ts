@@ -11,7 +11,7 @@ export interface Row {
   scrubbed: number;
 }
 
-const ARM_ORDER: ArmId[] = ["closed", "clones", "kb", "kb-told", "fetch", "fetch-kb", "fetch-kb-told", "kb-only", "kb-code", "graph", "graph-told", "graph-only", "graph-code", "kb-graph-only"];
+const ARM_ORDER: ArmId[] = ["closed", "clones", "kb", "kb-told", "fetch", "fetch-kb", "fetch-kb-told", "kb-only", "kb-code", "graph", "graph-told", "graph-only", "graph-code", "kb-graph-only", "graph-installed", "graph-installed-strict", "graph-installed-only"];
 const ARM_LABEL: Record<ArmId, string> = {
   closed: "Closed-book",
   clones: "Clones",
@@ -27,6 +27,9 @@ const ARM_LABEL: Record<ArmId, string> = {
   "graph-only": "Graph only",
   "graph-code": "KB + code over MCP + graph",
   "kb-graph-only": "KB + graph, no code",
+  "graph-installed": "Clones + Graphify installed",
+  "graph-installed-strict": "Clones + Graphify installed, strict",
+  "graph-installed-only": "Graphify installed, no code",
 };
 
 /** The comparisons a report makes, treatment against control, where a run has both arms. */
@@ -49,6 +52,13 @@ const COMPARISONS: { treatment: ArmId; control: ArmId; title: string }[] = [
   { treatment: "graph-code", control: "clones", title: "The code over MCP with the graph, against the checkouts" },
   { treatment: "kb-graph-only", control: "kb-only", title: "The wikis and the graph and no code, against the wikis alone" },
   { treatment: "kb-graph-only", control: "graph-only", title: "The wikis and the graph and no code, against the graph alone" },
+  { treatment: "graph-installed", control: "clones", title: "Graphify as installed, against clones only" },
+  { treatment: "graph-installed-strict", control: "clones", title: "Graphify as installed with strict hooks, against clones only" },
+  { treatment: "graph-installed-strict", control: "graph-installed", title: "Strict hooks against the hooks that only remind" },
+  { treatment: "graph-installed", control: "kb-code", title: "Graphify as installed, against the wikis and the code over MCP" },
+  { treatment: "graph-installed-only", control: "graph-only", title: "Graphify as installed and no code, against its MCP server and no code" },
+  { treatment: "graph-installed-only", control: "kb-only", title: "Graphify as installed and no code, against the wikis and no code" },
+  { treatment: "graph-installed-only", control: "kb-graph-only", title: "Graphify as installed and no code, against the wikis and the graph and no code" },
 ];
 
 const num = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "–");
@@ -222,13 +232,15 @@ export function report(title: string, tasks: Task[], rows: Row[]): string {
     const failed = of.filter((row) => row.record.status === "error").length;
     const loose = of.filter((row) => row.score && !row.score.structured).length;
     const leaks = of.filter((row) => row.scrubbed > 0).length;
-    const denied = of.reduce((total, row) => total + row.record.denials, 0);
+    const hooked = of.reduce((total, row) => total + (row.record.hookDenials ?? 0), 0);
+    const denied = of.reduce((total, row) => total + row.record.denials, 0) - hooked;
     const warm = mean(of.map((row) => row.record.firstCallCacheRead));
     if (capped) flags.push(`${arm}: ${capped} runs hit the turn or budget limit and are scored on what they had written.`);
     if (failed) flags.push(`${arm}: ${failed} runs failed.`);
     if (loose) flags.push(`${arm}: ${loose} answers had no readable JSON block.`);
     if (leaks) flags.push(`${arm}: ${leaks} answers named the wiki or its server; the words were replaced before judging.`);
-    if (denied) flags.push(`${arm}: ${denied} tool calls were refused (a path outside the workspace).`);
+    if (denied > 0) flags.push(`${arm}: ${denied} tool calls were refused (a path outside the workspace).`);
+    if (hooked) flags.push(`${arm}: ${hooked} tool calls were refused by Graphify's strict hook, once per session before its first graph query.`);
     if (of.length) flags.push(`${arm}: the first model call read ${num(warm, 0)} cached tokens on average, written by earlier runs.`);
   }
   out.push("## Notes", "", ...flags.map((flag) => `- ${flag}`), "");

@@ -158,3 +158,21 @@ test("a session that went to the code is not counted as one that consulted the w
   assert.equal(calls({ mcp__atlas__find_knowledge_base: 1, mcp__atlas__read_page: 2, mcp__atlas__read_file: 7 }), 2);
   assert.equal(calls({ mcp__atlas__find_knowledge_base: 1, Read: 4 }), 1, "without the code tools the count is what it was in the recorded runs");
 });
+
+test("an installed Graphify changes nothing in the prompt of a task, and runs only commands that read", async () => {
+  const { INSTALLED_BLOCK, INSTALLED_PROMPT, readCommand, splitCommand } = await import("../bench/graphify-installed.ts");
+  const suite = loadSuite("micronaut");
+  const manifest: StoreManifest = { suite: suite.id, createdAt: "", atlasCommit: null, kbs: [] };
+  const task = loadTasks(suite)[0];
+  // What such a session knows about the graph it knows from Graphify's own block, not from the task.
+  assert.equal(taskPrompt(suite, manifest, task, ARMS["graph-installed"]), taskPrompt(suite, manifest, task, ARMS.clones));
+  assert.equal(taskPrompt(suite, manifest, task, ARMS["graph-installed-strict"]), taskPrompt(suite, manifest, task, ARMS.clones));
+  assert.ok(taskPrompt(suite, manifest, task, ARMS["graph-installed-only"]).includes("You have no access to their code in this session.\n"));
+  assert.ok(INSTALLED_BLOCK.startsWith("## graphify") && INSTALLED_PROMPT.startsWith(INSTALLED_BLOCK));
+
+  assert.deepEqual(splitCommand(`query "how is a bean made" --budget 4000`), ["query", "how is a bean made", "--budget", "4000"]);
+  assert.deepEqual(readCommand("graphify callers Foo.bar --depth 3"), { args: ["callers", "Foo.bar", "--depth", "3"] });
+  for (const line of ["update .", "extract . --code-only", "hook-guard read", "install", "add https://example.com", "save-result --question q", "", "def Foo --graph /elsewhere/graph.json", "query x --graph=other.json"]) {
+    assert.ok("refused" in readCommand(line), line);
+  }
+});

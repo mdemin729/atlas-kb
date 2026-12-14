@@ -72,6 +72,56 @@ gives a session no instructions, only its tool descriptions.
 of the graph and artefacts of the wording, and `retrieval.ts` sends every question once to
 `query_graph` and to the wiki search and counts the evidence files each reply names.
 
+### Graphify as it installs itself
+
+The five arms above give a session Graphify's MCP server. Graphify's own way into Claude Code is
+another: `graphify claude install` writes a block of instructions into CLAUDE.md and registers hooks
+that run before a search or a read, and the agent runs Graphify's command line in a shell. Three
+arms reproduce that for a session that loads no settings of the machine and has no shell
+(`bench/graphify-installed.ts`):
+
+| Arm | Checkouts | What it has of Graphify | Paired against |
+| --- | --- | --- | --- |
+| `graph-installed` | yes | the block, the hooks that remind, the command line | `clones`, `kb-code` |
+| `graph-installed-strict` | yes | the same, hooks installed with `--strict`: the first search or read is refused once | `clones`, `graph-installed` |
+| `graph-installed-only` | no | the block, the command line, the report | `graph-only`, `kb-only`, `kb-graph-only` |
+
+- **The block** is `bench/graphify/always-on.md`, a copy of `always_on/claude-md.md` of Graphify
+  0.9.129, appended to the system prompt unchanged. One sentence of the benchmark follows it: there
+  is no shell, and a `graphify` command is run by the tool `mcp__graphify__run`.
+- **The hooks** are the command the installer registers, `graphify hook-guard search|read`, run by
+  the harness before every Grep, Read and Glob with the call on standard input; what it prints goes
+  back as the hook's answer. Graphify silences its hooks for a whole project while a query is
+  recent, and the sessions of a run share the project, so each call tells the command whether this
+  session has made a query (`GRAPHIFY_HOOK_STRICT_TTL`). A record counts the reminders and the
+  refusals (`hookNudges`, `hookDenials`).
+- **The command line** is one tool that runs `graphify <command>` in the project directory for the
+  commands that read the graph (`query`, `explain`, `path`, `affected`, `section`, `def`, `callers`,
+  `callees`, `chain`, `importers`, `tests`, `outline`, `god-nodes`, `cycles`) and refuses the rest
+  and `--graph`. Every call starts a process that loads the graph: four seconds for a terse lookup
+  and twenty for a query on a graph of 600 MB, so compare these arms by model time too.
+  `ATLAS_BENCH_RG_DIR` names the folder of a ripgrep for `callers`, which checks itself against it.
+- **The graph** has named communities and a report, which the MCP arms did not have, and is in
+  `graphify-out/` of the project, where an installed Graphify looks for it:
+
+```bash
+cp -r <folder>/graphify-out <labelled>/graphify-out        # the MCP arms keep the graph they ran on
+graphify cluster-only <labelled> --no-viz --backend=claude-cli --model=<a Sonnet id>   # calls a model
+node bench/graphify/place.ts <suite> <labelled>/graphify-out
+npm run bench -- run --arms graph-installed,graph-installed-strict,graph-installed-only ...
+node bench/graphify/place.ts <suite> --remove               # the workspace is every other arm's too
+```
+
+  `place.ts` links `graph.json` into the workspace and into a directory with nothing else in it (the
+  project of the arm without code), and writes an `.ignore` so that a search of the project does not
+  read the graph as text: it is one line of hundreds of megabytes. A Read or a Grep aimed at a file
+  of `graphify-out/` other than the report is refused by the benchmark for the same reason. No arm
+  that is not installed may run while the graph is in the workspace.
+
+Not reproduced: the `/graphify` skill that builds the graph (it is built beforehand), Graphify's
+pass over documents with a model, its memory of earlier answers (`save-result`, `reflect`), which
+would make the order of the sessions a treatment, and its wiki export.
+
 ## Open suites
 
 A suite with `"open": true` asks the same tasks without saying which repositories they concern. It

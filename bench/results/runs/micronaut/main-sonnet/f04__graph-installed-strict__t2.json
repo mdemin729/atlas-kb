@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "f04",
+  "arm": "graph-installed-strict",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-14T05:18:03.858Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1209481,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2692,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002827
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 3533,
+      "cacheRead": 47314,
+      "cacheWrite": 20147,
+      "costUsd": 0.1206654
+    }
+  },
+  "firstCallCacheRead": 7241,
+  "wallMs": 48370,
+  "durationMs": 47697,
+  "durationApiMs": 23955,
+  "numTurns": 9,
+  "modelCalls": 4,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Glob": 1,
+    "Read": 4,
+    "Grep": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Injecting a `StatefulRedisConnection<K, V>` (or pub/sub connection) for non-`String` types works through typed runtime bean definitions. All paths are in `micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/`. I did not run any of this.\n\n**Which codecs are picked up**\n- `DefaultRedisCodecFactory.stringCodec()` provides the `@Primary` `RedisCodec<String,String>` (`DefaultRedisCodecFactory.java:32-36`). The default and cluster factories take it as the `@Primary` default codec.\n- To get typed connections, declare an extra `RedisCodec<K,V>` bean that is not `@Primary` and has no bean name or `@Named`.\n- The registrars skip any codec that is primary or named (`TopLevelRedisConnectionRegistrar.java:58`, `TopLevelRedisClusterConnectionRegistrar.java:53`). They also skip any codec whose type arguments don't resolve to exactly two (`TopLevelRedisConnectionRegistrar.java:62`).\n\n**When and how the beans are registered**\n- Both registrars are `@Context` singletons. In `@PostConstruct` they loop over `getBeanDefinitions(RedisCodec.class)`. For each eligible codec they call `beanContext.registerBeanDefinition(...)` twice, once for the connection and once for the pub/sub connection (`TopLevelRedisConnectionRegistrar.java:55-85`).\n- Each definition is a `TypedRedisConnectionBeanDefinition` wrapping a singleton `RuntimeBeanDefinition` (`TypedRedisConnectionBeanDefinition.java:71-77`).\n- The connection is created lazily by a supplier. The supplier looks up the codec with `getBean(Argument.of(RedisCodec.class, K, V))` (`TopLevelRedisConnectionRegistrar.java:91`).\n\n**Single, master/replica and cluster**\n- **Single server and master/replica:** `TopLevelRedisConnectionRegistrar` applies when `DefaultRedisConfiguration` exists and `redis.uris` is absent (lines 44-45). If a primary URI and replica URIs are both configured, it uses `MasterReplica.connect` with `readFrom` (lines 93-105). Otherwise it uses `redisClient.connect(codec)`. Pub/sub always uses `connectPubSub` and ignores replicas (line 115).\n- **`redis.uris` cluster:** `TopLevelRedisClusterConnectionRegistrar` applies when the `redis.uris` property is present (`:40`). It registers `StatefulRedisClusterConnection<K,V>` (not `StatefulRedisConnection`) from `RedisClusterClient`, applies `readFrom` (`:83-91`), and registers `StatefulRedisPubSubConnection<K,V>`.\n\n**Raw injection**\n- `TypedRedisConnectionBeanDefinition.isCandidateBean` returns false for a raw request of a generic type (lines 80-86). Raw injection therefore gets the default factory connection, which uses the primary `String` codec. The default connection is `@Primary` (`DefaultRedisClientFactory.java:71-74`).\n- Typed definitions are `@Primary` with order -100 (lines 55, 92-99), so they win when the requested type arguments match.\n\n**Named servers (`redis.servers`)**\n- `NamedRedisClientFactory` is `@EachBean(NamedRedisServersConfiguration)` (`:83-85`, `:118-120`).\n- It looks up a `RedisCodec` by `Qualifiers.byName(config.getName())` and falls back to the primary codec (`:86`, `:121`).\n- To use a custom codec for a named server, declare a `@Named(\"<server>\")` codec. The top-level registrars deliberately skip named codecs.\n- Named servers get no typed `<K,V>` beans from the registrars. Their connection type is fixed by the factory's generics.\n\n**Who closes them**\n- The registrar closes the typed connections. It tracks them in `createdConnections` and closes them in `@PreDestroy` (`TopLevelRedisConnectionRegistrar.java:120-126`, and the cluster registrar at `:102-108`).\n- Default and named factory connections are closed by `@Bean(preDestroy=\"close\")`.\n\n**Not established**\n- I did not read the `DefaultRedisClientFactory` bodies in full. I did not verify the interplay of the `redisConnection` overloads at `DefaultRedisClientFactory.java:74` and `:102`, or how injection resolves for `StatefulRedisClusterPubSubConnection`.\n\n```json\n{\"repos\": [\"micronaut-redis\"], \"files\": [\"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisConnectionRegistrar.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TopLevelRedisClusterConnectionRegistrar.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/TypedRedisConnectionBeanDefinition.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisCodecFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/NamedRedisClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClientFactory.java\", \"micronaut-redis/redis-lettuce-core/src/main/java/io/micronaut/configuration/lettuce/DefaultRedisClusterClientFactory.java\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 0
+}

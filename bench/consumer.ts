@@ -6,6 +6,7 @@ import { z } from "zod";
 import { agentEnv, READ_TOOLS } from "../server/agents/claude.ts";
 import { pathGuard, resolveToolPath } from "../server/agents/guard.ts";
 import { CLAUDE_PATH } from "../server/config.ts";
+import { CLI_SERVER, CLI_TOOL_NAME, INSTALLED_PROMPT, cliServer, installedHooks, type InstalledState } from "./graphify-installed.ts";
 import { FETCH_TOOL, LIST_TOOL, WORKSPACE_SERVER } from "./prompt.ts";
 import type { Arm, RunRecord, RunStatus, Usage } from "./types.ts";
 
@@ -113,7 +114,9 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
   const guard = pathGuard({ cwd: run.cwd });
   const abortController = new AbortController();
   const fetched: string[] = [];
-  const files = run.arm.clones || run.arm.fetch;
+  // An installed Graphify keeps its report as a file of the project, so such a session has the file tools even without code.
+  const files = run.arm.clones || run.arm.fetch || !!run.arm.installed;
+  const installed: InstalledState = { oriented: false, nudges: 0, denials: 0 };
   const options: Options = {
     cwd: run.cwd,
     // The base tool set, as for the agent that writes the wikis: no shell, no network, no subagents.
@@ -127,6 +130,7 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
       if (run.arm.graph && tool.startsWith(GRAPH_PREFIX) && !GRAPH_NETWORK_TOOLS.includes(tool) && input.project_path === undefined) {
         return { behavior: "allow", updatedInput: input };
       }
+      if (run.arm.installed && tool === CLI_TOOL_NAME) return { behavior: "allow", updatedInput: input };
       if (run.arm.fetch && tool === FETCH_TOOL_NAME) return { behavior: "allow", updatedInput: input };
       if (run.listing && tool === LIST_TOOL_NAME) return { behavior: "allow", updatedInput: input };
       if (files && READ_TOOLS.includes(tool) && (await guard.mayRead(resolveToolPath(rawPath(input), run.cwd)))) {
@@ -158,8 +162,11 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
           }
         : {}),
       ...(run.arm.fetch || run.listing ? { [WORKSPACE_SERVER]: workspaceServer(run, fetched) } : {}),
+      ...(run.arm.installed ? { [CLI_SERVER]: cliServer(run.cwd, installed) } : {}),
     },
-    systemPrompt: { type: "preset", preset: "claude_code" },
+    // What `graphify install` puts into CLAUDE.md reaches such a session after the system prompt, and its hooks run as it registers them.
+    systemPrompt: run.arm.installed ? { type: "preset", preset: "claude_code", append: INSTALLED_PROMPT } : { type: "preset", preset: "claude_code" },
+    ...(run.arm.installed ? { hooks: installedHooks(run.cwd, !!run.arm.strict, installed) } : {}),
     persistSession: false,
     maxTurns: run.maxTurns,
     maxBudgetUsd: run.maxBudgetUsd,
@@ -225,6 +232,10 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
           out.error = "The Graphify MCP server was not connected when the session started.";
           abortController.abort();
         }
+        if (run.arm.installed && !out.tools.includes(CLI_TOOL_NAME)) {
+          out.error = "The tool that runs Graphify's commands was not offered when the session started.";
+          abortController.abort();
+        }
         // The same for a session that could not get at any code.
         if (run.arm.fetch && !out.tools.includes(FETCH_TOOL_NAME)) {
           out.error = "The tool that fetches a repository was not offered when the session started.";
@@ -279,6 +290,10 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
     if (!finished) out.error ??= ((e as Error).message ?? String(e)).split("\n")[0].slice(0, 500);
   }
   out.modelCalls = calls.size;
+  if (run.arm.installed) {
+    out.hookNudges = installed.nudges;
+    out.hookDenials = installed.denials;
+  }
   out.wallMs = Date.now() - started;
   return out;
 }

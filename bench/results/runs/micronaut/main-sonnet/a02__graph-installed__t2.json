@@ -1,0 +1,63 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "a02",
+  "arm": "graph-installed",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-14T05:49:26.292Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10225669999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2671,
+      "output": 278,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00040610000000000006
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3392,
+      "cacheRead": 62506,
+      "cacheWrite": 15415,
+      "costUsd": 0.1018506
+    }
+  },
+  "firstCallCacheRead": 6837,
+  "wallMs": 50604,
+  "durationMs": 49918,
+  "durationApiMs": 23410,
+  "numTurns": 12,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Glob": 1,
+    "Read": 5,
+    "Grep": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Reactive-type detection in micronaut-core's `core-reactive` module is driven by static lists in `Publishers`. Everything below is in micronaut-core.\n\n**Where the lists come from** (`core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java`)\n- `REACTIVE_TYPES`, `SINGLE_TYPES` and `COMPLETABLE_TYPES` are filled in the static initializer (`Publishers.java:64-111`).\n- **With build-time optimizations:** if `StaticOptimizations.get(PublishersOptimizations.class)` is present (`:74`), the three lists are copied from it into new `ArrayList`s (`:78-80`). The copy is needed because AOT generates fixed-size lists and `registerReactive*` appends to them. `PublishersOptimizations` is a holder class with package-private getters (`PublishersOptimizations.java:30-52`).\n- **Without them:** the lists are built from hard-coded name lists.\n  - `getNonSpecificReactiveTypeNames` (`:155`) holds Rx2 `Observable`, Reactor `Flux`, Kotlin `Flow` and Rx3 `Flowable` and `Observable`.\n  - `getSingleTypeNames` (`:134`) holds `CompletableFuturePublisher`, `JustPublisher`, `JustThrowPublisher`, Rx2 and Rx3 `Single` and `Maybe`, and `Mono`.\n  - `getCompletableTypeNames` (`:147`) holds Rx2 and Rx3 `Completable` and Micronaut's own `Completable`.\n  - Every single or completable type is also added to `REACTIVE_TYPES` (`:96`, `:104`).\n- `registerReactiveType` and `registerReactiveSingle` (`:180`, `:192`) append more types at runtime.\n\n**How candidates are loaded** (`findType`, `:123`)\n- It skips any name listed in `ClassUtils.Optimizations.getMissingTypes()` (computed ahead of time by AOT).\n- Otherwise it calls `Class.forName(name, false, classLoader)`, so the class is not initialized.\n- A `ClassNotFoundException` or `NoClassDefFoundError` just means the type is skipped.\n\n**`isConvertibleToPublisher(Class)`** (`:462-484`)\n1. It returns true for `Publisher` or `Flow.Publisher` itself.\n2. It returns false for primitives and arrays.\n3. For `java.*` classes it returns `Flow.Publisher.isAssignableFrom(type)`.\n4. It returns true if the type is assignable to `Publisher` or `Flow.Publisher`.\n5. Otherwise it returns true if any class in `REACTIVE_TYPES` is assignable from the type.\n\nThe `Object` overload (`:500`) rejects `null`, `String` and `byte[]` first. `isSingle` (`:586`) and `isCompletable` (`:601`) only scan their own lists with `isAssignableFrom`.\n\n**How the rest of the framework learns the answers**\n- `ReactiveStreamsTypeInformationProvider` (`core-reactive/.../core/async/ReactiveStreamsTypeInformationProvider.java:32-55`) implements the `TypeInformationProvider` SPI.\n  - `isReactive` calls `Publishers.isConvertibleToPublisher`.\n  - `isSingle` and `isCompletable` call the matching `Publishers` methods.\n  - `isSpecifiedSingle` checks for the `@SingleResult` stereotype, defaulting to true if the value is absent.\n- It is registered in `core-reactive/src/main/resources/META-INF/services/io.micronaut.core.type.TypeInformationProvider`.\n- `RuntimeTypeInformation` in `core` loads all providers with `SoftServiceLoader` (`core/.../type/RuntimeTypeInformation.java:151-155`) and loops over them in its query methods (for example `:58`).\n\n**Conversions to Publisher** (`ReactiveTypeConverterRegistrar.java:37-47`, registered through `META-INF/services/io.micronaut.core.convert.TypeConverterRegistrar`)\n- `Object` to `Publisher`: a `Publisher` is returned as is, and anything else is wrapped with `Publishers.just`.\n- `Flow.Publisher` to `Publisher`, via `FlowAdapters::toPublisher`.\n- `Publisher` to `Flow.Publisher`, via `FlowAdapters::toFlowPublisher`.\n\n**Not established:** I did not look at what generates `PublishersOptimizations` (the AOT module) or at how `StaticOptimizations` is populated. I also did not read the rest of `RuntimeTypeInformation` beyond the provider loop.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/Publishers.java\", \"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/publisher/PublishersOptimizations.java\", \"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/ReactiveStreamsTypeInformationProvider.java\", \"micronaut-core/core-reactive/src/main/java/io/micronaut/core/async/converters/ReactiveTypeConverterRegistrar.java\", \"micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.type.TypeInformationProvider\", \"micronaut-core/core-reactive/src/main/resources/META-INF/services/io.micronaut.core.convert.TypeConverterRegistrar\", \"micronaut-core/core/src/main/java/io/micronaut/core/type/RuntimeTypeInformation.java\", \"micronaut-core/core/src/main/java/io/micronaut/core/type/TypeInformationProvider.java\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 0
+}
