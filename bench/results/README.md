@@ -47,7 +47,7 @@ the seven large repositories in `micronaut-thorough`, the second verifier on a f
 statements of a page (both verifiers on every edge); `audit/graphify-edges.classified.json` sorts
 the edges a verifier contradicted into errors of the graph and artefacts of the wording.
 `graphify/` has what the build of the graph printed, the output of the single-query
-comparison, what naming the communities printed (`label.log`) and which Graphify commands the
+comparison, what naming the communities printed (`label.txt`) and which Graphify commands the
 installed arms ran (`installed-commands.json`). The graph itself (603 MB) is not kept: `bench/README.md` has the command that builds
 it from the checkouts in seven minutes without a model.
 
