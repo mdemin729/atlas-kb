@@ -40,7 +40,7 @@ function Logo({ compact }: { compact?: boolean }) {
       {!compact && (
         <div className="leading-tight">
           <div className="font-display text-[17px] font-semibold">Atlas</div>
-          <div className="text-[11px] text-muted-foreground">Knowledge for agents</div>
+          <div className="text-[11px] text-muted-foreground">Architecture wikis</div>
         </div>
       )}
     </div>

@@ -1,7 +1,9 @@
-# Atlas — knowledge bases for agents, from many git repositories
+# Atlas — architecture wikis of a system, written from its git repositories
 
-A proof of concept: a web app that turns git repositories (GitHub, GitLab) into architecture wikis written
-for LLM agents, composes several of them into system-level wikis, and answers questions over all of them.
+A proof of concept: a web app that turns git repositories (GitHub, GitLab) into architecture wikis,
+composes several of them into system-level wikis, and answers questions over all of them. It is for
+people who have to find their way in a system that is spread over many repositories: what the parts
+are, how they connect, where to look.
 The writing is done by a coding agent running on the same machine. Which agent harness drives it is a
 setting: Claude Code (through the Claude Agent SDK), OpenCode, or Gemini through Google's Agent
 Development Kit.
@@ -12,6 +14,11 @@ Development Kit.
 | 2. System knowledge bases | Select several knowledge bases and compose the level above them: the system in its context, how the parts connect, integration contracts, end-to-end flows. The description follows an architecture template of your choice (C4 model, arc42 or 4+1 views). Sources and template can be changed later, and systems can be sources for larger systems. |
 | 3. Ask | A chat with an agent that reads the wikis, confirms the details in the code of the repositories, and answers in Markdown with diagrams and links to the pages and source lines it used. Answers can be copied as Markdown. |
 | 4. Use from other agents | An MCP endpoint lets any other agent session find the wiki of the repository it is working in, search all wikis and read pages, and search and read the code behind them when it has no checkout. See [Use the knowledge bases from another agent](#use-the-knowledge-bases-from-another-agent). |
+
+Atlas began as knowledge bases for LLM agents, and other agents can still read the wikis over MCP. Its
+own benchmark ([bench/results/REPORT.md](bench/results/REPORT.md)) found that an agent which can read the
+code answers as well without the wikis, so they are offered to agents as an option and not as the
+reason to run Atlas. What the wikis are worth to a person has not been measured.
 
 The research behind the design is in [reports/knowledge-bases-from-git-repositories.md](reports/knowledge-bases-from-git-repositories.md);
 the source notes it was written from are in [research_notes/](research_notes/knowledge-bases-from-git-repositories/).
