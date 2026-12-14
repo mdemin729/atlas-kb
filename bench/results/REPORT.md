@@ -53,6 +53,13 @@ questions about a system of nine little-known public repositories.
    wikis and the graph together scored 0.29, against 0.84 with the code. Of 370 call and dispatch
    edges checked against the code, 3.5% to 4.1% were wrong. See "Another kind of content: a
    Graphify graph".
+11. **Added on 14 December 2026: installed the way Graphify installs itself, the graph changes
+   nothing either.** With Graphify's own rules in the system prompt, its hooks before every search
+   and read, its command line and a graph whose communities a model named, sessions that had the
+   code queried the graph in 22% of the cases and scored 0.84 for the same cost as without it.
+   With the hooks set to refuse, 87% made one query and went back to the code: the same 0.84, for
+   8% more. Without the code the full command line scored 0.14, no better than the MCP server
+   (0.18), at three times the waiting. See "Graphify as it installs itself".
 
 So for answering questions about code that an agent can read, these models do as well from local
 checkouts as with the wikis. What the wikis bought in the first corpus is a tenth of the cost and of
@@ -668,12 +675,94 @@ reply (3,500 characters) named 4% of the files by path and 9% by file name, at l
 are not: a page cites files where it explains something, and a search returns sections of pages.
 It agrees with finding 3 and says nothing about answers.
 
+### Graphify as it installs itself
+
+Added on 14 December 2026. The arms above gave a session Graphify's MCP server and at most one
+sentence about it. `graphify install` does more for an agent: it writes a block of rules into the
+project's instructions ("use the graph before your first grep, search or source-file read"), sets
+hooks that run before every search and read, and leaves the agent a command line with lookups the
+MCP server does not have (`def`, `callers`, `callees`, `outline`, `importers`, `tests`). Three
+arms reproduce that, on the same 46 tasks, model, trials and judge.
+
+- **The graph.** The same code graph, re-clustered and with its 7,722 communities named by a
+  model (`graphify cluster-only`, Sonnet): 18 minutes, 4.41 million input and 110 thousand output
+  tokens, about $15 at $3 and $15 per million. `GRAPH_REPORT.md` is 759 KB and names 2,902 of the
+  communities. The document pass was not run: by the trial on one repository it would read 17.6
+  million tokens (some $55) for about 3% more nodes.
+- **`graph-installed`.** The checkouts, the block of rules word for word in the system prompt,
+  and Graphify's `hook-guard` run before every Grep, Read and Glob, with whatever it prints
+  given to the model. The sessions have no shell, so a tool runs a `graphify` command for them;
+  it passes only the commands that read.
+- **`graph-installed-strict`.** The same with `--strict`: the hook refuses the first search or
+  read of a session that has not queried the graph, once.
+- **`graph-installed-only`.** No code: the block, the command line and the report.
+
+Graphify silences its hooks for half an hour after any query in the project. The sessions share
+one folder, so the benchmark keeps that state per session; nothing else of the hooks is changed.
+A delivery check confirmed that the block and the hook's reminder reach the model.
+
+| Arm | Sessions | Score | False claims per answer | Fully correct | Cost | Wall time | Queried the graph | Graph commands |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `clones` | 92 | 0.85 | 0.14 | 83% | $0.11 | 26 s | | |
+| `graph-installed` | 92 | 0.84 | 0.15 | 82% | $0.11 | 31 s | 20 of 92 | 21 |
+| `graph-installed-strict` | 92 | 0.84 | 0.15 | 78% | $0.12 | 47 s | 80 of 92 | 84 |
+| `graph-only` | 92 | 0.18 | 0.21 | 3% | $0.11 | 48 s | 92 of 92 | 739 |
+| `graph-installed-only` | 92 | 0.14 | 0.26 | 2% | $0.13 | 162 s | 92 of 92 | 984 |
+| `kb-only` | 92 | 0.18 | 0.12 | 10% | $0.06 | 15 s | | |
+| `kb-graph-only` | 92 | 0.29 | 0.22 | 17% | $0.11 | 49 s | 81 of 92 | 447 |
+
+Paired over the 46 tasks, 95% intervals:
+
+| Comparison | Score | Cost |
+| --- | --- | --- |
+| `graph-installed` against `clones` | -0.00 [-0.03, +0.03] | x0.97 [x0.92, x1.01] |
+| `graph-installed-strict` against `clones` | -0.01 [-0.04, +0.02] | x1.08 [x1.03, x1.14] |
+| strict against reminding | -0.00 [-0.04, +0.03] | x1.12 [x1.07, x1.17] |
+| `graph-installed` against `kb-code` | +0.00 [-0.03, +0.03] | x0.93 [x0.90, x0.97] |
+| `graph-installed-only` against `graph-only` | -0.04 [-0.09, +0.01] | x1.18 [x1.04, x1.35] |
+| `graph-installed-only` against `kb-only` | -0.04 [-0.14, +0.05] | x2.29 [x2.03, x2.58] |
+| `graph-installed-only` against `kb-graph-only` | -0.16 [-0.25, -0.07] | x1.23 [x1.04, x1.45] |
+
+What was written down before the sessions ran, and what came out:
+
+- *An installed arm changes the conclusion if it beats `clones` by 0.03 or more with an interval
+  that excludes zero, or costs x0.85 or less at no worse than -0.02.* Neither. The score moved by
+  nothing and the cost by 3%, inside the interval.
+- *If reminding gets the graph queried in under a tenth of the sessions and refusing changes the
+  score by less than 0.03, the earlier conclusion now covers the installed mode.* Reminding got
+  it queried in 22% of the sessions, in 13 of the 46 tasks; refusing in 87%. The score is the
+  same in both. A session that queried the graph did so once (21 commands in 20 sessions, 84 in
+  80) and then searched and read as the others did: the sessions of `graph-installed` that
+  queried scored 0.85 against 0.86 for `clones` on the same tasks, at the same cost.
+- *Refusing costs if it adds a tenth to the cost for no gain.* It added 8% against `clones` and
+  12% against reminding, some twenty seconds of waiting per session, and no score.
+- *The command line replaces "the graph alone equals the wikis alone" if it beats the MCP server
+  by 0.06 or more.* It scored 0.04 lower, which is inside the noise, for 18% more and three and
+  a half times the wall time: every command loads the 615 MB file again, and a session ran
+  eleven. The lookups the MCP server lacks were used (545 of the 984 commands were `outline`,
+  `callees`, `callers`, `def`, `importers` or `tests`), so this is what they are worth without
+  code to read, not a tool left untouched.
+
+By kind of task the picture without code is the one of the MCP server. Finding where a change
+goes stayed the graph's best (0.42, against 0.39 for `graph-only` and 0.05 for `kb-only`);
+explaining how one thing works stayed its worst (0.06, against 0.12 and 0.48). Questions about
+what a change would break lost the most (0.19 against 0.35), with 2.4 false claims per answer.
+
+Limits of these three arms. The sessions have no shell: a tool stands in for it, which may
+make a command slightly more or less likely to be run than `graphify` typed into Bash would be.
+One rule is the benchmark's: a Read or Grep of a file in `graphify-out/` other than the report is
+refused, because `graph.json` is one line of 615 MB. Graphify's memory of earlier answers and
+its wiki export were not part of it, and neither was the document pass. One model, two trials,
+one corpus.
+
 ### What it means for Atlas
 
 - **Not a replacement for the wikis, and not a search engine for an agent that has the code.**
-  Such an agent used neither, and lost nothing.
-- **Where code may not be read, the graph is the cheapest content there is.** It costs no model
-  usage to build (the wikis of this corpus cost $16 on Sonnet and $111 on Opus), it is rebuilt in
+  Such an agent used neither, and lost nothing. Told by Graphify's own rules and hooks to use the
+  graph, and then made to, it used it and gained nothing.
+- **Where code may not be read, the graph is the cheapest content there is.** As a code graph it
+  costs no model usage to build, and naming its communities (about $15) bought nothing these
+  tasks could measure (the wikis of this corpus cost $16 on Sonnet and $111 on Opus), it is rebuilt in
   minutes after a commit, and it added 0.11 to the wikis alone. That is the same gain as writing
   the seven large repositories thoroughly (+0.10), and less than having Opus write the wikis
   (+0.19).
@@ -690,10 +779,11 @@ It agrees with finding 3 and says nothing about answers.
 ### Limits of this addition
 
 - One model for the sessions (Sonnet), two trials, one corpus, Java for the most part.
-- The graph is Graphify's code-only output. Its document pass, its community names and its skill
-  for an agent that builds and reads the graph itself were not part of the sessions.
-- The sentence that tells a session about the graph is one the benchmark wrote. Another wording
-  may move how the graph is used; with the code present it would have to move it from zero.
+- The graph is Graphify's code output. Its document pass, its memory of earlier answers and its
+  wiki export were not part of any session. The community names, the rules, the hooks and the
+  command line were, in the three arms added on 14 December.
+- In the five arms of 13 December the sentence that tells a session about the graph is one the
+  benchmark wrote. The arms of 14 December use Graphify's own block instead.
 - The graph was built over all repositories as one corpus, the wikis one repository at a time
   with system wikis over them.
 - The edge audit takes edges inside one repository's product code. Edges across repositories,
@@ -731,9 +821,11 @@ The Micronaut addition, recorded the same way:
 | Audit of the pages: statements and two verifiers | Opus 5.5, Sonnet 5.5 | $83.40 |
 | Sessions with the Graphify graph, 460 | Sonnet 5.5 | $51.11 |
 | Audit of 370 edges of the graph: two verifiers | Opus 5.5, Sonnet 5.5 | $14.61 |
-| **Recorded** | | **$382.89** |
+| Sessions with Graphify installed, 276 | Sonnet 5.5 | $33.48 |
+| **Recorded** | | **$416.37** |
 
-Not in it: the judge, the sorting of errors by weight, the 180 closed-book sessions that chose the
+Not in it: the judge, the naming of the graph's communities (about $15 by its token count), the
+sorting of errors by weight, the 180 closed-book sessions that chose the
 tasks (about $10 by their reports), and the thorough wiki of `micronaut-core`, which was written
 earlier while the generator was being built.
 

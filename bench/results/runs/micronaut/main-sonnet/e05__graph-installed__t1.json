@@ -1,0 +1,62 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "e05",
+  "arm": "graph-installed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-14T05:21:07.274Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1753917,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2702,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002832
+    },
+    "claude-sonnet-5-5": {
+      "input": 18,
+      "output": 6150,
+      "cacheRead": 177125,
+      "cacheWrite": 23965,
+      "costUsd": 0.17510849999999997
+    }
+  },
+  "firstCallCacheRead": 7251,
+  "wallMs": 64147,
+  "durationMs": 63405,
+  "durationApiMs": 37209,
+  "numTurns": 25,
+  "modelCalls": 9,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Grep": 13,
+    "Read": 10
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Overview.** On all three runtimes, none of the servlet-side entries serves a file by default. The runtime only uses them to add servlet mappings. Core's `StaticResourceResolver` serves the file, and Jetty's native handler is an opt-in.\n\n**What `@Indexed` contributes.**\n- `ServletStaticResourceConfiguration` (`micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java:30-31`) is an `@EachProperty` on `StaticResourceConfiguration.PREFIX`. It is also `@Indexed(ServletStaticResourceConfiguration.class)`.\n- Core's `StaticResourceConfiguration` is a separate class (`micronaut-core/router/.../StaticResourceConfiguration.java:40-41`). It uses the same prefix and the same entry names.\n- `@Indexed` (`micronaut-core/core/.../annotation/Indexed.java:27-34`) makes the bean context index each entry bean under the interface. That makes the entries enumerable by that type even though they don't implement it, so the factory can inject `List<ServletStaticResourceConfiguration>`. Each entry therefore yields two beans, one per side.\n\n**Filtering and validation.** The `ServletServerFactory` constructor (`servlet-core/.../ServletServerFactory.java:65-80`) does two things:\n- It keeps only entries where `isEnabled()` is true.\n- It throws `ConfigurationException` if any path equals `classpath:`, because that would expose class files.\n\nThe result is available through `getStaticResourceConfigurations()` (`:86`).\n\n**Per runtime.**\n- **Tomcat:** `TomcatFactory.configureServletInitializer` (`http-server-tomcat/.../TomcatFactory.java:166-168`) calls `addMicronautServletMapping(config.getMapping())` for each entry.\n- **Undertow:** `UndertowFactory.deploymentInfo` (`http-server-undertow/.../UndertowFactory.java:392-394`) does the same. It also does not use `paths` or `cacheControl`.\n- **Jetty:** only when `micronaut.server.jetty.native-static-resources` is true (`JettyFactory.java:386-397`) does `toHandler` (`:472-509`) build a Jetty `ResourceHandler` per entry.\n  - Each entry becomes its own `ContextHandler`.\n  - `paths` are resolved as `classpath:` or file resources. A missing path throws `ConfigurationException`.\n  - The mapping has any trailing `/**` stripped.\n  - Directory listing is turned off.\n\nI did not read the rest of the Jetty setup, so I can't say whether Jetty also adds a servlet mapping in the default case.\n\n**Default serving path.**\n1. Jetty's default is non-native. The comment at `JettyFactory.java:391-393` says Micronaut's resolver serves the files.\n2. In `ServletHttpHandler`, the inner lifecycle overrides `findFile` (`ServletHttpHandler.java:719-720`). It calls `matchFile` (`:647-667`), which asks `staticResourceResolver.resolve(path)`. The resolver is a core bean taken from the context at `:139`.\n3. `matchFile` returns a `SystemFile` for readable `file:` URLs and a `StreamedFile` otherwise.\n4. Core's `RequestLifecycle` (`micronaut-core/http-server/.../RequestLifecycle.java:787`) runs when no route matches. It first checks that `router.exposesDefaultRoutes(request)` is true.\n5. It then calls `findFileResponse` (`:1142-1156`). If `resolver.hasResponseOptions()` is true, it builds the response with `StaticResourceResponses.respond` from `routeExecutor.staticResourceResolver()` (`RouteExecutor.java:1013`). Otherwise it falls back to the `findFile` hook, which is the servlet override above.\n6. Non-GET and non-HEAD requests get a `NotAllowedException` (`:791-804`).\n\n**`cache-control`.**\n- It defaults to `private,max-age=60` (`ServletStaticResourceConfiguration.java:36,63-64`).\n- It is applied only on the Jetty native handler: `JettyFactory.java:503-505` calls `setCacheControl` when the value isn't empty.\n- On Tomcat, Undertow and non-native Jetty it is bound but unused. The header there is governed by `micronaut.server.responses.file`, per the Javadoc at `:56-58`.\n\n**Not established.** I did not read `StaticResourceResolver` or `StaticResourceResponses` in detail, so I can't say how they merge core's `StaticResourceConfiguration` entries. I also did not trace how `micronaut.server.responses.file` produces the header.\n\nThe deprecated duplicate in `servlet-engine/.../engine/server/` carries the same filtering code, but I did not trace whether it is used.\n\n```json\n{\"repos\": [\"micronaut-servlet\", \"micronaut-core\"], \"files\": [\"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletStaticResourceConfiguration.java\", \"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/server/ServletServerFactory.java\", \"micronaut-servlet/http-server-jetty/src/main/java/io/micronaut/servlet/jetty/JettyFactory.java\", \"micronaut-servlet/http-server-tomcat/src/main/java/io/micronaut/servlet/tomcat/TomcatFactory.java\", \"micronaut-servlet/http-server-undertow/src/main/java/io/micronaut/servlet/undertow/UndertowFactory.java\", \"micronaut-servlet/servlet-core/src/main/java/io/micronaut/servlet/http/ServletHttpHandler.java\", \"micronaut-core/http-server/src/main/java/io/micronaut/http/server/RequestLifecycle.java\", \"micronaut-core/core/src/main/java/io/micronaut/core/annotation/Indexed.java\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 0
+}

@@ -1,0 +1,61 @@
+{
+  "suite": "micronaut",
+  "run": "main-sonnet",
+  "task": "a01",
+  "arm": "graph-installed",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-14T05:50:10.457Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.155268,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 2653,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00027979999999999997
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2842,
+      "cacheRead": 60482,
+      "cacheWrite": 30126,
+      "costUsd": 0.1549882
+    }
+  },
+  "firstCallCacheRead": 7202,
+  "wallMs": 21250,
+  "durationMs": 20527,
+  "durationApiMs": 19203,
+  "numTurns": 7,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Glob": 1,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "All the code is in `micronaut-core/context-python/src/main/java/io/micronaut/context/python/`.\n\n**Languages**\n- `GraalPyEngineConfiguration.builder` (`GraalPyEngineFactory.java:252-255`) is `Engine.newBuilder(...)`. `GraalPyContextConfiguration.builder` (`GraalPyContextConfiguration.java:73-75`) is `Context.newBuilder(...)`.\n- Both get `GraalPyContextCustomizers.languages(currentClassLoader())`. That returns `\"python\"` plus the union of every customizer's `getAdditionalLanguages()` (`GraalPyContextCustomizers.java:38-45`).\n- `currentClassLoader()` is the thread context class loader, or the class's own loader if that is null (`GraalPyContextCustomizers.java:47-50`).\n\n**Customizer discovery and order**\n- `GraalPyContextCustomizers.load` calls `SoftServiceLoader.load(GraalPyContextCustomizer.class, classLoader).collectAll()`. It sorts ascending by `getOrder()` (`GraalPyContextCustomizers.java:30-36`). The interface default order is 0 (`GraalPyContextCustomizer.java:59`).\n- The application class loader is used when building a context.\n- I did not check whether `collectAll()` gives a stable order for equal `getOrder()` values.\n\n**Application relative to the framework settings**\n- `GraalPyContextFactory.buildContext` configures the builder in this order (`GraalPyContextFactory.java:584-608`):\n  1. the configured builder, which already has the `graalpy.context.*` options;\n  2. `GraalPyResources` via `apply`;\n  3. the log handler, `allowExperimentalOptions`, `allowCreateProcess`, `EnvironmentAccess.INHERIT`, `allowValueSharing`, `allowPolyglotAccess(ALL)`, `allowHostAccess`, `hostClassLoader`, `engine(engine)`, the exception handler and `allowHostClassLookup`;\n  4. `python.Executable`, when `VIRTUAL_ENV` is set.\n- Customizers run last, so they can override all of these. They run again for every context build, which is why the interface asks for idempotence (`GraalPyContextCustomizer.java:27-30`). The sort is also applied separately each time `languages()` is called.\n\n**engine.CompilerThreads**\n- `GraalPyEngineConfiguration`'s constructor puts `engine.CompilerThreads=1` into `optionalOptions` (`GraalPyEngineFactory.java:264`). It is not set on the builder directly.\n- `doBuildPythonEngine` sets the exception handler and `GraalPySlf4jLogHandler`. It then calls `optionalOptionsToApply` and passes the result to `builder.options(...)` (`GraalPyEngineFactory.java:117-128`).\n- An optional option is skipped if the user set it in `graalpy.engine.options`; `setOptions` records those keys in `configuredOptions` (`GraalPyEngineFactory.java:142-143, 274`).\n- It is also skipped if a probe shows the runtime doesn't know it. `isEngineOptionSupported` creates a throwaway `Engine.create()` and caches the result. Without JVMCI, `build()` would otherwise throw (`GraalPyEngineFactory.java:144-147, 167-180`).\n\n**Sharing an existing engine**\n- In `pythonEngine` (`GraalPyEngineFactory.java:74-81`), if `PythonContextRuntime.isInitialized() && isReuseContext()`, the bean returns `PythonContextRuntime.getContext().getEngine()`.\n- `graalPyContext` likewise returns the reused context itself (`GraalPyContextFactory.java:412-416`).\n- `bootstrapReusableContext` builds its own engine with `buildPythonEngine()` (`GraalPyContextFactory.java:476`).\n- In test mode, when `GraalPyWarmEngine.isEnabled(environment)`, the engine comes from `GraalPyWarmEngine.engine(...)` and is shared across a class-loader generation (`GraalPyEngineFactory.java:82-86`). I did not read `GraalPyWarmEngine` itself.\n\n**Engine closing**\n- `onDestroyed` runs when the `Engine` bean is destroyed (`GraalPyEngineFactory.java:202-210`).\n  - A warm engine is kept open and not closed.\n  - Otherwise `PythonContextRegistry.onNoContexts(engine, ...)` defers `closeEngine`, which calls `engine.close(false)`, until every tracked context is gone. It swallows a cancelled `PolyglotException` and an `IllegalStateException` (`GraalPyEngineFactory.java:222-232`).\n- A shared reusable-context engine is never closed here, because that context stays registered (`GraalPyEngineFactory.java:75-77`).\n- If a reusable bootstrap fails, its engine is closed with `engine.close(true)` (`GraalPyContextFactory.java:481-484, 491-497`).\n- I did not read `PythonContextRegistry.onNoContexts`, so its exact timing is unconfirmed.\n\n```json\n{\"repos\": [\"micronaut-core\"], \"files\": [\"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyEngineFactory.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextFactory.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextCustomizers.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextCustomizer.java\", \"micronaut-core/context-python/src/main/java/io/micronaut/context/python/GraalPyContextConfiguration.java\"]}\n```",
+  "hookNudges": 5,
+  "hookDenials": 0
+}

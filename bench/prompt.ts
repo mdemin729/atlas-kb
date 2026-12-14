@@ -45,6 +45,15 @@ export const ARMS: Record<Arm["id"], Arm> = {
   "graph-code": { id: "graph-code", clones: false, fetch: false, mcp: true, code: true, graph: true, told: true },
   /** The wikis and the graph and no code: whether the two kinds of content add up. */
   "kb-graph-only": { id: "kb-graph-only", clones: false, fetch: false, mcp: true, graph: true, told: true },
+  /**
+   * Graphify as it installs itself into Claude Code, in place of its MCP server: its block of
+   * instructions, its hooks and its command line, over a graph with named communities and the
+   * report. The prompt of the task is that of `clones`: what the session knows about the graph it
+   * knows from Graphify. `-strict` has the hooks refuse the first search or read once, `-only` has no code.
+   */
+  "graph-installed": { id: "graph-installed", clones: true, fetch: false, mcp: false, installed: true },
+  "graph-installed-strict": { id: "graph-installed-strict", clones: true, fetch: false, mcp: false, installed: true, strict: true },
+  "graph-installed-only": { id: "graph-installed-only", clones: false, fetch: false, mcp: false, installed: true },
 };
 
 /** The sentence of the arms that are told. It names no tool: the MCP server describes its own. */
@@ -83,7 +92,7 @@ export const LIST_TOOL = "list_repositories";
 /** The opening of a prompt in an open suite: how many repositories there are, and nothing about which matter. */
 function openPrompt(suite: Suite, task: Task, arm: Arm): string[] {
   if (!task.openQuestion) throw new Error(`Task ${task.id} has no openQuestion, and suite ${suite.id} is open.`);
-  const listed = arm.clones || arm.fetch || arm.mcp || arm.graph;
+  const listed = arm.clones || arm.fetch || arm.mcp || arm.graph || arm.installed;
   return [
     `You are helping an engineer in an organisation with ${suite.repos.length} git repositories.` +
       (listed ? " The tool `" + LIST_TOOL + "` lists them with their descriptions." : ""),
@@ -94,7 +103,7 @@ function openPrompt(suite: Suite, task: Task, arm: Arm): string[] {
         ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository into `repos/<name>` under the current directory."
         : arm.code
           ? NOT_CHECKED_OUT
-          : arm.mcp || arm.graph
+          : arm.mcp || arm.graph || arm.installed
             ? "You have no access to their code in this session."
             : "You have no access to their code in this session; answer from what you know.",
     ...(arm.told ? ["", arm.graph ? toldGraph(arm) : arm.code ? TOLD_OPEN_CODE : arm.clones || arm.fetch ? TOLD_OPEN : TOLD_OPEN_ONLY] : []),
@@ -123,7 +132,7 @@ export function taskPrompt(suite: Suite, manifest: StoreManifest, task: Task, ar
             ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository, at exactly this commit, into `repos/<name>` under the current directory."
             : arm.code
               ? NOT_CHECKED_OUT
-              : arm.mcp || arm.graph
+              : arm.mcp || arm.graph || arm.installed
                 ? "You have no access to their code in this session."
                 : "You have no access to their code in this session; answer from what you know.",
         ...(arm.told ? ["", arm.graph ? toldGraph(arm) : arm.code ? TOLD_CODE : arm.clones || arm.fetch ? TOLD : TOLD_ONLY] : []),

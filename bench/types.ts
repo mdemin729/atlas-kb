@@ -72,7 +72,10 @@ export type ArmId =
   | "graph-told"
   | "graph-only"
   | "graph-code"
-  | "kb-graph-only";
+  | "kb-graph-only"
+  | "graph-installed"
+  | "graph-installed-strict"
+  | "graph-installed-only";
 
 export interface Arm {
   id: ArmId;
@@ -98,6 +101,14 @@ export interface Arm {
    * calls, imports, inheritance) built by tree-sitter without a model. It serves no code and no prose.
    */
   graph?: boolean;
+  /**
+   * Graphify as `graphify install` sets it up for Claude Code, in place of its MCP server: the block
+   * it writes into CLAUDE.md, its hooks before a search or a read, and its command line. The graph is
+   * in `graphify-out/` of the working directory, with named communities and the report.
+   */
+  installed?: boolean;
+  /** The hooks are installed with `--strict`: the first search or read of a session is refused once. */
+  strict?: boolean;
 }
 
 export type RunStatus = "ok" | "max_turns" | "max_budget" | "error";
@@ -148,6 +159,9 @@ export interface RunRecord {
   fetched?: string[];
   denials: number;
   retries: number;
+  /** What Graphify's hooks did in a session of an arm that has them: reminders added, calls refused. */
+  hookNudges?: number;
+  hookDenials?: number;
   answer: string;
 }
 

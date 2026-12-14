@@ -20,6 +20,8 @@ export const storeDir = (suite: Suite) => path.join(HOME, "stores", suite.id);
 export const workspaceDir = (suite: Suite) => path.join(WORKDIR, suite.id, "workspace");
 /** An empty directory for a session that gets no files. */
 export const emptyDir = (suite: Suite) => path.join(WORKDIR, suite.id, "empty");
+/** The project of a session that has an installed Graphify and no code: its `graphify-out/` and nothing else. */
+export const graphOnlyDir = (suite: Suite) => path.join(WORKDIR, suite.id, "graph-only");
 /** The working directory of one session that starts without checkouts and fetches them. */
 export const sessionDir = (suite: Suite, run: string, session: string) => path.join(WORKDIR, suite.id, "sessions", run, session);
 export const runDir = (suite: Suite, run: string) => path.join(HOME, "runs", suite.id, run);

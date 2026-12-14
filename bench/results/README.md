@@ -34,7 +34,7 @@ The tasks are in `bench/tasks/`, the suites in `bench/suites/`.
 | `hmpps` | `main-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The same on Sonnet, two trials of the four main arms. On 8 December 2026 a ninth arm was added to it, `kb-code` (one trial): the code read through the MCP server. |
 | `hmpps-org` | `open-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The open series: forty repositories, none named in the task. |
 | `micronaut` | `closed-sonnet`, `closed-opus` | Claude Sonnet 5.5, Claude Opus 5.5 | Claude Opus 5.5 | The 90 tasks of the second corpus answered from memory. A task either model answered at 0.5 or better was dropped; 46 remain. |
-| `micronaut` | `main-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | 25 Micronaut repositories named in the task, 46 tasks, five arms, two trials. Wikis written by Sonnet as overviews. On 13 December 2026 five arms with a Graphify graph were added to it (`graph`, `graph-told`, `graph-only`, `graph-code`, `kb-graph-only`), two trials each. |
+| `micronaut` | `main-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | 25 Micronaut repositories named in the task, 46 tasks, five arms, two trials. Wikis written by Sonnet as overviews. On 13 December 2026 five arms with a Graphify graph were added to it (`graph`, `graph-told`, `graph-only`, `graph-code`, `kb-graph-only`), two trials each, and on 14 December 2026 three with Graphify as it installs itself (`graph-installed`, `graph-installed-strict`, `graph-installed-only`), two trials each. |
 | `micronaut-open` | `open-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The same wikis and tasks, no repository named, three arms. |
 | `micronaut-thorough` | `kbonly-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The `kb-only` arm on the set whose seven large repositories were written thoroughly. |
 | `micronaut-opus` | `kbonly-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The `kb-only` arm on wikis written by Opus. |
@@ -46,8 +46,9 @@ the seven large repositories in `micronaut-thorough`, the second verifier on a f
 `audit/graphify-edges` is the same audit applied to 370 edges of the Graphify graph instead of
 statements of a page (both verifiers on every edge); `audit/graphify-edges.classified.json` sorts
 the edges a verifier contradicted into errors of the graph and artefacts of the wording.
-`graphify/` has what the build of the graph printed and the output of the single-query
-comparison. The graph itself (603 MB) is not kept: `bench/README.md` has the command that builds
+`graphify/` has what the build of the graph printed, the output of the single-query
+comparison, what naming the communities printed (`label.log`) and which Graphify commands the
+installed arms ran (`installed-commands.json`). The graph itself (603 MB) is not kept: `bench/README.md` has the command that builds
 it from the checkouts in seven minutes without a model.
 
 ## Working the numbers out again
