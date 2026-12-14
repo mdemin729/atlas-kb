@@ -33,6 +33,18 @@ export const ARMS: Record<Arm["id"], Arm> = {
    * What an agent has that is pointed at Atlas and at nothing else.
    */
   "kb-code": { id: "kb-code", clones: false, fetch: false, mcp: true, told: true, code: true },
+  /**
+   * The arms of another tool in place of the wikis: a Graphify graph of the same checkouts over an
+   * MCP server of its own. `graph` and `graph-told` are `kb` and `kb-told` with that server instead
+   * of Atlas, `graph-only` is `kb-only`.
+   */
+  graph: { id: "graph", clones: true, fetch: false, mcp: false, graph: true },
+  "graph-told": { id: "graph-told", clones: true, fetch: false, mcp: false, graph: true, told: true },
+  "graph-only": { id: "graph-only", clones: false, fetch: false, mcp: false, graph: true, told: true },
+  /** `kb-code` with the graph next to it: Atlas serves the code, the graph is one more way to find the place. */
+  "graph-code": { id: "graph-code", clones: false, fetch: false, mcp: true, code: true, graph: true, told: true },
+  /** The wikis and the graph and no code: whether the two kinds of content add up. */
+  "kb-graph-only": { id: "kb-graph-only", clones: false, fetch: false, mcp: true, graph: true, told: true },
 };
 
 /** The sentence of the arms that are told. It names no tool: the MCP server describes its own. */
@@ -47,6 +59,13 @@ export const TOLD_CODE =
   "Architecture wikis of these repositories and of the system as a whole are served by the `atlas` tools, and so is their code. Start with the wikis to find where the answer lies, then confirm the details in the code.";
 export const TOLD_OPEN_CODE =
   "Architecture wikis of these repositories and of the systems they form are served by the `atlas` tools, and so is their code. Start with the wikis to find where the answer lies, then confirm the details in the code.";
+/** The sentences of the arms with a Graphify graph. They say what the graph holds, as the others say what the wikis are. */
+const GRAPH = "A knowledge graph of the code of these repositories (their classes and methods, and the calls, imports and inheritance between them) is served by the `graphify` tools.";
+export const TOLD_GRAPH = `${GRAPH} Start with it to find where the answer lies, then confirm the details in the code.`;
+export const TOLD_GRAPH_ONLY = GRAPH;
+export const TOLD_GRAPH_CODE = `${GRAPH} Their code is served by the \`atlas\` tools. Start with the graph to find where the answer lies, then confirm the details in the code.`;
+/** Which of them an arm with the graph gets. */
+const toldGraph = (arm: Arm) => (arm.code ? TOLD_GRAPH_CODE : arm.clones || arm.fetch ? TOLD_GRAPH : arm.mcp ? `${TOLD_ONLY} ${GRAPH}` : TOLD_GRAPH_ONLY);
 /** Where the code is, for that arm. */
 const NOT_CHECKED_OUT = "None of them is checked out in this session.";
 
@@ -64,7 +83,7 @@ export const LIST_TOOL = "list_repositories";
 /** The opening of a prompt in an open suite: how many repositories there are, and nothing about which matter. */
 function openPrompt(suite: Suite, task: Task, arm: Arm): string[] {
   if (!task.openQuestion) throw new Error(`Task ${task.id} has no openQuestion, and suite ${suite.id} is open.`);
-  const listed = arm.clones || arm.fetch || arm.mcp;
+  const listed = arm.clones || arm.fetch || arm.mcp || arm.graph;
   return [
     `You are helping an engineer in an organisation with ${suite.repos.length} git repositories.` +
       (listed ? " The tool `" + LIST_TOOL + "` lists them with their descriptions." : ""),
@@ -75,10 +94,10 @@ function openPrompt(suite: Suite, task: Task, arm: Arm): string[] {
         ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository into `repos/<name>` under the current directory."
         : arm.code
           ? NOT_CHECKED_OUT
-          : arm.mcp
+          : arm.mcp || arm.graph
             ? "You have no access to their code in this session."
             : "You have no access to their code in this session; answer from what you know.",
-    ...(arm.told ? ["", arm.code ? TOLD_OPEN_CODE : arm.clones || arm.fetch ? TOLD_OPEN : TOLD_OPEN_ONLY] : []),
+    ...(arm.told ? ["", arm.graph ? toldGraph(arm) : arm.code ? TOLD_OPEN_CODE : arm.clones || arm.fetch ? TOLD_OPEN : TOLD_OPEN_ONLY] : []),
     "",
     "Question:",
     "",
@@ -104,10 +123,10 @@ export function taskPrompt(suite: Suite, manifest: StoreManifest, task: Task, ar
             ? "None of them is checked out yet. The tool `" + FETCH_TOOL + "` puts the checkout of one repository, at exactly this commit, into `repos/<name>` under the current directory."
             : arm.code
               ? NOT_CHECKED_OUT
-              : arm.mcp
+              : arm.mcp || arm.graph
                 ? "You have no access to their code in this session."
                 : "You have no access to their code in this session; answer from what you know.",
-        ...(arm.told ? ["", arm.code ? TOLD_CODE : arm.clones || arm.fetch ? TOLD : TOLD_ONLY] : []),
+        ...(arm.told ? ["", arm.graph ? toldGraph(arm) : arm.code ? TOLD_CODE : arm.clones || arm.fetch ? TOLD : TOLD_ONLY] : []),
         "",
         "Question:",
         "",

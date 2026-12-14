@@ -11,7 +11,7 @@ export interface Row {
   scrubbed: number;
 }
 
-const ARM_ORDER: ArmId[] = ["closed", "clones", "kb", "kb-told", "fetch", "fetch-kb", "fetch-kb-told", "kb-only", "kb-code"];
+const ARM_ORDER: ArmId[] = ["closed", "clones", "kb", "kb-told", "fetch", "fetch-kb", "fetch-kb-told", "kb-only", "kb-code", "graph", "graph-told", "graph-only", "graph-code", "kb-graph-only"];
 const ARM_LABEL: Record<ArmId, string> = {
   closed: "Closed-book",
   clones: "Clones",
@@ -22,6 +22,11 @@ const ARM_LABEL: Record<ArmId, string> = {
   "fetch-kb-told": "Fetch + KB, told",
   "kb-only": "KB only",
   "kb-code": "KB + code over MCP",
+  graph: "Clones + graph",
+  "graph-told": "Clones + graph, told",
+  "graph-only": "Graph only",
+  "graph-code": "KB + code over MCP + graph",
+  "kb-graph-only": "KB + graph, no code",
 };
 
 /** The comparisons a report makes, treatment against control, where a run has both arms. */
@@ -35,6 +40,15 @@ const COMPARISONS: { treatment: ArmId; control: ArmId; title: string }[] = [
   { treatment: "kb-code", control: "kb-only", title: "The wikis and the code over MCP, against the wikis alone" },
   { treatment: "kb-code", control: "clones", title: "The wikis and the code over MCP, against the checkouts and no wikis" },
   { treatment: "kb-code", control: "fetch-kb-told", title: "The code over MCP against fetched checkouts, both told to start with the wikis" },
+  { treatment: "graph", control: "clones", title: "Clones + graph against clones only" },
+  { treatment: "graph-told", control: "clones", title: "Clones + graph, told to start with the graph, against clones only" },
+  { treatment: "graph-told", control: "kb-told", title: "Clones + graph against clones + KB, both told" },
+  { treatment: "graph-only", control: "clones", title: "The graph and no code, against the checkouts" },
+  { treatment: "graph-only", control: "kb-only", title: "The graph and no code, against the wikis and no code" },
+  { treatment: "graph-code", control: "kb-code", title: "The code over MCP with the graph, against the code over MCP without it" },
+  { treatment: "graph-code", control: "clones", title: "The code over MCP with the graph, against the checkouts" },
+  { treatment: "kb-graph-only", control: "kb-only", title: "The wikis and the graph and no code, against the wikis alone" },
+  { treatment: "kb-graph-only", control: "graph-only", title: "The wikis and the graph and no code, against the graph alone" },
 ];
 
 const num = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "–");
@@ -51,6 +65,11 @@ const sum = (counts: Record<string, number>, keep: (tool: string) => boolean) =>
  * a code tool gets the id of a repository, and says nothing about a page having been read.
  */
 const CODE_TOOLS = ["mcp__atlas__search_code", "mcp__atlas__read_file", "mcp__atlas__find_files"];
+/** Calls to the Graphify server. */
+export function graphCalls(record: RunRecord): number {
+  return sum(record.toolCalls, (tool) => tool.startsWith("mcp__graphify__"));
+}
+
 export function kbCalls(record: RunRecord): number {
   const readCode = CODE_TOOLS.some((tool) => record.toolCalls[tool]);
   return sum(record.toolCalls, (tool) => tool.startsWith("mcp__atlas__") && !CODE_TOOLS.includes(tool) && !(readCode && tool === "mcp__atlas__find_knowledge_base"));
@@ -86,10 +105,12 @@ export function report(title: string, tasks: Task[], rows: Row[]): string {
   const judged = rows.filter((row) => row.score).length;
   out.push(`${rows.length} runs over ${new Set(rows.map((r) => r.record.task)).size} tasks; ${judged} judged. Model: ${models || "unknown"}. Claude Code ${versions || "unknown"}.`, "");
 
+  // The two columns about the graph are there only in a run that has an arm with one.
+  const withGraph = arms.some((arm) => arm.startsWith("graph"));
   out.push("## Arms", "");
   out.push(
     table(
-      ["Arm", "Runs", "Ended ok", "Score", "Recall", "False claims", "Correct", "Repo F1", "File recall", "Cost mean", "Cost median", "API s", "Wall s", "Model calls", "File tool calls", "Repos fetched", "KB calls", "Used KB"],
+      ["Arm", "Runs", "Ended ok", "Score", "Recall", "False claims", "Correct", "Repo F1", "File recall", "Cost mean", "Cost median", "API s", "Wall s", "Model calls", "File tool calls", "Repos fetched", "KB calls", "Used KB", ...(withGraph ? ["Graph calls", "Used graph"] : [])],
       arms.map((arm) => {
         const of = rows.filter((row) => row.record.arm === arm);
         const scored = of.filter((row) => row.score);
@@ -114,6 +135,7 @@ export function report(title: string, tasks: Task[], rows: Row[]): string {
           num(r(fetchedRepos), 1),
           num(r(kbCalls), 1),
           `${num(100 * mean(of.map((row) => Number(kbCalls(row.record) > 0))), 0)}%`,
+          ...(withGraph ? [num(r(graphCalls), 1), `${num(100 * mean(of.map((row) => Number(graphCalls(row.record) > 0))), 0)}%`] : []),
         ];
       }),
     ),

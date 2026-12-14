@@ -19,8 +19,8 @@ Judge only what the answer says. A statement may be true or false; that is not y
 
 Reply with one JSON object and nothing else, mapping every statement label to its verdict, for example {"S1": "asserted", "S2": "absent"}.`;
 
-/** Words that would tell the judge the answer came from a session with the wiki. */
-const TELLTALE = /\b(atlas|wikis?|knowledge[- ]bases?|mcp)\b/gi;
+/** Words that would tell the judge the answer came from a session with the wiki, or with the graph. */
+const TELLTALE = /\b(atlas|wikis?|knowledge[- ]bases?|mcp|graphify|knowledge[- ]graphs?)\b/gi;
 
 export function scrub(prose: string): { text: string; hits: number } {
   let hits = 0;
