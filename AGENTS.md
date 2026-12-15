@@ -36,7 +36,8 @@ starts the server only when node is started with it), who may call the API and t
 (`test/auth.test.ts`, `test/roles.test.ts`), whose a chat is and what a guest may do
 (`test/guests.test.ts`), which clones count as code and who is given them in Ask and over MCP
 (`test/code.test.ts`), how access tokens are encrypted and their key replaced (`test/crypto.test.ts`), and backup and restore (`test/backup.test.ts`, where every
-case restores a backup into the installation it was made of).
+case restores a backup into the installation it was made of), and what the metrics say after
+things happened (`test/telemetry.test.ts`, with a reader in place of an exporter).
 `test/jobs.test.ts` runs the job pipeline from the queue to the published wiki: git is real and clones
 a repository the test makes on this machine, the agent is a script in place of a backend's `run`, and
 what a restart does is tried by leaving rows in the database as a stopped server would. A change in
@@ -57,7 +58,8 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   `inventory.ts` counts where the source of a repository is, and `coverage.ts` checks a wiki against that count.
   `mcp.ts` serves the wikis to other agents at `/mcp`, `search.ts` is the full-text index and the
   relationship graph behind it. `backup.ts` writes and restores backups (`backup-cli.ts` is its command
-  line), and `access.ts` decides which browser requests the server answers at all.
+  line), and `access.ts` decides which browser requests the server answers at all. `telemetry.ts` reports
+  what the installation is used for as OpenTelemetry metrics (`telemetry/` has the local Grafana for them).
 - `test/` — tests of the server (`*.test.ts`), their shared fixture of a hostile repository
   (`fixture.ts`), and `live/` for the ones that call a model.
 - `bench/` — the benchmark of the knowledge bases themselves: the same questions answered by a session
@@ -305,6 +307,18 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
   you care about is running, and cancel a job before stopping the server if it should not come back.
   A job writes only into its staging folder until it publishes, which is what makes starting again
   safe: keep it that way.
+- **A metric never says who, and never carries what someone wrote.** `server/telemetry.ts` is the
+  only module that touches OpenTelemetry; the rest calls `record.*`, which does nothing while
+  telemetry is off (it is on only when the environment names an OTLP endpoint). An attribute is one
+  of a few known words, or a knowledge base, a model or a backend: never a user, a path, a question
+  or a value a page or a repository supplies, because every new value is a time series that is paid
+  for (`POST /api/activity` counts only under a knowledge base that exists). What is about single
+  visitors goes into the `activity` table and reaches the metrics as totals. The `OTEL_*` variables
+  are taken out of `process.env` once read, as the keys are: a backend inherits it. The SDK is
+  loaded on first use, like ADK, and its packages are pinned to the versions ADK brings
+  (`npm ls @opentelemetry/api` must show one copy). A new metric gets a row in
+  [docs/telemetry.md](docs/telemetry.md), and its name, unit and kind are not changed afterwards:
+  a store keeps them, and a dashboard is written against them.
 - **UI components come from shadcn/ui on Base UI, and its CLI overwrites.** A component is added with
   `npx shadcn add <name>` (`components.json` makes it the Base UI flavour) and is the project's code
   from then on. Never run `shadcn init` again: it replaces the palette and the font in `src/index.css`

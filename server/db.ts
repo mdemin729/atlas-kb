@@ -168,6 +168,19 @@ db.exec(`
     expires_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+
+  -- Time visitors spend in the app, a row per day, visitor and knowledge base (server/telemetry.ts).
+  -- Written only while telemetry is on. A visitor is "u:<user id>", "g:<hash of a browser's id>" or
+  -- "local"; kb_id is empty for the time spent outside a wiki. It is the one place that says who
+  -- read what: a metric never carries a visitor.
+  CREATE TABLE IF NOT EXISTS activity (
+    day TEXT NOT NULL,
+    visitor TEXT NOT NULL,
+    kb_id TEXT NOT NULL DEFAULT '',
+    seconds REAL NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, visitor, kb_id)
+  );
 `);
 
 type Row = Record<string, any>;
@@ -1004,4 +1017,32 @@ export const sessions = {
   removeOfUser: (userId: string, exceptTokenHash = "") =>
     void db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").run(userId, exceptTokenHash),
   removeExpired: () => void db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(now()),
+};
+
+// ---------------------------------------------------------------- activity
+
+export const activity = {
+  /** Adds time and page views of one visitor to the day's row. `day` is a UTC date (YYYY-MM-DD). */
+  add(day: string, visitor: string, kbId: string, seconds: number, views: number) {
+    db.prepare(
+      "INSERT INTO activity (day, visitor, kb_id, seconds, views) VALUES (?, ?, ?, ?, ?) ON CONFLICT (day, visitor, kb_id) DO UPDATE SET seconds = seconds + excluded.seconds, views = views + excluded.views",
+    ).run(day, visitor, kbId, seconds, views);
+  },
+  /** How many different visitors were seen on this day or later. */
+  visitorsSince: (day: string) => (db.prepare("SELECT COUNT(DISTINCT visitor) AS n FROM activity WHERE day >= ?").get(day) as Row).n as number,
+  removeBefore: (day: string) => void db.prepare("DELETE FROM activity WHERE day < ?").run(day),
+};
+
+/** Counts of what the database holds right now, for the gauges of server/telemetry.ts. Read-only. */
+export const stats = {
+  accounts: () =>
+    db.prepare("SELECT role, CASE WHEN disabled_at IS NULL THEN 'enabled' ELSE 'disabled' END AS state, COUNT(*) AS n FROM users GROUP BY 1, 2").all() as { role: string; state: string; n: number }[],
+  /** Browsers that are signed in, and how many of them asked for something since `activeSince`. */
+  sessions(activeSince: string): { open: number; active: number } {
+    const r = db.prepare("SELECT COUNT(*) AS open, COALESCE(SUM(last_seen_at >= ?), 0) AS active FROM sessions WHERE expires_at >= ?").get(activeSince, now()) as Row;
+    return { open: r.open, active: r.active };
+  },
+  kbs: () => db.prepare("SELECT kind, status, COUNT(*) AS n FROM kbs GROUP BY 1, 2").all() as { kind: string; status: string; n: number }[],
+  kbPages: () => db.prepare("SELECT id, title, kind, page_count AS pages FROM kbs").all() as { id: string; title: string; kind: string; pages: number }[],
+  jobs: () => db.prepare("SELECT type, status, COUNT(*) AS n FROM jobs WHERE status IN ('queued', 'running') GROUP BY 1, 2").all() as { type: string; status: string; n: number }[],
 };

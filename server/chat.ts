@@ -8,6 +8,7 @@ import { isInside } from "./paths.ts";
 import { chatInstructions } from "./prompts.ts";
 import { expandScope } from "./search.ts";
 import { sourcesOf, type Source } from "./source.ts";
+import { record } from "./telemetry.ts";
 
 // Question answering is the same agent with a different job: read-only access to
 // the folder of knowledge bases, no retrieval index. The agent navigates
@@ -77,6 +78,9 @@ export async function answer(
   // ones chosen for Ask; the model and effort that write the knowledge bases play no part here.
   const { backend, model: defaultModel, effort: defaultEffort } = agentSelection("ask");
   activeChats.set(chatId, { controller, backend });
+  record.answerStarted();
+  // How the answer ended, for the metrics; until it is known, it has failed.
+  let outcome: "answered" | "failed" | "stopped" | "dropped" = "failed";
 
   const earlier = chats.messages(chatId);
   const isFirst = earlier.length === 0;
@@ -125,64 +129,69 @@ export async function answer(
     const resume = sources.length === 0 && chats.sessionReadCode(chatId) ? null : kept;
     resumed = !!resume;
     continuesCode = resumed && chats.sessionReadCode(chatId);
-    const result = await runAgent({
-      prompt: question,
-      cwd: KB_DIR,
-      readDirs: sources.map((source) => source.dir),
-      instructions: chatInstructions({
-        scope,
-        all,
-        sources: { root: REPO_DIR, ids: sources.map((source) => source.kb.id), ahead: sources.filter((source) => !source.current).map((source) => source.kb.id) },
-      }),
-      plainSystemPrompt: true,
-      // A chat can pick its own model; the session is resumed with it, so it may change between questions.
-      // Both belong to the backend that made them: after a switch in Settings the chat starts a new
-      // session with the default model, and the new agent does not see the earlier questions.
-      backend,
-      model: (ownModel && chat.model) || defaultModel,
-      // The same goes for the effort: the chat's own level first, then the one Settings have for Ask. The
-      // backend takes the first that the model in use accepts, which is what the picker in Ask shows.
-      effort: [ownEffort ? chat.effort : null, defaultEffort].filter((level): level is string => !!level),
-      resume,
-      persistSession: true,
-      maxTurns: 60,
-      streamText: true,
-      signal,
-      onEvent(event) {
-        if (event.type === "init") {
-          usedModel = event.model;
-          usedEffort = event.effort;
-        } else if (event.type === "text-start") {
-          // Text written before a tool call and the text after it are separate blocks.
-          if (streamed && !streamed.endsWith("\n\n")) {
-            streamed += "\n\n";
-            send({ type: "delta", text: "\n\n" });
+    const result = await runAgent(
+      {
+        prompt: question,
+        cwd: KB_DIR,
+        readDirs: sources.map((source) => source.dir),
+        instructions: chatInstructions({
+          scope,
+          all,
+          sources: { root: REPO_DIR, ids: sources.map((source) => source.kb.id), ahead: sources.filter((source) => !source.current).map((source) => source.kb.id) },
+        }),
+        plainSystemPrompt: true,
+        // A chat can pick its own model; the session is resumed with it, so it may change between questions.
+        // Both belong to the backend that made them: after a switch in Settings the chat starts a new
+        // session with the default model, and the new agent does not see the earlier questions.
+        backend,
+        model: (ownModel && chat.model) || defaultModel,
+        // The same goes for the effort: the chat's own level first, then the one Settings have for Ask. The
+        // backend takes the first that the model in use accepts, which is what the picker in Ask shows.
+        effort: [ownEffort ? chat.effort : null, defaultEffort].filter((level): level is string => !!level),
+        resume,
+        persistSession: true,
+        maxTurns: 60,
+        streamText: true,
+        signal,
+        onEvent(event) {
+          if (event.type === "init") {
+            usedModel = event.model;
+            usedEffort = event.effort;
+          } else if (event.type === "text-start") {
+            // Text written before a tool call and the text after it are separate blocks.
+            if (streamed && !streamed.endsWith("\n\n")) {
+              streamed += "\n\n";
+              send({ type: "delta", text: "\n\n" });
+            }
+          } else if (event.type === "text-delta") {
+            streamed += event.text;
+            send({ type: "delta", text: event.text });
+          } else if (event.type === "tool") {
+            const at = place(event.path);
+            const step: ChatStep = {
+              tool: event.tool,
+              detail:
+                event.tool === "Read"
+                  ? at.text
+                  : event.tool === "Grep"
+                    ? `${event.pattern ?? ""}${at.text ? ` · ${at.text}` : ""}`
+                    : `${event.pattern ?? ""}${at.source && at.text ? ` · ${at.text}` : ""}`,
+              ...(at.source ? { code: true, kb: at.source.kb.id, commit: at.source.commit } : {}),
+            };
+            steps.push(step);
+            send({ type: "step", step });
           }
-        } else if (event.type === "text-delta") {
-          streamed += event.text;
-          send({ type: "delta", text: event.text });
-        } else if (event.type === "tool") {
-          const at = place(event.path);
-          const step: ChatStep = {
-            tool: event.tool,
-            detail:
-              event.tool === "Read"
-                ? at.text
-                : event.tool === "Grep"
-                  ? `${event.pattern ?? ""}${at.text ? ` · ${at.text}` : ""}`
-                  : `${event.pattern ?? ""}${at.source && at.text ? ` · ${at.text}` : ""}`,
-            ...(at.source ? { code: true, kb: at.source.kb.id, commit: at.source.commit } : {}),
-          };
-          steps.push(step);
-          send({ type: "step", step });
-        }
+        },
       },
-    });
+      "ask",
+    );
     if (!chats.get(chatId)) {
       // The chat was deleted while the answer was being written; nobody will resume its session.
       if (result.sessionId) disposeSession(backend, result.sessionId);
+      outcome = "dropped";
       return;
     }
+    outcome = "answered";
     const message = chats.addMessage(chatId, {
       role: "assistant",
       content: (streamed.trim() || result.text).trim(),
@@ -197,7 +206,8 @@ export async function answer(
     updateChat(chatId, { sessionId: result.sessionId, backend, sessionReadCode: continuesCode || readCode() });
     send({ type: "done", message, chat: chats.get(chatId)! });
   } catch (e) {
-    if (!chats.get(chatId)) return; // deleted in the meantime, which also stopped the answer
+    outcome = !chats.get(chatId) ? "dropped" : signal.aborted ? "stopped" : "failed";
+    if (outcome === "dropped") return; // deleted in the meantime, which also stopped the answer
     const text = e instanceof Error ? e.message : String(e);
     // Keep whatever was already written: a partial answer is more useful than none.
     const message = chats.addMessage(chatId, {
@@ -214,5 +224,6 @@ export async function answer(
     send({ type: "done", message, chat: chats.get(chatId)! });
   } finally {
     activeChats.delete(chatId);
+    record.answerEnded(outcome, (Date.now() - started) / 1000);
   }
 }

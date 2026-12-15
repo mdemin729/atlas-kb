@@ -4,6 +4,7 @@ import { claudeBackend } from "./agents/claude.ts";
 import { opencodeBackend } from "./agents/opencode.ts";
 import type { AgentBackend, AgentResult, AgentRun } from "./agents/types.ts";
 import { getSettings } from "./db.ts";
+import { record } from "./telemetry.ts";
 
 // The single place the rest of the app talks to an agent through. Jobs and chat call `runAgent`
 // and see a small event stream and a final result; which harness does the work is a setting.
@@ -54,10 +55,29 @@ export function notReady(purpose: AgentPurpose, ownModel?: string | null): strin
 /**
  * Runs the agent on the backend, model and effort the run names. Without a backend it is the active
  * one, at its own default model: which of the models in Settings a run is for is its caller's to say.
+ * `use` names what the run is for in the metrics (a job's type, "ask"); it changes nothing about the run.
  */
-export function runAgent(run: AgentRun): Promise<AgentResult> {
+export async function runAgent(run: AgentRun, use: string = "other"): Promise<AgentResult> {
   const backend = run.backend ?? activeBackendId();
-  return BACKENDS[backend].run({ ...run, backend });
+  const started = Date.now();
+  // The backend names the model it really uses when the run starts.
+  let model = typeof run.model === "string" ? run.model : null;
+  const seconds = () => (Date.now() - started) / 1000;
+  try {
+    const result = await BACKENDS[backend].run({
+      ...run,
+      backend,
+      onEvent(event) {
+        if (event.type === "init") model = event.model;
+        run.onEvent(event);
+      },
+    });
+    record.agentRun({ use, backend, model, outcome: "ok", seconds: seconds(), tokens: result.tokens, costUsd: result.costUsd, turns: result.numTurns });
+    return result;
+  } catch (e) {
+    record.agentRun({ use, backend, model, outcome: run.signal.aborted ? "cancelled" : "failed", seconds: seconds() });
+    throw e;
+  }
 }
 
 /** Lets a backend free a session nobody will resume. Never fails: at worst the session stays where it is. */

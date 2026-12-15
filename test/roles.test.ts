@@ -72,6 +72,7 @@ const ROUTES: [string, Role | "anyone", (object | "never")?][] = [
   ["POST /api/jobs/:id/cancel", "editor"],
   ["GET /api/jobs/:id/events", "editor"],
   ["GET /api/chats", "guest"],
+  ["POST /api/activity", "guest"],
   ["POST /api/chats", "guest"],
   ["GET /api/chats/:id", "guest"],
   ["PATCH /api/chats/:id", "guest"],
