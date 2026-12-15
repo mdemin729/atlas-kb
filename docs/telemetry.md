@@ -35,7 +35,7 @@ docker compose -f telemetry/docker-compose.yml up -d
 
 starts `grafana/otel-lgtm`, one container with an OpenTelemetry Collector, Prometheus and Grafana.
 Put `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in `.env`, start Atlas, and open
-<http://localhost:3300>: the dashboard **Atlas** is provisioned from `telemetry/grafana/atlas.json`.
+<http://localhost:3300>: the dashboard **Atlas** is provisioned from `telemetry/grafana/dashboards/atlas.json`.
 The data stays in a Docker volume until `docker compose … down -v`.
 
 The image is its authors' development setup, not something to run in production.
