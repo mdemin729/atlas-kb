@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "b05",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:50:47.691Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.36798719999999996,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1768,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001898
+    },
+    "claude-opus-5-5": {
+      "input": 20,
+      "output": 4865,
+      "cacheRead": 176327,
+      "cacheWrite": 29394,
+      "costUsd": 0.36779739999999994
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 41914,
+  "durationMs": 41315,
+  "durationApiMs": 41035,
+  "numTurns": 23,
+  "modelCalls": 10,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 14
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Everything below is in the `erpnext` repository.\n\n**1. Where the method is resolved and cached.** `get_valuation_method` (`erpnext/erpnext/stock/utils.py:578-588`) checks the Item's own `valuation_method` first, then the Company's, then Stock Settings, and finally falls back to `\"FIFO\"`. It is wrapped in `@frappe.request_cache`. `Item.on_update` clears that cache through `clear_valuation_method_cache` (`erpnext/erpnext/stock/doctype/item/item.py:283-288`, `utils.py:591`). The ledger engine reads the method once per item into `self.valuation_method` (`erpnext/erpnext/stock/stock_ledger.py:888`). Once stock ledger entries exist, an item cannot be switched to or from Standard Cost (`item.py:1255-1277`).\n\n**2. Rate and value of each entry.** At `stock_ledger.py:1574` the engine sends Standard Cost items to `process_standard_cost` (`stock_ledger.py:1482-1509`). This skips FIFO, Moving Average and serial/batch bundle valuation:\n- The rate comes from `get_item_standard_rate`, which is also request-cached. It returns the latest submitted Item Standard Cost with `effective_date <= posting_date` (`erpnext/erpnext/stock/doctype/item_standard_cost/item_standard_cost.py:344-365`).\n- If there is no such rate, posting fails with \"No Standard Valuation Rate found…\".\n- Otherwise the entry gets `valuation_rate = rate`, `stock_value = qty_after_transaction × rate` and `stock_queue = [[qty, rate]]`. Inward entries also get `incoming_rate = rate`.\n- A non-adjustment Stock Reconciliation sets the quantity directly instead of adding to it.\n\n**3. Backdated postings.** `make_sl_entries` calls `validate_standard_cost_posting_date` (`stock_ledger.py:173-192`, called at :278). It blocks any entry dated before the latest Item Standard Cost's effective date, or before its revaluation Stock Reconciliation if there is one.\n\n**4. Reposting and correcting later balances.** `create_repost_item_valuation_entry` skips Standard Cost item-warehouses unless a later Stock Reconciliation exists (`erpnext/erpnext/controllers/stock_controller.py:3345-3352`). Later entries are fixed in place by `update_qty_in_future_sle` (`stock_ledger.py:3201-3217`). It moves `qty_after_transaction` by the backdated quantity and sets `stock_value = new_qty × standard_rate`, computing `stock_value` before quantity because MariaDB applies SET left to right. `stock_value_difference` is not changed. The rows it updates stop at the next stock reconciliation.\n\n**5. Bin stock value.** Because no repost refreshes it, `stock_value` is set to `actual_qty × get_item_standard_rate(item, company)`, using today's rate. This happens in `Bin.set_stock_values_from_ledger` (`erpnext/erpnext/stock/doctype/bin/bin.py:71-76`) and in the Bin quantity update (`bin.py:304-313`).\n\n**6. Purchase Receipt variance.** `make_divisional_loss_gl_entry` (`erpnext/erpnext/stock/doctype/purchase_receipt/purchase_receipt.py:715-754`) books the gap between the document value and the stock value difference at the standard rate. `get_divisional_loss_account` (`purchase_receipt.py:862-875`) routes that gap to `get_purchase_price_variance_account`. That account is the item-level variance account, else the Company's `default_purchase_price_variance_account`; if neither is set, posting fails (`item_standard_cost.py:388-402`). Purchase Invoice does the same (`erpnext/erpnext/accounts/doctype/purchase_invoice/purchase_invoice.py:1651`).\n\nNot traced: how the repost queued for the bounding reconciliation recalculates its value difference and GL entries.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/utils.py\", \"erpnext/erpnext/stock/stock_ledger.py\", \"erpnext/erpnext/controllers/stock_controller.py\", \"erpnext/erpnext/stock/doctype/bin/bin.py\", \"erpnext/erpnext/stock/doctype/purchase_receipt/purchase_receipt.py\", \"erpnext/erpnext/stock/doctype/item_standard_cost/item_standard_cost.py\", \"erpnext/erpnext/stock/doctype/item/item.py\"]}\n```",
+  "maxCalls": 14
+}

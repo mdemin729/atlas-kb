@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "d05",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:23:53.729Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3082437,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1772,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018669999999999998
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 4175,
+      "cacheRead": 125705,
+      "cacheWrite": 24920,
+      "costUsd": 0.308057
+    }
+  },
+  "firstCallCacheRead": 6868,
+  "wallMs": 38473,
+  "durationMs": 34527,
+  "durationApiMs": 34517,
+  "numTurns": 17,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "## Impact of changing the consumed-material amount in `ProjectCostQueries` (erpnext)\n\n**What the amount is made of today.** `ProjectCostQueries.material_cost()` adds up two parts (`erpnext/projects/doctype/project/costing/queries.py:59-61`):\n1. **`stock_value_consumed`**: the negated `stock_value_difference` of non-cancelled Stock Ledger Entries for the project, limited to `CONSUMPTION_VOUCHER_TYPES = (\"Stock Entry\", \"Delivery Note\", \"Sales Invoice\")`. Stock Entries with purpose \"Material Receipt\" are left out (`queries.py:12`, `:154-174`).\n2. **`stock_entry_capitalised_cost`**: `additional_cost + landed_cost_voucher_amount` on submitted Stock Entry Detail rows for the project, again excluding Material Receipt (`queries.py:176-190`).\n\n**Coupling with purchase cost.** `purchase_cost()` subtracts landed cost capitalised on \"Stock Entry Detail\" rows (`LANDED_COST_RECEIPTS`, `queries.py:15-20`, `:50-57`). If you drop the capitalised part from `material_cost`, that landed cost leaves the project's total cost entirely. To count Material Receipts, you would change two filters (`:171` and `:186`).\n\n**Project fields.**\n- `Project.set_consumed_material_cost` writes the result to `total_consumed_material_cost` (`erpnext/projects/doctype/project/project.py:213-214`).\n- `calculate_gross_margin` uses that field to set `gross_margin` and `per_gross_margin` (`project.py:387-398`).\n- `db_set_cost` saves all three fields without updating `modified` (`project.py:400-409`).\n\n**Other readers of the same queries.**\n- The Costing tab's monthly \"materials\" figure: `ProjectCosting.monthly_amounts` (`costing/project_costing.py:127`).\n- The cost drivers, which use `stock_consumption_entries` (`costing/drivers.py:81`).\n- The voucher types shown in the Materials list (`project_costing.py:75`).\n\n**Submit and cancel refresh.** `StockController.update_project_consumed_material_cost` collects the header project and each item's project, then calls `update_consumed_material_cost`. That loads each Project `for_update`, recomputes, and runs `db_set_cost` (`erpnext/controllers/stock_controller.py:2452-2456`, `project.py:1057-1061`). Callers:\n- **Stock Entry:** always, on submit and on cancel (`erpnext/stock/doctype/stock_entry/stock_entry.py:825`, `:869`).\n- **Delivery Note:** always, on submit and on cancel (`erpnext/stock/doctype/delivery_note/delivery_note.py:538`, `:561`).\n- **Sales Invoice:** only when `update_stock == 1` (`erpnext/accounts/doctype/sales_invoice/sales_invoice.py:589-592`, `:736-740`).\n\nPurchase Receipt and Material Receipt submissions do not trigger it. If receipts start counting, new hooks are needed there.\n\n**Stock repost.** After `repost_sl_entries` and `repost_gl_entries`, `repost()` calls `update_consumed_material_cost_for_vouchers(vouchers)` (`erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:670-675`). That finds the distinct SLE projects for the reposted vouchers, again filtered to `CONSUMPTION_VOUCHER_TYPES` (`project.py:1064-1080`). Changing that tuple changes the filter here too. Accounting-only reposts skip this step.\n\n**Manual action.** The \"Update Costing and Billing\" button in the form's Actions menu (`project.js:386`, `:607-609`) calls the whitelisted `update_costing_and_billing`. That runs `set_consumed_material_cost`, then `update_costing`, then `db_update` (`project.py:1083-1089`).\n\n**Saving a Project.** Saving does not recompute the field. `validate` calls `update_costing` (`project.py:112-117`), which refreshes timesheet, purchase, sales and billed totals and the gross margin. It never calls `set_consumed_material_cost`, so the stored value is kept but feeds the margin.\n\n**Not established:** whether HRMS's override of `update_costing` changes any of this.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/projects/doctype/project/costing/queries.py\", \"erpnext/erpnext/projects/doctype/project/project.py\", \"erpnext/erpnext/controllers/stock_controller.py\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\", \"erpnext/erpnext/stock/doctype/delivery_note/delivery_note.py\", \"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py\", \"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py\", \"erpnext/erpnext/projects/doctype/project/costing/project_costing.py\"]}\n```",
+  "maxCalls": 14
+}

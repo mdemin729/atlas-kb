@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "d09",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T00:52:04.616Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1211946,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1604,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001724
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 5634,
+      "cacheRead": 1711,
+      "cacheWrite": 999,
+      "costUsd": 0.1210222
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 46721,
+  "durationMs": 46161,
+  "durationApiMs": 46792,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "# Bulk \"Update Cost\" of all BOMs in erpnext at 316a03a7b660\n\nAll of this is in the `erpnext` repository. I had no access to the code at this commit, so the line numbers below are approximate. Please check them before relying on them.\n\n**What starts it**\n- **Manual:** the BOM Update Tool button calls the whitelisted `enqueue_update_cost()` (`erpnext/erpnext/manufacturing/doctype/bom_update_tool/bom_update_tool.py:~40`). That calls `create_bom_update_log(update_type=\"Update Cost\")`, which inserts and submits a `BOM Update Log`.\n- **Automatic:** `auto_update_latest_price_in_all_boms()` (same file, `~50`) runs from the `daily_long` scheduler event in `erpnext/erpnext/hooks.py`. It is skipped in two cases:\n  - Manufacturing Settings `update_bom_costs_automatically` is off.\n  - An \"Update Cost\" log is already `Queued` or `In Progress`.\n\n**What prevents two runs at once**\n- `BOMUpdateLog.validate()` calls `validate_bom_cost_update_in_progress()` (`erpnext/erpnext/manufacturing/doctype/bom_update_log/bom_update_log.py:~40`).\n- It throws \"BOM Updation already in progress\" if another submitted log of that type is `Queued` or `In Progress`.\n\n**Ordering by level and batching**\n- `on_submit` enqueues `process_boms_cost_level_wise` on the `long` queue, after commit.\n- On the first pass (status `Queued`), level 0 is `get_leaf_boms()`: active, submitted BOMs with no `BOM Item.bom_no` (`.../bom_update_log/bom_updation_utils.py`). The log is set to `In Progress` and `current_level=0`.\n- `queue_bom_cost_jobs()` cuts the level's BOM list into batches of **20,000**.\n  - Each batch gets a `BOM Update Batch` child row: `level`, `batch_no`, `boms_updated`, status `Pending`.\n  - Each batch gets one `update_cost_in_level` job on the `long` queue.\n\n**Moving to the next level**\n- `resume_bom_cost_update_jobs()` (`bom_update_log.py:~150`) runs on the `0/15 * * * *` cron in `hooks.py`, so the level advances at most every 15 minutes.\n- For each `In Progress` log it waits until no batch at `current_level` is `Pending`. It then gathers the processed BOMs (`get_processed_current_boms`).\n- `get_next_higher_level_boms()` picks parent BOMs whose children are **all** already processed. This is what guarantees a parent is costed only after its sub-assemblies.\n- If parents remain, it calls `process_boms_cost_level_wise(log, parent_boms)`, which runs with `current_level+1`.\n\n**What each job does to a BOM**\n- `update_cost_in_level` (`bom_updation_utils.py`) returns early if the log is already `Failed`.\n- Otherwise `update_cost_in_boms()` loads each BOM with `for_update=True`, recalculates its cost (including the hour rate) and saves it with `db_update()`. It commits every ~50 BOMs.\n- It then marks its batch row `Completed`.\n- I could not confirm whether the recalculation call is `calculate_cost(save_updates=True, update_hour_rate=True)` or `update_cost(...)` at this commit.\n\n**How the run finishes or fails**\n- **Finishes:** when no higher-level parents remain, `resume_bom_cost_update_jobs` sets the log to `Completed` and clears `processed_boms`.\n- **Fails:** any exception in a job goes to `handle_exception()`. It rolls back, writes an Error Log, sets the log to `Failed` with `error_log` linked, and commits. The remaining jobs then exit early, and the cron no longer picks the log up.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/manufacturing/doctype/bom_update_tool/bom_update_tool.py\", \"erpnext/erpnext/manufacturing/doctype/bom_update_log/bom_update_log.py\", \"erpnext/erpnext/manufacturing/doctype/bom_update_log/bom_updation_utils.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/manufacturing/doctype/bom/bom.py\", \"erpnext/erpnext/manufacturing/doctype/bom_update_batch/bom_update_batch.json\"]}\n```"
+}

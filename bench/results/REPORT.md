@@ -60,6 +60,14 @@ questions about a system of nine little-known public repositories.
    With the hooks set to refuse, 87% made one query and went back to the code: the same 0.84, for
    8% more. Without the code the full command line scored 0.14, no better than the MCP server
    (0.18), at three times the waiting. See "Graphify as it installs itself".
+12. **Added on 15 December 2026: on Graphify's own ground, one large repository and a limit of 14
+   steps, nothing changed.** On ERPNext (36 tasks, Sonnet with and without the limit, Opus with
+   it, 720 sessions) neither the wiki, written thoroughly, nor the graph, served or installed,
+   beat the checkout in any setting: every score difference is between −0.03 and +0.01. The limit
+   stopped one session of 720, since a session answers in six or seven steps. No session told to
+   start with the wiki or the graph opened it (0 of 360). The answers are near the top of the
+   scale here (0.94 to 0.97), which leaves little room to gain. See "Graphify's own conditions:
+   ERPNext".
 
 So for answering questions about code that an agent can read, these models do as well from local
 checkouts as with the wikis. What the wikis bought in the first corpus is a tenth of the cost and of
@@ -790,6 +798,115 @@ one corpus.
   into tests and of the other kinds (imports, references, containment) were not sampled.
 - 46 tasks; the categories of the table have 1 to 12 tasks each.
 
+## Graphify's own conditions: ERPNext
+
+Added on 15 December 2026. Two objections were made to the Graphify arms above: Graphify's own
+benchmark (`BENCHMARKS.md` in its repository, 5 July 2026) is run on one large repository, not on
+many, and with an agent that is cut off after 14 turns. It reports 82.0% of key facts with the
+graph against 70.8% without, on six questions about ERPNext, with Claude Opus 4.8 and a grader of
+another vendor; the questions, the harness and the commit are not published. This round takes the
+corpus and the limit, and asks the questions of this benchmark.
+
+### What was run
+
+- **Corpus.** `frappe/erpnext` at the tag `v16.63.0`, one repository: 3,790 source files by Atlas's
+  count, some 660 thousand lines of Python and JavaScript.
+- **Tasks.** 84 candidates written and then checked against the code by seven independent agents
+  (Opus), which changed 101 of 575 facts and dropped no task. Both models then answered all 84
+  from memory: a task either answered at 0.5 or better was dropped, which took 39, the twelve
+  about accounting among them. Of the 45 left the 36 with the lowest closed-book score were kept
+  (`bench/tasks/erpnext`; the other 48 are in `bench/tasks/erpnext-dropped`). On those 36 Sonnet
+  scored 0.09 from memory and Opus 0.11, and no task above 0.33.
+- **The step limit.** `--max-calls 14`: at most 14 responses of the model, the answer among them,
+  and the prompt of every arm says so. A response may call several tools at once, so this is a
+  looser limit than 14 tool calls. A session still calling tools at step 14 is stopped and scored
+  on what it had written.
+- **Settings.** Sonnet without a limit and with it, two trials each; Opus with it, one trial.
+- **Arms.** `clones`; `kb-told` (the wiki over MCP and the sentence to start with it);
+  `graph-told` (Graphify's MCP server and the sentence); `graph-installed` (Graphify's rules in
+  the system prompt, its hooks before every search and read, its command line, and the graph
+  with its communities named). 720 sessions, judged by Opus.
+- **The wiki.** Written by Sonnet at the thorough depth: 30 pages, 35 thousand words, 161 of the
+  3,790 files opened, every one of the 27 large parts with a page of its own. It was first
+  written as an overview ($1.01) and deepened twice ($3.57, $5.16), which left 17 parts without
+  a page; it was then generated again at the thorough depth with an emphasis that names those
+  parts ($16.15). The sessions were served the last one.
+- **The graph.** Graphify's code graph: 38,028 nodes, 105,289 edges, 2,527 communities, built in
+  65 seconds without a model. Naming the communities for the installed arm took 4 minutes 38
+  seconds and 1.34 million input and 34 thousand output tokens of Sonnet, about $4.50.
+
+### The sessions
+
+| Setting | Arm | Sessions | Score | False per answer | Cost | Model time | Steps | Used its tool | Stopped |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Sonnet, no limit | `clones` | 72 | 0.94 | 0.03 | $0.11 | 24 s | 5.9 | | 0 |
+| | `kb-told` | 72 | 0.94 | 0.04 | $0.11 | 22 s | 5.6 | 0 of 72 | 0 |
+| | `graph-told` | 72 | 0.95 | 0.06 | $0.11 | 24 s | 5.9 | 0 of 72 | 0 |
+| | `graph-installed` | 72 | 0.94 | 0.03 | $0.11 | 23 s | 5.5 | 32 of 72 | 0 |
+| Sonnet, 14 steps | `clones` | 72 | 0.95 | 0.04 | $0.11 | 23 s | 5.7 | | 0 |
+| | `kb-told` | 72 | 0.94 | 0.10 | $0.11 | 23 s | 5.8 | 0 of 72 | 0 |
+| | `graph-told` | 72 | 0.95 | 0.07 | $0.10 | 22 s | 5.2 | 0 of 72 | 0 |
+| | `graph-installed` | 72 | 0.92 | 0.08 | $0.11 | 22 s | 5.4 | 13 of 72 | 0 |
+| Opus, 14 steps | `clones` | 36 | 0.97 | 0.00 | $0.28 | 35 s | 6.9 | | 0 |
+| | `kb-told` | 36 | 0.96 | 0.03 | $0.27 | 33 s | 6.5 | 0 of 36 | 0 |
+| | `graph-told` | 36 | 0.97 | 0.03 | $0.28 | 34 s | 6.9 | 0 of 36 | 0 |
+| | `graph-installed` | 36 | 0.95 | 0.00 | $0.29 | 35 s | 7.4 | 16 of 36 | 1 |
+
+Against `clones`, paired by task, with 95% intervals:
+
+| Arm | Setting | Score | Cost |
+| --- | --- | --- | --- |
+| `kb-told` | Sonnet, no limit | −0.00 [−0.02, +0.02] | ×0.99 [0.95, 1.03] |
+| `kb-told` | Sonnet, 14 steps | −0.02 [−0.04, +0.01] | ×0.99 [0.94, 1.05] |
+| `kb-told` | Opus, 14 steps | −0.00 [−0.03, +0.02] | ×0.97 [0.92, 1.02] |
+| `graph-told` | Sonnet, no limit | +0.01 [−0.02, +0.03] | ×0.98 [0.94, 1.03] |
+| `graph-told` | Sonnet, 14 steps | −0.01 [−0.03, +0.01] | ×0.94 [0.90, 0.99] |
+| `graph-told` | Opus, 14 steps | −0.00 [−0.03, +0.02] | ×1.00 [0.96, 1.04] |
+| `graph-installed` | Sonnet, no limit | −0.00 [−0.03, +0.02] | ×0.99 [0.94, 1.04] |
+| `graph-installed` | Sonnet, 14 steps | −0.03 [−0.05, −0.01] | ×0.98 [0.93, 1.02] |
+| `graph-installed` | Opus, 14 steps | −0.02 [−0.08, +0.04] | ×1.02 [0.96, 1.08] |
+
+**1. No arm won a setting.** The readings were written down before the first session
+(`bench/README.md`): an arm wins with a score 0.03 higher and an interval that excludes zero, or
+with a cost of ×0.85 or less at a score no worse than −0.02. None of the nine comparisons meets
+either. By those readings the objection is answered: on one large repository, with or without
+the limit, an agent that has the code gained nothing from the graph or from the wiki.
+
+**2. The limit did not bind.** One session of 720 was stopped, and 25 took ten steps or more. A
+session with the code answered in six steps on Sonnet and seven on Opus, in a repository of 3,790
+source files as in the corpora before. So a limit of 14, as this harness counts steps, is not
+what separates an agent with a graph from one without. A harness that counts every tool call as
+a turn would bind (these sessions made ten to fourteen file tool calls), and this round did
+not run one.
+
+**3. Told to start with the wiki or with the graph, no session did.** 0 of 180 for each, on
+both models. It was 0 of 92 for each on Micronaut and 3 of 108 for the wikis on the first
+corpus. The questions name a setting, a document type or a behaviour, and one search of the
+checkout finds it. The two told arms therefore measure the sentence and the tools being offered,
+not the content, and their intervals show how much two runs of the same thing differ.
+
+**4. Graphify installed was queried in a third of the sessions, and the answers were not
+better.** 61 of 180 sessions ran a Graphify command (32 and 13 of 72 on Sonnet, 16 of 36 on
+Opus), one command each on Sonnet; its hook spoke before 770 searches and reads. The one
+interval of the nine that excludes zero is this arm's on Sonnet with the limit, and it is a
+loss (−0.03 [−0.05, −0.01]). The other two settings do not repeat it (−0.00, −0.02), and it is
+one of nine comparisons, so it is reported and not read as an effect.
+
+### Limits of this addition
+
+- **The answers are near the top of the scale.** `clones` scored 0.94 to 0.97, against 0.85 on
+  the earlier corpora. The tasks were chosen so that memory does not answer them, not so that
+  the code answers them with difficulty, and a search finds most of them. An arm had 0.03 to
+  0.06 of room to gain on score here; it could still have won on cost, and none did. Questions
+  where a search is not enough (a behaviour spread over many files that share no word) are what
+  a graph is for, and this set has few.
+- **Not a reproduction of Graphify's number.** The questions, the judge, the models (Opus 5.5
+  and Sonnet 5.5, not Opus 4.8) and the meaning of a turn are this benchmark's. Graphify's six
+  questions are not published, and its result on them is neither confirmed nor contradicted.
+- One repository, Python; Opus has one trial; the wiki is one generation by Sonnet.
+- The report of a run calls `impact` and `cross-flow` tasks "cross-repository", which in a suite
+  of one repository is only the name of the group.
+
 ## Cost of the benchmark
 
 API-equivalent usage as the harness counts it at list prices; the sessions ran on a subscription.
@@ -829,6 +946,21 @@ sorting of errors by weight, the 180 closed-book sessions that chose the
 tasks (about $10 by their reports), and the thorough wiki of `micronaut-core`, which was written
 earlier while the generator was being built.
 
+The ERPNext round, recorded the same way:
+
+| What | Model | Amount |
+| --- | --- | --- |
+| Wiki of ERPNext: an overview, two deepenings, and the thorough generation that was served | Sonnet 5.5 | $25.90 |
+| Closed-book sessions that chose the tasks, 168 | Opus 5.5, Sonnet 5.5 | $10.00 |
+| Sessions without a limit, 288 | Sonnet 5.5 | $32.47 |
+| Sessions with the limit, 288 | Sonnet 5.5 | $31.22 |
+| Sessions with the limit, 144 | Opus 5.5 | $40.41 |
+| Trial sessions of the harness, 22 | Sonnet 5.5 | $2.41 |
+| **Recorded** | | **$142.41** |
+
+Not in it: the judge, the naming of the graph's communities (about $4.50 by its token count),
+and the agents that wrote and checked the tasks.
+
 In the first corpus one session cost $0.38 on Opus and $0.16 on Sonnet with the code, and took 55 and 30 seconds of
 model time. A wiki cost $0.89 to $4.73 per repository on Opus (8,700 words on average) and $0.22 to
 $0.91 on Sonnet (3,000 words on average, for repositories that are smaller on the whole).
@@ -865,7 +997,8 @@ $0.91 on Sonnet (3,000 words on average, for repositories that are smaller on th
 
 `bench/README.md` describes the harness. The suites are `bench/suites/hmpps.json` and
 `bench/suites/hmpps-org.json`, the tasks `bench/tasks/hmpps/`; for the second corpus the four
-`bench/suites/micronaut*.json` and `bench/tasks/micronaut/`. The arms with the Graphify graph and
+`bench/suites/micronaut*.json` and `bench/tasks/micronaut/`; for ERPNext `bench/suites/erpnext.json`,
+`bench/tasks/erpnext/` and the option `--max-calls`. The arms with the Graphify graph and
 how the graph is built are in `bench/README.md`; the scripts of the edge audit and of the single
 query are in `bench/graphify/`. [README.md](README.md) in this folder
 says how to work the tables out again from the records without calling a model.

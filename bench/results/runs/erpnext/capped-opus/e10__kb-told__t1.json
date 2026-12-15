@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "e10",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:52:04.439Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13339269999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1772,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001907
+    },
+    "claude-opus-5-5": {
+      "input": 6,
+      "output": 2200,
+      "cacheRead": 23650,
+      "cacheWrite": 10556,
+      "costUsd": 0.133202
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 19604,
+  "durationMs": 18886,
+  "durationApiMs": 19415,
+  "numTurns": 6,
+  "modelCalls": 3,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've traced this through the code in **erpnext**, which is the only repository involved. Everything is in `repost_item_valuation.py`, `stock_reposting_settings.py` and `hooks.py`.\n\n**Dependent setting and default.** Parallel reposting only works when `item_based_reposting` is on. When the settings are saved, `reset_parallel_reposting_settings` turns `enable_parallel_reposting` off if item-based reposting is off. It also sets `no_of_parallel_reposting` to 4 if it is empty (`erpnext/erpnext/stock/doctype/stock_reposting_settings/stock_reposting_settings.py:40-45`). The dispatcher also falls back to 4 if the value is empty (`repost_item_valuation.py:894-896`). The \"No of Parallel Reposting (Per Item)\" field is only shown when both settings are on (`stock_reposting_settings.json:89`).\n\n**Which jobs run.** `run_parallel_reposting` is a cron job that runs every 15 minutes (`0/15 * * * *`) (`erpnext/erpnext/hooks.py:545-547`). The code comment calls it a \"recovery net\". The hourly `repost_entries` job (`hooks.py:559`) returns straight away when parallel mode is on (`repost_item_valuation.py:968-969`). The manual \"execute\" endpoint forces whichever of the two jobs matches the current mode (`:1062-1071`).\n\n**How entries are chosen** (`:883-917`):\n- Nothing is dispatched outside the configured reposting timeslot (`in_configured_timeslot`).\n- `get_repost_item_valuation_entries` fetches up to `N × 100` entries that are submitted, have status Queued or In Progress, and were created on or before now. They are ordered by posting datetime, then creation, then status (`:1003-1022`).\n- Entries that already have a job waiting or running on the `long` queue are skipped. These are found by the job-id prefix `repost_item_valuation_entry_` (`:942-949`).\n- The item codes of those running entries are marked as busy (`:952-962`).\n\n**Run inline vs. sent to background jobs:**\n- Entries that are not based on \"Item and Warehouse\" (that is, Transaction-based), and entries with `repost_only_accounting_ledgers` set, are run by the dispatcher itself through `execute_reposting_entry` (`:906-908`).\n- Item-and-warehouse entries are grouped by item code, one entry per item at a time. An entry is skipped if its item is already busy.\n- The loop stops once the number of distinct items, counting the busy ones, would exceed N.\n- Each chosen entry goes to `enqueue_reposting_entry`: queue `long`, timeout 1800 s, `job_id` set to the prefix plus the entry name, with `deduplicate=True` (`:920-929`).\n\n**Keeping the queue moving.** Background jobs run `execute_reposting_entry(..., continue_reposting=True)`. In its `finally` block, this calls `enqueue_parallel_reposting`, so it runs whether the repost succeeded or failed. That function queues `run_parallel_reposting` on `long` with timeout 1800 s and the deduplicated job id `run_parallel_reposting` (`:932-939`, `:980-985`). This means the queue keeps draining without waiting for the next cron run.\n\n**What parallel mode switches off.** Normally, queued item-and-warehouse reposts can be merged into one pass (`items_to_be_repost`). `can_merge_queued_item_reposts` returns False whenever `enable_parallel_reposting` is set (`:518-527`), so this merging does not happen in parallel mode.\n\nI could not confirm how the worker for the `long` queue is sized, which sets the real limit on how many jobs run at once.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py\", \"erpnext/erpnext/stock/doctype/stock_reposting_settings/stock_reposting_settings.py\", \"erpnext/erpnext/stock/doctype/stock_reposting_settings/stock_reposting_settings.json\", \"erpnext/erpnext/hooks.py\"]}\n```",
+  "maxCalls": 14
+}

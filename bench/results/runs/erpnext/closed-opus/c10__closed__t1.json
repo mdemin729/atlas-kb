@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "c10",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T00:57:47.210Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1058802,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1585,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 4876,
+      "cacheRead": 1711,
+      "cacheWrite": 980,
+      "costUsd": 0.10571019999999999
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 42125,
+  "durationMs": 41573,
+  "durationApiMs": 42052,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "# How a Delivery Note updates its Sales Order (erpnext @ 316a03a7b660)\n\nLine numbers below are approximate. The identifiers are reliable; check the exact lines locally.\n\n**Wiring.** `DeliveryNote.__init__` declares a `self.status_updater` entry (`erpnext/erpnext/stock/doctype/delivery_note/delivery_note.py:~30`). The entry sets:\n\n- `source_dt='Delivery Note Item'` → `target_dt='Sales Order Item'`\n- `join_field='so_detail'`, `target_field='delivered_qty'`, `source_field='qty'`, `target_ref_field='qty'`\n- `target_parent_field='per_delivered'`, `percent_join_field='against_sales_order'`\n- `status_field='delivery_status'`, `keyword='Delivered'`\n- `second_source_dt='Sales Invoice Item'` with `second_source_extra_cond` limited to invoices with `update_stock=1`\n\nFor returns (`is_return`), extra entries update `returned_qty` using `-1 * qty`. Both `on_submit` and `on_cancel` call `update_prevdoc_status()`, which runs `update_qty()` and then `validate_qty()`.\n\n**Row recomputation.** This happens in `StatusUpdater.update_qty` / `_update_children` (`erpnext/erpnext/controllers/status_updater.py:~260–330`). Each row's `delivered_qty` is recomputed from scratch, not incremented:\n\n- It is set to `SUM(qty)` over all `Delivery Note Item` rows with the same `so_detail` and `docstatus=1`.\n- It then adds `SUM(qty)` from submitted `Sales Invoice Item` rows whose invoice has `update_stock=1`.\n- Return notes carry negative `qty`, so they reduce the total.\n- The current note is handled through `args[\"cond\"]`:\n  - On submit (docstatus 1) it appends `or parent=<this DN>`, so the note is included.\n  - On cancel it appends `and parent!=<this DN>`, so the note is excluded.\n- The unit is the transaction-UOM `qty` field on both sides, not `stock_qty`. Delivered quantity is therefore in the Sales Order row's selling UOM.\n\n**Percentage and delivery status.** `_update_percent_field` (`status_updater.py:~380–420`) runs for each distinct `against_sales_order`:\n\n- Each row's `abs(delivered_qty)` is capped at `abs(qty)`.\n- `per_delivered = round(capped sum / Σ abs(qty) × 100, 6)`. It is 0 if the total is 0.\n- `delivery_status` is then set as follows:\n  - `per_delivered < 0.001` → `Not Delivered`\n  - `per_delivered >= 99.999999` → `Fully Delivered`\n  - anything else → `Partly Delivered`\n\n**Overall status.** Next the Sales Order is loaded and `set_status(update=True)` is called (`status_updater.py:~100–160`). It walks `status_map[\"Sales Order\"]` (`status_updater.py:~40–55`) in reverse and takes the first condition that matches:\n\n| Status | Condition |\n|---|---|\n| `On Hold` / `Closed` | Kept if already set |\n| `Cancelled` | `docstatus==2` |\n| `Completed` | `(per_delivered>=100 or skip_delivery_note) and per_billed>=100` |\n| `To Deliver` | `per_delivered<100 and per_billed>=100` |\n| `To Bill` | `(per_delivered>=100 or skip_delivery_note) and per_billed<100` |\n| `To Deliver and Bill` | Otherwise |\n\nIf the status changed, it is persisted with `db_set(\"status\", …)` and a status comment is added. `notify_update()` then refreshes clients.\n\n**Not established:**\n\n- Whether this commit has moved any of these SQL strings to `frappe.qb`.\n- The exact over-delivery tolerance check in `validate_qty` (it uses the `overflow_type='delivery'` allowance).\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/delivery_note/delivery_note.py\", \"erpnext/erpnext/controllers/status_updater.py\", \"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\", \"erpnext/erpnext/controllers/selling_controller.py\"]}\n```"
+}

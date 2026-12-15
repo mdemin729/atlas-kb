@@ -1,0 +1,61 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b05",
+  "arm": "graph-installed",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:29:08.824Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0882291,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1639,
+      "output": 159,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0002434
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3165,
+      "cacheRead": 52517,
+      "cacheWrite": 12766,
+      "costUsd": 0.0879857
+    }
+  },
+  "firstCallCacheRead": 6188,
+  "wallMs": 21944,
+  "durationMs": 21280,
+  "durationApiMs": 21137,
+  "numTurns": 13,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "When an item's resolved method becomes Standard Cost, everything below is in `repos/erpnext/erpnext/stock`. I did not trace where `Repost Item Valuation` is created for a backdated posting.\n\n**Resolution and caching**\n- `get_valuation_method(item_code, company)` (`utils.py:578-588`) reads the Item's `valuation_method`. If that is empty, it falls back to the Company's `valuation_method` when a company is passed. With no company, it uses Stock Settings, then \"FIFO\".\n- It is cached per request with `@frappe.request_cache`. `clear_valuation_method_cache` (`utils.py:591`) clears it.\n- The ledger processor stores the result in `self.valuation_method` (`stock_ledger.py:888`).\n\n**Rate and value per ledger entry**\n- In `stock_ledger.py:1574`, Standard Cost goes to `process_standard_cost` (`:1482`). That bypasses FIFO, Moving Average and serial/batch valuation.\n- The rate comes from `get_item_standard_rate(item, company, sle.posting_date)`.\n- If no rate exists, it throws \"No Standard Valuation Rate found…\" (`:1486-1491`). The posting does not fall back to another method.\n- Quantity is `+= actual_qty`. A Stock Reconciliation that is not an adjustment entry or a bundle leg sets the quantity directly (`:1494-1502`).\n- `valuation_rate = rate`, `stock_value = qty × rate`, and `stock_queue = [[qty, rate]]` (`:1504-1506`). `incoming_rate = rate` on receipts (`:1508`).\n- The same standard-rate lookup is used in `utils.py:442-451`, which also skips batch valuation.\n\n**Backdated postings and reposting**\n- `validate_standard_cost_posting_date` (`stock_ledger.py:173-250`) blocks a posting dated before the latest Item Standard Cost effective date. The reason given is that it would force a repost.\n- For later entries, `update_qty_in_future_sle` (`:3198-3222`) takes a Standard Cost branch. It shifts `qty_after_transaction` and sets `stock_value = new_qty × standard_rate` in place. `stock_value_difference` is left unchanged.\n- Other methods go through `set_value_shift_in_future_sle` (`:3219`).\n- The comment at `:3201-3207` says no full repost is needed. It also says the next bounding Stock Reconciliation is not shifted and gets its difference recomputed by a repost queued for it.\n- I did not trace whether a backdated non-reconciliation entry still creates a `Repost Item Valuation`. The code comments say it does not.\n\n**Bin stock value**\n- `Bin.set_stock_values_from_ledger` (`bin/bin.py:71-76`) overrides `stock_value` with `actual_qty × standard rate`.\n- The Bin update path does the same (`bin/bin.py:304-313`). Its comment says the value is not refreshed by a repost for these items.\n\n**Purchase Receipt variance**\n- `get_divisional_loss_account` (`purchase_receipt.py:862-875`) returns `get_purchase_price_variance_account(item, company)` for Standard Cost items. That is where the difference between receipt rate and standard rate is booked.\n- Other items keep the default expense account, or the item's expense account on a return.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/utils.py\", \"erpnext/erpnext/stock/stock_ledger.py\", \"erpnext/erpnext/stock/doctype/bin/bin.py\", \"erpnext/erpnext/stock/doctype/purchase_receipt/purchase_receipt.py\"]}\n```",
+  "hookNudges": 5,
+  "hookDenials": 0
+}

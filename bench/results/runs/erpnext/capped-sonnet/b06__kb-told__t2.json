@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b06",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:25:31.458Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1128932,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1733,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001878
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3206,
+      "cacheRead": 70614,
+      "cacheWrite": 18391,
+      "costUsd": 0.11270540000000001
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 21456,
+  "durationMs": 20746,
+  "durationApiMs": 21255,
+  "numTurns": 12,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Dropping `Bin.reserved_stock` would break the stock-ledger negative-stock check on future entries and the POS availability checks. Several reports and the Company deletion cleanup read it too. I did not open the call sites in `stock_controller.py`, `selling_controller.py`, `work_order.py` or `subcontracting_order.py`. I only know from their line numbers that they call `update_reserved_stock_in_bin()`.\n\n**How it is computed and who refreshes it**\n- `Bin.update_reserved_stock()` (`erpnext/erpnext/stock/doctype/bin/bin.py:207`) calls `get_sre_reserved_qty_for_item_and_warehouse` and stores the result with `db_set`.\n- That function (`stock_reservation_entry.py:996`) sums `reserved_qty - delivered_qty - transferred_qty - consumed_qty` over submitted Stock Reservation Entries (SREs) for the item and warehouse. It only counts rows where `delivered_qty < reserved_qty`.\n- The refresh is not a hook on SRE changes. `StockReservationEntry.update_reserved_stock_in_bin()` (`stock_reservation_entry.py:651`) is called explicitly from these places:\n  - `stock_controller.py:2679` and `:2707`\n  - `selling_controller.py:1309` and `:1563`\n  - `subcontracting_inward_controller.py:1312`\n  - `subcontracting_order.py:653`\n  - `work_order.py:2493`, `:2704`, `:3166` and `:4640`\n- If those calls stop, the column drifts after delivery, transfer or consumption.\n- The only other writers are the one-off patch `patches/v15_0/set_reserved_stock_in_bin.py` and `transaction_deletion_record.py:778`.\n- `bin.recalculate_values()` and `RECALCULATED_FIELDS` do not cover `reserved_stock`. The deletion record adds it separately (`transaction_deletion_record.py:761`).\n\n**Stock-ledger validations that read the Bin column**\n- `update_entries_after`/`make_entry` flow (`stock_ledger.py:321`) loads `args.reserved_stock` from the Bin.\n- `validate_negative_qty_in_future_sle` (`stock_ledger.py:3414`) uses it in two places. `is_reserved_stock_drawn` (`:3424`) runs when negative stock is allowed, and `if args.reserved_stock` (`:3460`) runs otherwise.\n- Both paths call `validate_reserved_stock` (`:3537`). It compares the current balance (`_get_stock_balance`) with the Bin value.\n\n**Validations that compute reservations themselves**\n- `update_entries_after.get_reserved_stock` (`stock_ledger.py:894`) sums the SRE rows directly, filtered to `creation <= posting_datetime`, and subtracts delivered, transferred and consumed quantities.\n- It feeds `get_reserved_stock_to_keep` (`:1896`), which `validate_negative_stock` (`:1919`) uses. It also feeds the error message at `:2624`.\n- The serial and batch checks `validate_reserved_serial_nos` and `validate_reserved_batch_nos` (`:3554`, `:3570`) also read SREs directly.\n\n**Point of sale**\n- `pos_invoice.py` computes available quantity as `actual_qty - reserved_stock` (`:994`, `:1031`, `:1120`).\n- A Bin with `reserved_stock > 0` forces the stock check even for items that allow negative stock (`:1046`, `:1121`, `:1137`).\n- `stock/utils.py:305` also fetches `reserved_stock` for the POS item-details lookup. I did not check which function that is.\n\n**Other readers**\n- Reports: `stock_projected_qty.py:78`, `stock/report/reserved_stock/reserved_stock.py:97` and `material_requirements_planning_report.py:171`.\n- `stock_balance.py:472` computes SRE quantities itself rather than reading the Bin.\n\nThe tests that assert on the Bin column are in `test_work_order.py`, `test_subcontracting_order.py`, `test_pos_invoice.py` and `test_transaction_deletion_record.py`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py\",\"erpnext/erpnext/controllers/stock_controller.py\",\"erpnext/erpnext/controllers/selling_controller.py\",\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\",\"erpnext/erpnext/stock/utils.py\"]}\n```",
+  "maxCalls": 14
+}

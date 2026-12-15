@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b05",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:39:20.659Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0722449,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1712,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001842
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2618,
+      "cacheRead": 31207,
+      "cacheWrite": 10686,
+      "costUsd": 0.0720607
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 17651,
+  "durationMs": 16717,
+  "durationApiMs": 16980,
+  "numTurns": 11,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 1,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "When an item's resolved method changes to Standard Cost, these parts of the stock code behave differently.\n\n**Resolution and cache**\n- `get_valuation_method(item_code, company)` is at `erpnext/erpnext/stock/utils.py:579`. It reads `Item.valuation_method`. If that is empty, it falls back to `Company.valuation_method` when a company is passed. With no company it uses Stock Settings, then FIFO.\n- It is wrapped in `@frappe.request_cache`, so the result is cached only for the current request.\n- `clear_valuation_method_cache` (`utils.py:591`) drops that cache.\n- The stock ledger processor stores the method in `self.valuation_method` at `stock_ledger.py:888`.\n\n**Per-entry rate and value**\n- `process_sle` branches to `process_standard_cost` (`stock_ledger.py:1574-1577`) before the bundle, serial and FIFO/Moving Average paths. Those paths are skipped for these items.\n- `process_standard_cost` (`stock_ledger.py:1482-1509`) takes the rate from `get_item_standard_rate(item, company, posting_date)`.\n- A Stock Reconciliation that is not an adjustment entry and has no bundle sets the quantity to its counted `qty_after_transaction`. Every other entry adds `actual_qty` to the running quantity.\n- `valuation_rate` is the standard rate, `stock_value` is quantity × rate, and `stock_queue` is `[[qty, rate]]`. `incoming_rate` is set to the standard rate when `actual_qty > 0`.\n- If no rate exists (`rate is None`), it throws \"No Standard Valuation Rate found…\" (`stock_ledger.py:1486-1491`).\n- `get_incoming_rate` (`stock/utils.py:442-451`) also uses the standard rate for these items and skips batch valuation.\n\n**Backdated postings**\n- `stock_ledger.py:174-250` blocks a Standard Cost item from posting before the effective date of its latest Item Standard Cost.\n- `update_qty_in_future_sle` (`stock_ledger.py:3198-3222`) updates later entries in place. It shifts `qty_after_transaction` and sets `stock_value = new_qty * standard_rate`. It does not use `set_value_shift_in_future_sle`.\n\n**Reposting**\n- `create_repost_item_valuation_entry` (`controllers/stock_controller.py:3345-3352`) skips creating a Repost Item Valuation for a Standard Cost item.\n- The exception is when `get_next_stock_reco` finds a later Stock Reconciliation. That one still gets a repost, because it keeps its counted balance and its value difference and GL have to be recomputed.\n- Later balances are corrected by the in-place shift above.\n\n**Bin**\n- `Bin.set_stock_values_from_ledger` (`bin.py:71-76`) sets `stock_value = actual_qty * standard rate`.\n- The Bin update at `bin.py:304-315` does the same.\n\n**Purchase Receipt**\n- `get_divisional_loss_account` (`purchase_receipt.py:862-875`) returns `get_purchase_price_variance_account(item, company)`. The difference between the receipt rate and the standard rate is booked there as purchase price variance. Other items use the default expense account.\n\n**Not established**\n- I did not read `get_item_standard_rate` or `get_purchase_price_variance_account`. I don't know how the rate is chosen by date.\n- I did not check what happens to existing FIFO queues or bundle valuation when the method changes. I also did not check where `clear_valuation_method_cache` is called.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/utils.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/controllers/stock_controller.py\",\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/doctype/purchase_receipt/purchase_receipt.py\"]}\n```",
+  "maxCalls": 14
+}

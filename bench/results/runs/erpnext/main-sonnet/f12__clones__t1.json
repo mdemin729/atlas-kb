@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "f12",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:12:36.604Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.11338400000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1627,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001772
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 2884,
+      "cacheRead": 85908,
+      "cacheWrite": 18937,
+      "costUsd": 0.1132068
+    }
+  },
+  "firstCallCacheRead": 3223,
+  "wallMs": 25474,
+  "durationMs": 24172,
+  "durationApiMs": 22633,
+  "numTurns": 9,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Costing in a Subcontracting Receipt happens in `validate`, which calls `set_missing_values`. The finished-good rows get their cost per unit on that path, and the stock and GL code later reads that value.\n\n**Order of steps on save**\n1. `validate` (`erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py:184-206`) checks the cost accounts and that no order cost row is mapped twice, `validate_order_costs_are_not_repeated`. Both checks run only for non-returns. It then calls `set_missing_values` (:844), which calls `set_additional_costs_and_amounts` (:848).\n2. When the distribution basis is \"Amount\" and cost rows already exist, `calculate_items_qty_and_amount` runs first, so the weights come from the current amounts. `set_additional_costs` then runs, followed by another `calculate_items_qty_and_amount` (:849-853).\n3. A return takes `set_additional_costs_for_return` (:856-857). Anything else runs these in order (:859-862):\n   - `set_work_order_costs`\n   - `set_order_additional_costs`\n   - `set_additional_costs_base_amount`\n   - `calculate_additional_costs`\n\n**Rows mapped from a Subcontracting Order** (`:946-992`)\n- Each row's amount is `cost_left × share`, rounded to the amount precision (:956).\n- `cost_left` is the order row's amount minus two things. The first is what submitted receipts already booked against that row (`subcontracting_order_cost`). The second is what submitted receipts without linked rows booked against the order, split by the row's share of the order's total (:958-991). It is floored at 0 if the row was fully booked or over-booked (:991).\n- The share is this receipt's costing qty over the order's pending qty (`qty - received_qty`), capped at 1 (:1043-1064). Items are weighted by `additional_cost_per_qty` when the order has any non-zero value, and by 1 otherwise.\n\n**Work Order operating costs** (`:864-883`, `erpnext/erpnext/manufacturing/doctype/bom/bom.py:2359-2412`)\n- Rows tagged with a work order are dropped and rebuilt on every save. Any expense account the user picked is kept.\n- Only item rows whose Job Card is the Work Order's final operation (`finished_good == production_item`) qualify (:904-929).\n- Each qualifying item row gets its own targeted rows: \"Additional Operating Cost\", and \"Corrective Operation Cost\" with `has_corrective_cost`. Amounts are per-unit cost × `qty + process_loss_qty`, rounded on the running total so the shares sum to the whole.\n\n**Rows with `item_row`**\n`get_targeted_additional_costs` adds them straight to that finished-good row. It throws if the row isn't a finished good (`erpnext/erpnext/controllers/subcontracting_controller.py:1865-1879`). Secondary-item rows are excluded from `fg_rows`.\n\n**Spreading the rest** (`subcontracting_controller.py:1847-1904`)\n- The remaining cost is the total minus the targeted costs.\n- It is spread by costing qty, or by amount when the basis is \"Amount\". It throws if the total weight is zero.\n- Rounding is on the running total, so shares never go negative and always sum to the cost.\n\n**Quantity per unit**\n`additional_cost_per_qty = cost / get_qty_for_costing(item)`. That quantity is `qty + rejected_qty + process_loss_qty` (:1910-1912, :1861-1863).\n\n**Returns** (`:1066-1161`)\n- Each returned row's cost is `row.qty × original per-qty cost × original costing qty / original qty`. Rows going to the rejected warehouse get 0.\n- Targeted rows are reversed by the returned fraction of their own item row.\n- The other rows are scaled by one shared ratio. It is the returned cost net of targeted costs, over the untargeted cost. If there is no untargeted cost, it falls back to returned basis over total basis, using qty or amount as the original receipt did.\n- Order-linked rows from orders with no goods returned are kept (ratio 0) (`get_order_costs_kept_by_return`), as long as other shared rows remain.\n\nI didn't check the GL posting code (around :1666-1680) in detail, or `_corrective_cost_enabled` and `_utilised_corrective_cost`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py\",\"erpnext/erpnext/controllers/subcontracting_controller.py\",\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\"]}\n```"
+}

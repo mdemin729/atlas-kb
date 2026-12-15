@@ -1,0 +1,62 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "e06",
+  "arm": "graph-installed",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:32:53.419Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1047946,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1682,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018219999999999998
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4521,
+      "cacheRead": 72624,
+      "cacheWrite": 13029,
+      "costUsd": 0.1046124
+    }
+  },
+  "firstCallCacheRead": 6231,
+  "wallMs": 30577,
+  "durationMs": 29752,
+  "durationApiMs": 28918,
+  "numTurns": 16,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Mandatory inventory dimensions are enforced by `StockController.validate_inventory_dimension_mandatory`. I've read the enforcement code and the callers, and I'm writing up the answer now.\n\n**Entry point**\n`StockController.validate` calls `validate_inventory_dimension_mandatory` at `erpnext/erpnext/controllers/stock_controller.py:151`. The method is defined at `:1678`.\n\n**Who reaches it through the shared validate**\nSubclasses that call `super().validate()` get the check without doing anything else. The Purchase Receipt, Delivery Note and invoice doctypes should fall in this group, but I didn't open them.\n\n**Who must call it themselves**\n- Stock Entry overrides `validate` without `super().validate()`. It calls the method at `erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:440`.\n- Stock Reconciliation does the same, at `erpnext/erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py:109`.\n- Asset Capitalization does the same, at `erpnext/erpnext/assets/doctype/asset_capitalization/asset_capitalization.py:108`.\n- Subcontracting Receipt extends `SubcontractingController`. Its comment at `erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py:234-238` says `SubcontractingController.validate()` doesn't call super for this doctype. It calls the method last, so the dimensions that `set_supplied_items_inventory_dimensions` fills in are already present.\n- For Stock Entry, Stock Reconciliation and Asset Capitalization I inferred the cause from the grep: no `super().validate()` call turned up. I didn't read their `validate` bodies in full.\n\nIf the method were removed or renamed, those four call sites and the base call would raise `AttributeError`. If its skip rules changed, all five paths would change with it.\n\n**Tables and rows**\n- It returns immediately when `docstatus >= 2`, so cancellation is never blocked (`stock_controller.py:1681`).\n- It checks the `items`, `packed_items` and `supplied_items` tables (`:1684`).\n- It skips rows where `is_service_item_row` is true: the row has an `item_code` and the Item is not a stock item (`:1699`, `:1702-1704`).\n- Other child tables are not checked.\n\n**Which dimensions count as mandatory**\n`get_mandatory_inventory_dimensions` (`erpnext/erpnext/stock/doctype/inventory_dimension/inventory_dimension.py:433-452`) selects dimensions that are either:\n- `reqd`, or\n- set with a `mandatory_depends_on_backend` expression.\n\nIt only considers dimensions whose `document_type` equals the child doctype, or that have `apply_to_all_doctypes`.\n\n**Required fields and conditions**\nThese come from `get_mandatory_dimension_fields` (`inventory_dimension.py:455-524`). Each field is checked only when the row lacks a value and its condition evaluates true (`stock_controller.py:1706-1720`).\n- **Primary field (`source_fieldname`):**\n  - Stock Entry Detail: when `doc.s_warehouse` is set.\n  - Subcontracting Receipt Supplied Item: when `doc.reference_name` is set.\n  - Packed Item: when `doc.parent_detail_docname` is set and the parent is a Delivery Note, Sales Invoice or POS Invoice.\n  - Any other child doctype: always required when `reqd` is set.\n  - If the dimension is not `reqd`, it is required when its backend expression is true.\n- **`rejected_<field>`:** on Purchase Invoice Item and Purchase Receipt Item, when `doc.rejected_qty > 0`. Under a backend condition, that condition must also be true.\n- **Transfer field:** only on Stock Entry Detail, Sales Invoice Item, Delivery Note Item, Purchase Invoice Item and Purchase Receipt Item.\n  - Stock Entry Detail: `to_<field>` when `doc.t_warehouse` is set.\n  - Purchase rows: `from_<field>` when `parent.is_internal_supplier == 1`.\n  - Sales Invoice Item and Delivery Note Item: `to_<field>` when `parent.is_internal_customer == 1`.\n  - If the dimension is not `reqd`, the backend condition must also hold.\n\n**Why the generated custom fields don't catch it**\nThe dimension's custom fields are deliberately created without `reqd` (`inventory_dimension.py:214-217`). The patch `erpnext/erpnext/patches/v16_0/remove_mandatory_from_inv_dimension_fields.py` clears the old `reqd` and `mandatory_depends_on` values from existing fields. A missing value therefore passes field-level validation. Only this method rejects it, and it can skip service rows and cancellations, which a static `reqd` can't.\n\n**Not established**\nI didn't check which other doctypes inherit `StockController.validate` unchanged.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/controllers/stock_controller.py\", \"erpnext/erpnext/stock/doctype/inventory_dimension/inventory_dimension.py\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\", \"erpnext/erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py\", \"erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py\", \"erpnext/erpnext/assets/doctype/asset_capitalization/asset_capitalization.py\", \"erpnext/erpnext/patches/v16_0/remove_mandatory_from_inv_dimension_fields.py\"]}\n```",
+  "maxCalls": 14,
+  "hookNudges": 5,
+  "hookDenials": 0
+}

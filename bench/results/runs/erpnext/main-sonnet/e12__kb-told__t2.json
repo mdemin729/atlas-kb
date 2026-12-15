@@ -1,0 +1,63 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "e12",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:36:52.704Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1083979,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1707,
+      "output": 30,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018570000000000001
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3163,
+      "cacheRead": 73662,
+      "cacheWrite": 17298,
+      "costUsd": 0.1082122
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 23344,
+  "durationMs": 22579,
+  "durationApiMs": 22816,
+  "numTurns": 7,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read the class and its only caller. I'm writing up the answer now.\n\n**Caller (`SerialBatchBundle(...)`, run from `StockLedgerEntry.on_submit`)**\n- The class is skipped in three cases:\n  - a test run with `frappe.flags.ignore_serial_batch_bundle_validation` set (`erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py:302`);\n  - an Adjustment Entry with no bundle (`:306-307`);\n  - an entry with `via_landed_cost_voucher` (`:309-315`).\n- I did not check how `is_adjustment_entry` is set.\n\n**Own creation (`erpnext/stock/serial_batch_bundle.py`)**\n- Serial items (`process_serial_no`, `:116-124`): if the entry is not cancelled and has no bundle, it calls `make_serial_batch_no_bundle`. This is unconditional on settings.\n  - `validate_item` (`:312-350`) then throws unless the item has a `serial_no_series` (inward) or Stock Settings `auto_create_serial_and_batch_bundle_for_outward` is on (outward).\n  - If a bundle already exists, only `validate_item_and_warehouse` runs.\n- Batch items (`process_batch_no`, `:445-463`): it creates a bundle only for a non-cancelled entry with no bundle, and only if one of these holds:\n  - the item has `create_new_batch` and the quantity is inward;\n  - `auto_create_serial_and_batch_bundle_for_outward` is on and the quantity is outward;\n  - the quantity is inward and `get_transit_package()` finds a bundle.\n- Inward batch creation also needs the item's `batch_number_series` or Stock Settings `naming_series_prefix` (`:325-335`).\n\n**Two copy cases (`:176-197`)**\n- Inward quantity on a Delivery Note or Sales Invoice with a transit package. That is the voucher's non-cancelled outward bundle for the same row and item (`:140-156`).\n- Inward quantity on a Stock Entry whose purpose is Material Transfer, Send to Subcontractor or Material Transfer for Manufacture. It copies the Stock Entry Detail's bundle.\n- Both copy through `make_bundle_for_material_transfer` (`:158-174`). The copy is submitted, and its name is written to the ledger entry.\n\n**Outward picking (`get_entries_held_by_voucher`, `:222-258`)**\n- It leaves out serial numbers, and batch quantities per batch and warehouse, already held by draft outward bundles on the same voucher's item rows and Packed Item rows for the same item. These are passed to `SerialBatchCreation` as `ignore_serial_nos` and `already_picked_batches`.\n\n**Write-back (`set_serial_and_batch_bundle`, `:352-409`)**\n- On the ledger entry: `serial_and_batch_bundle` and `auto_created_serial_and_batch_bundle=1`.\n- On the voucher row (or the Packed Item row for packed items):\n  - the bundle name goes into `serial_and_batch_bundle`, or `rejected_serial_and_batch_bundle` for a rejected entry;\n  - for an outward Material Transfer it also sets `basic_rate` and `valuation_rate`, adding the additional and landed-cost amounts per transfer quantity;\n  - unless Stock Settings `do_not_update_serial_batch_on_creation_of_auto_bundle` is set, it also writes `serial_no` (the joined serials) or, when there is a single batch entry, `batch_no`.\n\n**Before submitting a draft (`post_process`, `:518-540`; `submit_serial_and_batch_bundle`, `:585-593`)**\n- It sets the bundle's `voucher_detail_no` from the ledger entry if they differ.\n- `validate_actual_qty` throws if the bundle's type of transaction (Inward or Outward) doesn't match the sign of `actual_qty`, or if `total_qty` differs from `actual_qty`.\n- It then submits with `ignore_voucher_validation`.\n- If any bundle entries are still draft after that and the entry is not cancelled, it throws.\n\n**Serial status (`:595-647`; `get_serial_no_status`, `:43-54`; `get_status_for_serial_nos`, `:57-72`)**\n- Inward entries set the serial number to Active, with the warehouse.\n- Outward entries clear the warehouse and set a status:\n  - Delivered by default;\n  - Inactive for Purchase Receipt and Purchase Invoice;\n  - Consumed for consuming Stock Entry purposes;\n  - Inactive for Stock Entry Disassemble and Material Receipt.\n- Delivered also sets the customer (Delivery Note and Sales Invoice) and the warranty dates.\n- On cancellation, Purchase Receipt, Purchase Invoice, Stock Reconciliation and Consumed entries go back to Inactive.\n- I did not trace the `CONSUMED_SERIAL_NO_STOCK_ENTRY_PURPOSES` list (only partly visible) or `update_serial_no_status_for_stock_reco`.\n\n**Cancellation (`:92-93`, `:487-516`, `:552-561`)**\n- It creates nothing and runs no validation.\n- `delink_serial_and_batch_bundle` blanks the row's `serial_and_batch_bundle` (and the rejected one), and the Packed Item rows for a Delivery Note.\n- It marks all bundles and entries for the voucher `is_cancelled=1`, then calls `validate_serial_and_batch_inventory`.\n- `cancel_serial_and_batch_bundle` then cancels the bundle if it is submitted.\n- Two cases are exempt from delinking and cancelling (`is_pos_or_asset_repair_transaction`, `:563-583`):\n  - a Sales Invoice whose bundle belongs to a POS Invoice or whose `is_consolidated` is set;\n  - a Stock Entry whose bundle belongs to an Asset Repair.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/serial_batch_bundle.py\", \"erpnext/erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py\"]}\n```"
+}

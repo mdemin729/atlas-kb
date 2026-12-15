@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g02",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:20:59.085Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1226399,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1667,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001797
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2579,
+      "cacheRead": 51742,
+      "cacheWrite": 22870,
+      "costUsd": 0.1224602
+    }
+  },
+  "firstCallCacheRead": 7207,
+  "wallMs": 20143,
+  "durationMs": 19403,
+  "durationApiMs": 19687,
+  "numTurns": 7,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Glob": 1,
+    "Grep": 3,
+    "Read": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Serialisation and save blocking today**\n\n1. **Global DB check at submit.** `TransactionDeletionRecord.before_submit` queries for any submitted record with status Running or Queued. If it finds one, it throws, whatever the company (`erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py:278-288`). `start_deletion_tasks` (the retry path) calls `before_submit` again at `:716`. This is the check that stops two companies running at once.\n2. **Global DB check at request creation.** `is_deletion_doc_running` is whitelisted and wrapped in `request_cache`. It ignores its `company` argument and looks for any submitted Running or Queued record (`:1290-1311`). `create_transaction_deletion_request` calls it (`erpnext/setup/doctype/company/company.py:1211-1220`), and `company.js:211` calls it from the client.\n3. **Per-doctype Redis block on save.** `check_for_running_deletion_job` is registered as a `doc_events[\"*\"][\"validate\"]` hook (`erpnext/hooks.py:430-433`). It reads the cache key `deletion_running_doctype:<doctype>` and throws if the key is set (`:1314-1332`). It skips `LEDGER_ENTRY_DOCTYPES` and `PROTECTED_CORE_DOCTYPES`. The key holds only the record name and has no company dimension, so every company's documents of that doctype are blocked. `doc.company` is never examined.\n\n**When the markers are set and cleared**\n- `_start_deletion_tasks` runs on submit and on retry. It sets status to Running (`:722-726`). `_set_deletion_cache` then writes one key per row in `doctypes_to_delete`, with a 4-hour TTL (`DELETION_CACHE_TTL`, `:23`; `:317-324`).\n- `_clear_deletion_cache` deletes a key only if its value equals this record's name (`:326-331`). It runs on cancel (`:313-315`), on a task failure (`:664`, or `:656` when `process_in_single_transaction` is set) and at the end of `delete_bins` (`:786`).\n- The TTL is a hard cap. A deletion that runs past 4 hours stops blocking saves while it is still running.\n- On submit the status is set to Queued (`:309-311`) and the cache is not set until Running. In that window the DB checks apply but the save hook does not.\n\n**Chaining and overlap protection**\n- `task_to_internal_method_map` fixes the order (`:150-158`): leads and addresses, reset company values, clear notifications, initialise summary table, delete transactions, delete bins.\n- Each step ends by calling `enqueue_task(next)`. `delete_company_transactions` re-enqueues itself until no Details row has `done=0` (`:993-1003`).\n- `enqueue_task` first calls `validate_running_task_for_doc` (`:678-690`). That check looks for enqueued RQ jobs named `<name>_<method>` for all later tasks, using `is_job_enqueued`.\n- The job is enqueued on the `long` queue with `job_id=<name>_<method>` and `enqueue_after_commit=True` (`:637-646`). With `process_in_single_transaction` it runs inline instead.\n- Each step calls `validate_doc_status`, which requires status Running.\n\n**Steps that act beyond the one company**\n- `delete_company_transactions` uses `frappe.db.count(doctype)` and `frappe.get_all(...)` with no filter when a row has no `company_field`. This deletes across all companies (`:941-959`).\n- `delete_notifications` calls `clear_notifications()`, which is not company-scoped (`:669`).\n- `delete_bins` recalculates and removes Bins per warehouse of the company. It reads `Bin` and `Stock Ledger Entry` rows for those warehouses (`:762-782`).\n- `recalculate_batch_quantities` updates `Batch.batch_qty` from all non-cancelled SLE and bundle entries for those batches. A batch used by another company is recalculated too (`:1093-1125`).\n- Lead cleanup runs `qb.update(customer)` on `lead_name` for the company's leads (`:802-803`).\n- `delete_lead_linked_records` deletes shared Dynamic Link rows for those leads.\n- The comments, versions, communications and ToDo cleanups are keyed on the deleted document names, so they only reach those documents.\n\n**To allow two companies in parallel, change at least these:**\n- Scope the `before_submit` and `is_deletion_doc_running` checks by company.\n- Add the company to the Redis key.\n- Make the validate hook compare `doc.company` with the deleting company.\n\nI did not trace other callers of these functions beyond the ones above. I also did not check the `status_updater.py:180` entry for Transaction Deletion Record.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\",\"erpnext/hooks.py\",\"erpnext/setup/doctype/company/company.py\",\"erpnext/setup/doctype/company/company.js\"]}\n```"
+}

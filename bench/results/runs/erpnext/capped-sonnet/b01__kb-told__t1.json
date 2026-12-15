@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b01",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:39:35.507Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.23163319999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1754,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018590000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 22,
+      "output": 5562,
+      "cacheRead": 262073,
+      "cacheWrite": 37394,
+      "costUsd": 0.2314473
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 38291,
+  "durationMs": 37725,
+  "durationApiMs": 36931,
+  "numTurns": 21,
+  "modelCalls": 11,
+  "toolCalls": {
+    "Grep": 13,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Shared helper.** `is_negative_stock_allowed(*, item_code)` at `erpnext/erpnext/stock/stock_ledger.py:3599` is the only place that combines the global flag (`Stock Settings.allow_negative_stock`) with the Item flag. It takes no warehouse argument. You would add a `warehouse` parameter here and read `Warehouse.allow_negative_stock`. Then every caller below has to pass the warehouse.\n\n**Ledger-level checks, in `erpnext/erpnext/stock/stock_ledger.py`**\n- **The entry being posted.** `update_entries_after.set_item_settings` (l.886–892) sets `self.allow_negative_stock` to `force_negative_stock or is_negative_stock_allowed(item_code=...)`. The `force_negative_stock` value is the `allow_negative_stock` argument passed down from `make_sl_entries`. `process_sle` (l.1542) reads that value and calls `validate_negative_stock` (l.1914). That method records an exception when the resulting balance is below zero. The warehouse is available on `sle.warehouse`, but `set_item_settings` only receives `item_code`.\n- **Later entries the new one shifts.** `update_qty_in_future_sle` (l.3160, which calls l.3224) calls `validate_negative_qty_in_future_sle` (l.3414). Its gate at l.3423 is `allow_negative_stock or is_negative_stock_allowed(item_code=args.item_code)`. If the gate passes, the function returns early. Otherwise it uses `get_future_sle_with_negative_qty` (l.3489) and `get_future_sle_with_negative_batch_qty` (l.3511).\n- **Reserved stock.** `is_reserved_stock_drawn` (l.3469) reads `Stock Settings.allow_negative_stock` directly. It needs the same warehouse-aware change.\n- **Batch checks.** These use a separate flag, `allow_negative_stock_for_batch`, in `erpnext/erpnext/stock/doctype/serial_and_batch_bundle/serial_and_batch_bundle.py:2890` and :885. I would leave them alone unless the requirement covers batches.\n\n**Voucher-level checks**\n- `Stock Entry.set_actual_qty` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:1988`) uses the helper per item row. It already has the warehouse on the row, so it only needs to pass it.\n- `Stock Reconciliation.update_stock_ledger` (`stock_reconciliation.py:1069–1074`) and `make_sle_on_cancel` (l.1242–1245) read the global setting directly with `frappe.db.get_single_value`. They would have to change.\n\n**Reposting**\n- `erpnext/erpnext/stock/stock_balance.py:13–41` (`repost`) temporarily sets the global flag to 1 with `set_single_value`. The `repost_stock` and `repost_actual_qty` functions further down pass `allow_negative_stock` as a force flag.\n- `erpnext/erpnext/stock/doctype/item/item.py:877–902` does the same temporary override of the global flag.\n- Both overrides keep working as a \"force\" mechanism, but they bypass any per-warehouse flag. I did not trace the Repost Item Valuation doctype itself.\n\n**Point of sale**\n- `POS Invoice.validate_stock_availablility` (`erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py:415`) reads the global flag directly.\n- `is_negative_stock_allowed_in_pos` (l.1046–1050) also reads the global flag directly, then calls the helper. `get_stock_availability` (l.967–1000) calls `is_negative_stock_allowed_in_pos`.\n- The Item-only check at l.1131–1137 reads `Item.allow_negative_stock`.\n- `erpnext/erpnext/selling/page/point_of_sale/pos_controller.js:129–130` reads the global flag in the browser. It sets `this.allow_negative_stock`, which is checked at l.713 and l.759.\n- `erpnext/erpnext/selling/page/point_of_sale/point_of_sale.py:59` and :241 consume the result of `get_stock_availability`, so they only need the new flag passed through.\n\nI did not check validators outside the files above. Other doctypes and reports may also read the global setting.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/stock_ledger.py\", \"erpnext/erpnext/stock/stock_balance.py\", \"erpnext/erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\", \"erpnext/erpnext/stock/doctype/item/item.py\", \"erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py\", \"erpnext/erpnext/selling/page/point_of_sale/pos_controller.js\", \"erpnext/erpnext/selling/page/point_of_sale/point_of_sale.py\"]}\n```",
+  "maxCalls": 14
+}

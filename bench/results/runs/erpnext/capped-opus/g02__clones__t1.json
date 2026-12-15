@@ -1,0 +1,55 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "g02",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:39:07.114Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2602544,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1684,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001824
+    },
+    "claude-opus-5-5": {
+      "input": 10,
+      "output": 2625,
+      "cacheRead": 69820,
+      "cacheWrite": 24196,
+      "costUsd": 0.26007199999999997
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 25560,
+  "durationMs": 24885,
+  "durationApiMs": 24977,
+  "numTurns": 8,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 2,
+    "Glob": 1,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today, deletions are serialised globally, but saves are blocked per doctype, so neither is per company. All of it lives in `erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py`.\n\n**Serialisation (global, stored in the database)**\n- `before_submit` refuses to start if any submitted record has status `Running`/`Queued` (`:278-288`). The retry path `start_deletion_tasks` calls it again (`:716`).\n- `is_deletion_doc_running` runs the same database query and ignores its `company` argument (`:1290-1311`). It is called from `company.py:1220` and `company.js:211`.\n- Status is set to `Queued` in `on_submit` (`:310`) and `Running` in `_start_deletion_tasks` (`:724`). It becomes `Completed` in `delete_bins` (`:784`), `Failed` in `execute_task` (`:663`), or `Cancelled` in `on_cancel` and `on_discard` (`:313`, `:162`).\n\n**Save blocking (per doctype, stored in Redis)**\n- The `*` `validate` hook (`hooks.py:433`) calls `check_for_running_deletion_job` (`:1314-1332`). It throws if the key `deletion_running_doctype:<doctype>` exists, whatever company the document belongs to. Ledger and protected doctypes are skipped.\n- `_set_deletion_cache` sets one key per `doctypes_to_delete` row, with value = record name and TTL `DELETION_CACHE_TTL` of 4h (`:23`, `:317-324`). This happens when the deletion starts (`:725`).\n- `_clear_deletion_cache` deletes a key only if it still holds this record's name (`:326-331`). It runs on completion (`:786`), failure (`:656`, `:664`) and cancel (`:315`).\n- With two runs, overlapping doctypes would overwrite each other's keys, so the first run to finish leaves the other unprotected. A run longer than 4h also loses its keys.\n\n**Chaining and overlap protection**\n- The steps run in the fixed order of `task_to_internal_method_map` (`:150-159`). Each step calls `enqueue_task` for the next one. `Delete Transactions` re-enqueues itself in batches of 5000 (`:999`).\n- Jobs go to the `long` queue with `job_id = f\"{name}_{method}\"` (`:257-260`, `:637-646`).\n- `validate_running_task_for_doc` throws only if a later step's job for the same record is already enqueued (`:629-630`, `:678-690`). Nothing guards across records.\n- Each step requires `status == \"Running\"` (`:692-698`) and is skipped unless its status field is still `Pending`.\n- With `process_in_single_transaction` set, the steps run synchronously instead (`:634-635`).\n\n**Steps that reach beyond the one company**\n- `clear_notifications()` is site-wide (`:669`).\n- Rows without `company_field` (possible through CSV import) count and delete every row of that doctype (`:942`, `:954-959`).\n- `delete_lead_linked_records` deletes shared `Address`/`Contact`/`Dynamic Link` rows and clears `Customer.lead_name`; `Customer` is not company-scoped (`:797-849`).\n- `recalculate_batch_quantities` rewrites `Batch.batch_qty` from all companies' stock ledger entries (`:1093-1125`).\n\nI could not confirm that `delete_bins` stays within the company: it only touches warehouses of `self.company` (`:762`), but `get_bin` and the Bin recalculation code were not checked.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/setup/doctype/company/company.py\", \"erpnext/erpnext/setup/doctype/company/company.js\"]}\n```",
+  "maxCalls": 14
+}

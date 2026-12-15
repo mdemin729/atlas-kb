@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "d01",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:18:51.377Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1397281,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1723,
+      "output": 20,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001823
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4368,
+      "cacheRead": 123778,
+      "cacheWrite": 20865,
+      "costUsd": 0.1395458
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 31435,
+  "durationMs": 27573,
+  "durationApiMs": 27621,
+  "numTurns": 19,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 15
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today the basis is resolved in two layers. A BOM-level `backflush_based_on` overrides the global setting `Manufacturing Settings.backflush_raw_materials_based_on`. Nothing reads a Work Order field. I did not check whether Work Order or BOM have a `backflush_based_on` field in their doctype JSON.\n\n**Server resolvers to change**\n- `erpnext/erpnext/manufacturing/doctype/bom/bom.py:2715` – `get_backflush_based_on(bom_no)` returns the BOM value, else the global setting. It takes only a BOM, so it needs a Work Order argument, with the Work Order checked first.\n- `erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:4571` – `StockEntry.get_backflush_based_on()` wraps it using `self.bom_no`. It should check `self.work_order` / `pro_doc` first.\n- `stock_entry.py:4387-4392` – `get_items()` re-resolves the basis inline, using the global setting and then `self.get_backflush_based_on()` only when a `bom_no` is set. Route it through the new resolver.\n- `erpnext/erpnext/stock/doctype/stock_entry_type/stock_entry_type.py:129-135` – `add_raw_materials()` repeats the same global-then-BOM lookup for job-card entries. It also needs the Work Order override.\n- `erpnext/erpnext/manufacturing/doctype/work_order/work_order.py:192,205-207` – `onload` sets `__onload.backflush_raw_materials_based_on` from the global setting, then overrides it from the BOM.\n\n**What each decides**\n- **Materials pulled** (`stock_entry.py:4403-4439`):\n  - Material Transfer for Manufacture calls `get_pending_raw_materials(backflush_based_on)`, which also uses the basis at `:5487` and `:5545`.\n  - Manufacture or Material Consumption for Manufacture, with no `skip_transfer`, on \"Material Transferred for Manufacture\" calls `add_transfered_raw_materials_in_items()`.\n  - Manufacture or Material Consumption for Manufacture on \"BOM\", with `material_consumption` on, calls `get_unconsumed_raw_materials()`.\n  - Everything else calls `get_bom_raw_materials()`.\n- **Validations skipped:**\n  - `consumes_transferred_materials()` (`:2065`) is true when the basis is \"Material Transferred for Manufacture\". The per-BOM component quantity check (`validate_components_quantities_per_bom`) then returns early at `:2039`.\n  - `_validate_no_excess_transfer()` (`:2074`) returns early on that same basis, so the excess-transfer check applies only to the other basis.\n  - `stock_entry_type.py:138,147` uses a non-\"BOM\" basis to load transferred serial/batches and to compute transferred minus consumed quantities.\n- **Reserved stock:** `set_serial_batch_from_reserved_entry` (`stock_entry.py:4495-4504`) returns early when the Work Order has `reserve_stock`, the purpose is not Material Transfer for Manufacture, the basis is not \"BOM\", and `skip_transfer` is off. In that case reserved entries are not applied.\n- **Settings form:** `manufacturing_settings.py:76-78` (`reset_values`, run from `before_save`) sets `validate_components_quantities_per_bom` to 0 when the basis is not \"BOM\". The `.js` only holds a tour description (`manufacturing_settings.js:24`). Per-Work-Order overrides make this global flag only partly meaningful, because it is only read at `stock_entry.py:2036`.\n\n**Work Order form** (`erpnext/erpnext/manufacturing/doctype/work_order/work_order.js`)\n- `:212` shows the \"Create > BOM\" button on completed orders when the onload basis is \"Material Transferred for Manufacture\".\n- `:932-936` passes the onload basis into `make_consumption_se` (`:1356`). That function sets the maximum consumption quantity to transferred minus produced for that basis, and to qty minus produced otherwise.\n- Both rely on `__onload`, so changing `onload` in `work_order.py` covers them.\n\n**Subcontracting does not use this basis**\n- `erpnext/erpnext/controllers/subcontracting_controller.py:697-705` reads Buying Settings `backflush_raw_materials_of_subcontract_based_on`.\n- For a Subcontracting Order it uses that setting. Otherwise it is fixed to \"Material Transferred for Subcontract\".\n- `stock_entry.py:2970-2979` (`validate_subcontract_order`) uses the same Buying Settings field. A Work Order override would not affect these paths.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\", \"erpnext/erpnext/stock/doctype/stock_entry_type/stock_entry_type.py\", \"erpnext/erpnext/manufacturing/doctype/work_order/work_order.py\", \"erpnext/erpnext/manufacturing/doctype/work_order/work_order.js\", \"erpnext/erpnext/manufacturing/doctype/manufacturing_settings/manufacturing_settings.py\", \"erpnext/erpnext/manufacturing/doctype/manufacturing_settings/manufacturing_settings.js\", \"erpnext/erpnext/controllers/subcontracting_controller.py\"]}\n```"
+}

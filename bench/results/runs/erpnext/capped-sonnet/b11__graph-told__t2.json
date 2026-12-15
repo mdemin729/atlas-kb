@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b11",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:58:53.343Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0791385,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1771,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018960000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2980,
+      "cacheRead": 41649,
+      "cacheWrite": 11242,
+      "costUsd": 0.0789489
+    }
+  },
+  "firstCallCacheRead": 8033,
+  "wallMs": 23787,
+  "durationMs": 19883,
+  "durationApiMs": 20127,
+  "numTurns": 10,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today's allocation is by `basic_amount` (value), and only finished rows take a share. Only `get_additional_cost_allocation` needs a new rule. The other places must stay consistent with it. I did not trace `get_basic_rate_for_manufactured_item` or `get_basic_rate_for_repacked_items` in full, and I did not run any of this.\n\n**Which rows share the cost, and in what proportion**\n- `StockEntry.get_additional_cost_allocation` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:2740-2750`) makes the decision.\n  - For Repack and Manufacture it picks only rows with `is_finished_item`. Scrap rows (`secondary_item_type`) are excluded.\n  - It uses `basic_amount` as the basis. It falls back to `transfer_qty` only when the total basic amount is 0.\n  - For your change, include the secondary rows (those with `t_warehouse` and no `s_warehouse`) and always return `\"transfer_qty\"`.\n- `get_additional_cost_split` (`stock_entry.py:2712-2729`) turns that basis into weights, then calls `split_by_weights` for each expense account. It needs no logic change. It does assume the first row's `precision(\"additional_cost\")` is representative.\n\n**How the share reaches amount and rate**\n- `distribute_additional_costs` (`stock_entry.py:2699-2710`) zeroes `additional_cost` on every row. It then writes each row's share from the split. It also sets `total_additional_costs`. It is called from `calculate_rate_and_amount` (around line 2227).\n- `update_valuation_rate` (`stock_entry.py:2752-2765`) sets `amount = basic_amount + additional_cost + landed_cost_voucher_amount`. It sets `valuation_rate = basic_rate + (additional_cost + landed cost) / transfer_qty`. Scrap rows get a valuation rate through this path once they carry `additional_cost`.\n- The basic-rate code in `set_basic_rate` (`stock_entry.py:2271-2291`) also encodes who shares. A zero-valued finished good (`allow_zero_valuation_rate`) takes no share. Manufacture and Repack call `get_basic_rate_for_manufactured_item` and `get_basic_rate_for_repacked_items`. Those pass `get_finished_items_qty()`, which counts finished rows only. Check them so the cost is not counted twice on rows that now take a share.\n\n**GL entries**\n- `StockEntry.get_gl_entries` (`stock_entry.py:3503-3530`) reads `get_additional_cost_split()` and posts per-row, per-account amounts. It follows the new split automatically. Check that scrap rows reach the posting loop.\n\n**Repost**\n- `StockEntry.calculate_rate_and_amount` is called with `reset_outgoing_rate=False` from `recalculate_amounts_in_stock_entry` (`erpnext/erpnext/stock/stock_ledger.py:2279-2299`). That reruns the distribution and persists the rows. The condition at lines 2290-2294 covers Manufacture and Repack, so scrap rows are saved.\n- `get_incoming_outgoing_rate_from_transaction` (`stock_ledger.py:2095-2100`) reads the row's `valuation_rate`.\n- `get_produced_row_rate` (`stock_ledger.py:2002-2046`) gives finished goods their rate on repost.\n  - Non-absorber rows use `amount / actual_qty`.\n  - The largest finished good (the \"absorber\") gets consumed value + `total_additional_costs` + landed cost − other outputs.\n  - It treats every output (`outputs`) as taking a share, but only finished rows can be the absorber. Any scrap row with `amount` set is subtracted as an \"other output\".\n  - Its early return `if not row or not absorber or any set_basic_rate_manually` also needs checking against the new rule.\n\n**Where a work-order Manufacture entry's additional cost rows come from**\n- `StockEntry.get_items` (the call near `stock_entry.py:4481`) calls `add_additional_cost(self, work_order)`.\n- `add_additional_cost` (`erpnext/erpnext/manufacturing/doctype/bom/bom.py:2019-2028`) resets `additional_costs`. It then calls `add_non_stock_items_cost` (`bom.py:2031`) and `add_operations_cost`. The second one is unread, but it is the source of the operation costs.\n- Those functions only produce the total cost. They need no change for the by-quantity rule.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\"]}\n```",
+  "maxCalls": 14
+}

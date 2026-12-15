@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "e12",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:47:32.670Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.09526970000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1780,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001915
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3192,
+      "cacheRead": 70902,
+      "cacheWrite": 14011,
+      "costUsd": 0.0950782
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 22912,
+  "durationMs": 22011,
+  "durationApiMs": 22200,
+  "numTurns": 8,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read the class and its caller, so I'm writing up the answer now.\n\n**Entry point.** `SLE.on_submit` builds `SerialBatchBundle` (`erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py:298-310`). It skips the class in three cases:\n- In tests when `frappe.flags.ignore_serial_batch_bundle_validation` is set.\n- When `is_adjustment_entry` is true and the entry has no bundle.\n- When `via_landed_cost_voucher` is set.\n\nThe class itself (`erpnext/stock/serial_batch_bundle.py:85`) does nothing for items that are neither serial nor batch (`:97-101`). Serial takes precedence over batch.\n\n**Creating a bundle.**\n- **Serial items** (`:116-124`): it calls `make_serial_batch_no_bundle` when the entry isn't cancelled and has no bundle. There is no setting check at that point. `validate_item` (`:312-350`) then throws unless the following hold:\n  - Inward: the item has `serial_no_series`.\n  - Outward: Stock Settings `auto_create_serial_and_batch_bundle_for_outward` is enabled.\n- **Batch items** (`:445-461`): the entry must be uncancelled and have no bundle. It also needs one of these:\n  - `create_new_batch` on the item and `actual_qty > 0`.\n  - `auto_create_serial_and_batch_bundle_for_outward` and `actual_qty < 0`.\n  - An inward entry with a transit package.\n  - Otherwise it only runs `validate_item_and_warehouse` (`:465-485`).\n  - `validate_item` also requires inward batch items to have `batch_number_series` or the Stock Settings `naming_series_prefix`.\n\n**Two copy cases** (`:176-197`). In both, `make_bundle_for_material_transfer` makes a new submitted bundle, and the SLE is updated with `db_set`:\n1. An inward entry on a Delivery Note or Sales Invoice copies the bundle of the same row's outward SLE (`get_transit_package`, `:140-156`).\n2. An inward Stock Entry whose purpose is Material Transfer, Send to Subcontractor or Material Transfer for Manufacture copies the bundle on the Stock Entry Detail row.\n\n**Picking for outward entries.** `SerialBatchCreation` gets `get_entries_held_by_voucher` (`:222-242`). It leaves out serial numbers and batch quantities already held by draft Outward bundles on the same voucher. It looks at the voucher's child rows and Packed Item rows, and passes them as `ignore_serial_nos` and `already_picked_batches`.\n\n**Write-back** (`set_serial_and_batch_bundle`, `:352-409`):\n- On the SLE it sets `serial_and_batch_bundle` and `auto_created_serial_and_batch_bundle=1`.\n- Rejected bundles go to `rejected_serial_and_batch_bundle` on the row.\n- Otherwise it sets `serial_and_batch_bundle` on the voucher row, or on the Packed Item row for packed entries.\n- For an outward Stock Entry transfer it also sets `basic_rate` and `valuation_rate`.\n- Unless `do_not_update_serial_batch_on_creation_of_auto_bundle` is set, it also writes `serial_no`, or `batch_no` when there is a single batch entry.\n\n**Before submitting a draft** (`post_process` `:518-540`, `submit_serial_and_batch_bundle` `:585-593`):\n- It copies `voucher_detail_no` onto the bundle.\n- `validate_actual_qty` (`:273-310`) requires the bundle's type to match the sign of the SLE quantity, and `total_qty` to equal `actual_qty`.\n- It then submits with `ignore_voucher_validation`.\n- Afterwards it throws if any entry is still in draft, unless the SLE is cancelled.\n\n**Serial status** (`:595-640`, `:43-82`):\n- Inward entries get `Active` and the SLE's warehouse.\n- Outward entries clear the warehouse and set the status below.\n- Outward on a Purchase Receipt or Purchase Invoice: `Inactive`.\n- Other outward entries: `Delivered`.\n- Outward Stock Entry with purpose Manufacture, Material Issue, Repack or Material Consumption for Manufacture: `Consumed`.\n- Outward Stock Entry with purpose Disassemble or Material Receipt: `Inactive`.\n- Sales Invoice and Delivery Note outward entries also set the customer.\n\n**Cancellation** (`:92-93`, `:487-516`, `:552-561`):\n- `delink_serial_and_batch_bundle` clears the row's bundle fields.\n- It also clears the Packed Item rows, but the check is `child_doctype == \"Delivery Note\"`, which is never true because the child doctype is \"Delivery Note Item\". I think that's a latent bug.\n- It marks the voucher's bundles and entries `is_cancelled`, then runs `validate_serial_and_batch_inventory`.\n- `cancel_serial_and_batch_bundle` cancels the bundle if it is submitted.\n- Both steps are skipped for a Sales Invoice whose bundle belongs to a POS Invoice or that is consolidated (`is_consolidated`). They are also skipped for a Stock Entry whose bundle belongs to an Asset Repair (`:563-583`).\n\nI did not trace `SerialBatchCreation` internals beyond the parameters it receives.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/serial_batch_bundle.py\",\"erpnext/erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py\"]}\n```",
+  "maxCalls": 14
+}

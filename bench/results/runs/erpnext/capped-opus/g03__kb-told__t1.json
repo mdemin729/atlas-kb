@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "g03",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:55:39.442Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2673994,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1759,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001904
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 4152,
+      "cacheRead": 103045,
+      "cacheWrite": 20438,
+      "costUsd": 0.267209
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 35634,
+  "durationMs": 35035,
+  "durationApiMs": 35254,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "At this commit, `evaluate_rule` treats description conditions as OR: one passing condition matches the rule. A rule with no description conditions never matches. Editing a rule triggers no re-evaluation.\n\n**Where a rule is matched, and how**\n\n`BankTransactionRule.evaluate_rule` (`erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py:181-227`) checks, in order:\n- **Company:** the rule's company must equal the transaction's.\n- **Type:** a \"Withdrawal\" rule fails if `withdrawal == 0`; a \"Deposit\" rule fails if `deposit == 0`.\n- **Amount:** `withdrawal or deposit` must lie within `min_amount`/`max_amount`.\n- **Description:** it loops over `description_rules` and returns `True` on the first condition that passes (Contains / Starts With / Ends With, all lowercased; or Regex via `matches_description_regex`, case-insensitive, 0.1 s timeout, a timeout counts as no match). After the loop it returns `False`.\n\nTo get the behaviour you want, return `False` on any failing condition. Return `True` after the loop, including when there are no conditions.\n\n**What runs the evaluation, and on which transactions**\n\n`_run_rule_evaluation` (`:275-327`) loads every rule in `priority asc` order, across all companies. It then fetches Bank Transactions with `status=\"Unreconciled\"`, `docstatus=1`, and `is_rule_evaluated=0` unless `force_evaluate` is set. The first matching rule wins. It writes `is_rule_evaluated=1` and `matched_transaction_rule` (or `None`) for every transaction it fetched.\n\nIt is reached from three places:\n- the whitelisted `run_rule_evaluation`, which enqueues a deduplicated job;\n- `scheduler_run_rule_evaluation` (`hooks.py:565`, hourly_maintenance), gated by the Accounts Settings flag `automatically_run_rules_on_unreconciled_transactions`;\n- the end of a bank statement import (`bank_statement_import_log.py:567-569`).\n\nThe rule doctype has no `on_update`. Only `on_trash` (`:158`) clears `matched_transaction_rule`, and it leaves `is_rule_evaluated` at 1. So after an edit, nothing is re-evaluated unless someone presses \"Run\" with force (`banking/src/components/features/Settings/Rules/RuleList.tsx:49-55`).\n\nFor the edit case, add an `on_update` that resets `is_rule_evaluated=0` on the company's unreconciled transactions, then enqueue `run_rule_evaluation`. It should cover all of them, not only those matched to this rule: every unreconciled transaction was tested against the rule unless a higher-priority rule matched it first.\n\n**How the result is stored and shown**\n\nThe result lives in two Bank Transaction fields, `is_rule_evaluated` and `matched_transaction_rule` (`bank_transaction.json:264-277`, `allow_on_submit`). `get_bank_transactions` returns `matched_transaction_rule` (`bank_reconciliation_tool.py:97`).\n\nIn the reconciliation app (`banking/src/components/features/BankReconciliation/MatchAndReconcile.tsx`), the field is shown as a badge (`:366`) and drives `RuleAction` (`:604-609`). `RuleAction` fetches the rule with `useGetRuleForTransaction` (`utils.ts:363`) and offers the action matching `classify_as`.\n\n**How a multi-account Bank Entry pre-fills the journal**\n\nIn `BankEntryModalContent.tsx:195-237`, each row except the last evaluates its `debit`/`credit` formula with `evaluateAmountFormula(expr, unallocated_amount)` (`banking/src/lib/amountFormula.ts`, using safe-expr-eval). The last row takes the balancing difference, unless an earlier row had neither debit nor credit.\n\n**Pieces that must stay consistent**\n\n- Server formula grammar, `ALLOWED_FORMULA_TOKEN` and `validate_amount_formula` (`bank_transaction_rule.py:14-54`), which must match safe-expr-eval in `amountFormula.ts`.\n- The \"last row has no amounts\" check (`:126-137`), which the modal's balancing logic relies on.\n- The match semantics in `evaluate_rule` and the description and empty-condition tests in `test_bank_transaction_rule.py`.\n- The help text in the rule form (`RuleForm.tsx`) if it describes how conditions combine; I did not check whether it does.\n- The `BankTransaction`/`BankTransactionRule` TS types.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/accounts/doctype/bank_statement_import_log/bank_statement_import_log.py\", \"erpnext/erpnext/accounts/doctype/bank_reconciliation_tool/bank_reconciliation_tool.py\", \"erpnext/banking/src/components/features/BankReconciliation/MatchAndReconcile.tsx\", \"erpnext/banking/src/components/features/BankReconciliation/BankEntryModalContent.tsx\", \"erpnext/banking/src/lib/amountFormula.ts\", \"erpnext/banking/src/components/features/Settings/Rules/RuleList.tsx\"]}\n```",
+  "maxCalls": 14
+}

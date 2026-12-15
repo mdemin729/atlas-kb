@@ -1,0 +1,62 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g07",
+  "arm": "graph-installed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:12:29.744Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1256162,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1642,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001772
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3166,
+      "cacheRead": 62950,
+      "cacheWrite": 21866,
+      "costUsd": 0.12543900000000002
+    }
+  },
+  "firstCallCacheRead": 5079,
+  "wallMs": 23629,
+  "durationMs": 22988,
+  "durationApiMs": 22096,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Grep": 3,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Changing `get_linked_payments_for_doc` (`repos/erpnext/erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py:287`) changes both the dialog and what a submitted Unreconcile Payment does.\n\n**Callers**\n- **Form:** `build_unreconcile_dialog` calls it directly as a whitelisted GET (`repos/erpnext/erpnext/public/js/utils/unreconcile.js:115`). The returned rows fill the dialog table, which shows `reference_doctype`, `reference_name`, `allocated_amount` and `account_currency`.\n- **Server:** `UnreconcilePayment.get_allocations_from_payment` (`unreconcile_payment.py:83`) wraps it. That wrapper is called by `add_references` (line 91) and by `set_allocations_from_ledger` (line 65, run from `before_submit`).\n- **Bulk path:** `create_unreconcile_doc_for_selection` (line 381) calls `add_references`. It then keeps only the row matching the user's selection, so a row that is no longer returned can't be selected.\n- **Field names:** `build_selection_map` (`unreconcile.js:38`) depends on `company`, `reference_doctype` and `reference_name`.\n\n**What decides whether the button appears**\n- `add_unreconcile_btn` (`unreconcile.js:4`) runs from the Sales Invoice, Purchase Invoice, Payment Entry and Journal Entry forms. For example, `sales_invoice.js:193` and `payment_entry.js:266` call it.\n- A Journal Entry only qualifies if its `voucher_type` is Journal Entry, Bank Entry or Cash Entry.\n- The button is added only if `doc_has_references` (line 257) returns a non-zero count.\n- `doc_has_references` does not call the listing function. It counts non-delinked Payment Ledger Entry rows with `amount < 0` for invoices. For Payment Entry and Journal Entry, it counts Payment Ledger Entry rows plus Advance Payment Ledger Entry rows with `event == \"Submit\"`.\n- If you change the listing function, change this count to match. Otherwise the button can show with an empty dialog, or not show at all.\n\n**Behaviour of the listing function**\n- Invoices: rows are grouped by `voucher_no` and `against_voucher_no`.\n- Payment Entry and Journal Entry: rows are grouped by `against_voucher_no`, and `get_linked_advances` (line 355) appends the advance rows.\n- The advance rows have no `account`, `party_type` or `party`, and they carry `currency` rather than `account_currency`.\n\n**Before submit**\n- `set_allocations_from_ledger` throws unless each allocation row is found again by `(reference_doctype, reference_name)`.\n- It then overwrites `account`, `party_type`, `party`, `allocated_amount` and `account_currency` from the ledger row.\n- If you stop returning advance rows, existing drafts fail at submit.\n- Advance rows would also leave `account_currency` empty here, because they only have `currency`.\n\n**On submit** (`on_submit`, line 96)\n1. `cancel_legacy_return_exchange_journal` runs first.\n2. For each allocation, `unlink_ref_doc_from_payment_entries` (`repos/erpnext/erpnext/accounts/utils.py:1031`) does four things:\n   - It clears the Journal Entry Account and Payment Entry references.\n   - It resets GL `against_voucher` and sets Payment Ledger Entry `against_*` back to the payment itself.\n   - It marks Advance Payment Ledger Entry rows `delinked`.\n   - It deletes the matching Sales Invoice Advance or Purchase Invoice Advance rows.\n3. `cancel_exchange_gain_loss_journal` (`utils.py:843`) cancels the two-row Exchange Gain Or Loss journal for that pair.\n4. `update_voucher_outstanding` (`utils.py:2277`) updates the target:\n   - For an advance-payment doctype, it calls `set_total_advance_paid`. This updates order advances.\n   - For an invoice, it recomputes `outstanding_amount` from the Payment Ledger, syncs the payment schedule and updates the status.\n5. The Unreconcile Payment Entries row is flagged `unlinked`.\n\nAn allocation dropped from the listing is never unlinked, never has its exchange journal cancelled and never has its outstanding or order advance refreshed.\n\n**Return-against-invoice journals**\n- This applies when the voucher is a system-generated Credit Note or Debit Note Journal Entry with two accounts. One row must reference an `is_return` invoice, and that invoice must appear in `allocations`.\n- It then finds an old-style exchange journal and checks that it matches uniquely.\n- It throws \"Exchange Journal Mismatch\" or \"Ambiguous Exchange Journal\" if it doesn't, and otherwise cancels the exchange journal.\n- This path needs the return invoice to be returned by the listing, so changing the grouping can disable it.\n\nI did not trace `remove_ref_doc_link_from_pe` or `set_total_advance_paid` in detail.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py\",\"erpnext/erpnext/public/js/utils/unreconcile.js\",\"erpnext/erpnext/accounts/utils.py\",\"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.js\",\"erpnext/erpnext/accounts/doctype/payment_entry/payment_entry.js\"]}\n```",
+  "hookNudges": 5,
+  "hookDenials": 0
+}

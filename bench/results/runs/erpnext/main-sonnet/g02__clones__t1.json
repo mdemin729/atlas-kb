@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g02",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:41:10.646Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.126892,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1611,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017360000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2528,
+      "cacheRead": 68544,
+      "cacheWrite": 23641,
+      "costUsd": 0.1267184
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 19471,
+  "durationMs": 18756,
+  "durationApiMs": 18962,
+  "numTurns": 7,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Serialisation and save-blocking work at different scopes today. Serialisation is global. The save block is per doctype, and the company isn't part of it.\n\n**Checks that serialise deletions (global, stored in the database)**\n- `TransactionDeletionRecord.before_submit` (`erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py:278-288`) throws if any submitted record has `status` Running or Queued. It does not filter by company. `start_deletion_tasks` (retry, `:716`) calls it again.\n- `is_deletion_doc_running` (`:1290-1311`) runs the same query. It is `@request_cache`d, and its `company` argument is explicitly ignored. `create_transaction_deletion_request` calls it (`erpnext/erpnext/setup/doctype/company/company.py:1220`), and `company.js:211` calls it from the client.\n\n**Hook that blocks saves (per doctype, stored in the Redis cache)**\n- `hooks.py:433` registers `check_for_running_deletion_job` (`:1314-1332`) as a `\"*\"` validate hook.\n- It reads the cache key `deletion_running_doctype:<doctype>`, which holds the record name. If the key is set, the save throws. The company of the document being saved is never checked, so every company's documents of that doctype are blocked.\n- Ledger doctypes (`LEDGER_ENTRY_DOCTYPES`) and `PROTECTED_CORE_DOCTYPES` are exempt.\n\n**When the markers are set and cleared**\n- `on_submit` sets `status` to Queued. `_start_deletion_tasks` (`:722-726`) sets Running and calls `_set_deletion_cache` (`:317-324`). That writes one key per row in `doctypes_to_delete`, with a 4-hour TTL (`DELETION_CACHE_TTL`).\n- `_clear_deletion_cache` (`:326-331`) deletes a key only if its value is this record's name. It is called from `on_cancel`, from `delete_bins` when the record completes (`:784-786`), and from `execute_task` on failure (`:656`, `:664`).\n- Cache expiry after 4 hours also clears the keys. A long deletion could therefore lose its block before it finishes. I haven't confirmed whether anything refreshes the TTL.\n\n**Chaining and overlap protection**\n- The chain is `task_to_internal_method_map` (`:150-158`): Delete Leads and Addresses → Reset Company Values → Clear Notifications → Initialize Summary Table → Delete Transactions → Delete Bins. Each step calls `enqueue_task` for the next one.\n- Delete Transactions re-enqueues itself until no `doctypes` row has `done=0` (`:993-1003`).\n- `enqueue_task` (`:626-646`) uses job id `<name>_<method>` on the `long` queue, with `enqueue_after_commit`. Before enqueuing, `validate_running_task_for_doc` (`:678-690`) throws if any later step's job is already enqueued (`is_job_enqueued`). The check is per record.\n- Each step calls `validate_doc_status` and requires `status == \"Running\"`. If `process_in_single_transaction` is set, tasks run inline.\n\n**Steps that reach beyond the one company**\n- `delete_company_transactions` (`:937-942`, `:953-959`) counts and fetches documents without a company filter when a row has no `company_field`. Those rows are deleted for all companies.\n- `clear_notifications()` in `delete_notifications` (`:669`) is a site-level call.\n- `delete_lead_addresses` (`:802-803`) nulls `Customer.lead_name` for the affected leads only.\n- `delete_bins` filters by the company's warehouses, so it is company-scoped.\n- `delete_document_references` and the `Version`, `Communication`, `Comment` and `File` cleanups are keyed on the deleted document names, so they are not company-wide.\n\n**Changes needed for two parallel companies**\n- Scope the `before_submit` and `is_deletion_doc_running` queries to `company`.\n- Include the company in the cache key.\n- Have the validate hook compare `doc.get(\"company\")` against the stored company.\n- Review the rows without a `company_field`.\n\nI did not check the patch or demo files, or other callers of these functions outside the files above.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/setup/doctype/company/company.py\", \"erpnext/erpnext/setup/doctype/company/company.js\"]}\n```"
+}

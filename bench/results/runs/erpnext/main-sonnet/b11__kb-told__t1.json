@@ -1,0 +1,63 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b11",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:18:20.424Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.08566690000000002,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1680,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018150000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2809,
+      "cacheRead": 51474,
+      "cacheWrite": 13057,
+      "costUsd": 0.08548540000000002
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 20772,
+  "durationMs": 20074,
+  "durationApiMs": 20332,
+  "numTurns": 11,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Additional cost is shared today by `basic_amount`, and only finished-good rows take a share. Changing it to quantity, with scrap rows included, is mostly a change to one function. Two other places hard-code the finished-good-only assumption.\n\n**Where rows and proportion are decided**\n- `erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:2740` is `get_additional_cost_allocation`. For Repack and Manufacture it picks only rows with `is_finished_item` (line 2742), so scrap rows get nothing. It uses `basic_amount` as the basis (2746–2748). It falls back to `transfer_qty` only when the total basic amount is 0 (2750).\n- To share by quantity with scrap included, change this function. The incoming rows should become finished and scrap rows, and the basis should always be `transfer_qty`.\n- `get_additional_cost_split` (2712) turns that basis into weights and calls `split_by_weights`. Its logic is generic, so it shouldn't need to change. It also feeds the GL entries.\n- `distribute_additional_costs` (2699) zeroes `additional_cost` on every row and then sums the split into each row. It also clears `additional_costs` when no row has a `t_warehouse` (2701). That check still works, but it is worth re-checking if scrap rows now take cost.\n\n**How the share reaches amount and rate**\n- `calculate_rate_and_amount` (2224) runs `distribute_additional_costs` and then `update_valuation_rate` (2752).\n- `update_valuation_rate` sets `amount` to `basic_amount + additional_cost + landed_cost_voucher_amount` (2758). It sets `valuation_rate` to `basic_rate` plus that cost per `transfer_qty` (2763). It handles any row that has a share, so it needs no change.\n- Scrap rows now carrying cost may change `total_incoming_value`, which `set_total_incoming_outgoing_value` (2767) computes from `amount`. I did not check whether anything validates that total against outgoing value.\n\n**GL entries**\n- `get_gl_entries` (3503) builds one credit per (row, expense account) from `get_additional_cost_split`. Scrap rows are picked up automatically once the split includes them.\n\n**Repost**\n- `repos/erpnext/erpnext/stock/stock_ledger.py:2279` is `recalculate_amounts_in_stock_entry`. It reruns `calculate_rate_and_amount` and saves the rows with `db_update`. For Manufacture and Repack it saves every row (2293), so scrap rows are persisted.\n- `get_produced_row_rate` (2002) sets each output's rate. It lists all rows that have a `t_warehouse` and no `s_warehouse`, so scrap rows count as outputs. It takes the finished good with the largest `amount` as the \"absorber\" (2022). Other outputs use `amount / actual_qty` (2027). The absorber gets the leftover: consumed value plus `total_additional_costs` plus landed cost, minus the other outputs (2045).\n- This stays consistent only if each row's `amount` already includes its share. Whether scrap rows reach this branch depends on `allow_zero_valuation_rate` and `set_basic_rate_manually`, which I did not trace. Re-test this function.\n\n**Where a work-order Manufacture entry gets its cost rows**\n- `stock_entry.py:4479–4481` calls `add_additional_cost` when `work_order` is set and the purpose is Manufacture.\n- `repos/erpnext/erpnext/manufacturing/doctype/bom/bom.py:2019` is `add_additional_cost`. It resets `additional_costs`, then calls `add_non_stock_items_cost` (2031) and `add_operations_cost`.\n- The non-stock-items cost is based on `fg_completed_qty`.\n- The operating-cost rows add a `qty` (`add_operating_cost_component_wise`, 2097).\n- These only create the cost rows, not the split, so they should not need changes. I did not open `add_operations_cost`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\"]}\n```"
+}

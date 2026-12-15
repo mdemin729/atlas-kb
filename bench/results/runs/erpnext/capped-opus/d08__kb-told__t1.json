@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "d08",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:09:39.607Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3296623,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1771,
+      "output": 30,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00019210000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 16,
+      "output": 5126,
+      "cacheRead": 125431,
+      "cacheWrite": 25225,
+      "costUsd": 0.3294702
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 44284,
+  "durationMs": 43665,
+  "durationApiMs": 43586,
+  "numTurns": 20,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 12
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Everything below is in the `erpnext` repository.\n\n**1. The button and how the invoice is built.** On a submitted Timesheet, the \"Create Sales Invoice\" button appears while `total_billable_hours > total_billed_hours` (`erpnext/erpnext/projects/doctype/timesheet/timesheet.js:54-58`). It opens a dialog that asks for an item, and for a customer if the timesheet has none. It then calls `make_sales_invoice` (`timesheet.js:225-235`). That function refuses if there are zero billable hours or if every billable hour is already billed (`erpnext/erpnext/projects/doctype/timesheet/timesheet.py:629-633`).\n- **Logs copied:** only logs with `is_billable` set and no `sales_invoice` yet. Each becomes a `timesheets` row with `timesheet_detail` set (`timesheet.py:655-670`).\n- **Optional item row:** quantity is the unbilled hours, and the rate is the unbilled amount divided by those hours (`timesheet.py:635-653`).\n- **Project:** the timesheet's `parent_project`. If that is empty, it uses the project of the unbilled billable logs, but only when they all share one project (`timesheet.py:639-642`).\n\n**2. Validation before saving** (`erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py:400-422`):\n- A return with no `return_against` that has timesheet rows is rejected.\n- Non-return invoices run `validate_time_sheets_are_submitted` (`sales_invoice.py:1044-1079`), which rejects:\n  - the same time log listed twice;\n  - a time log whose `sales_invoice` is already set in the database;\n  - a timesheet whose status is not Submitted, Payslip, Partially Billed or Billed;\n  - a timesheet whose customer differs from the invoice's customer.\n- `set_billing_hours_and_amount` fills missing hours and amounts from unbilled logs. A row with no log is either expanded into all of its timesheet's unbilled logs or linked to the single remaining one (`sales_invoice.py:1610-1664`).\n- If the invoice has a project, no rows, the project changed, and \"fetch timesheet in sales invoice\" is on, the rows are filled from that project's unbilled logs (`sales_invoice.py:1666-1690`).\n\n**3. Submit.** `update_time_sheet(self.name)` (`sales_invoice.py:604`) runs `update_time_sheet_detail`, which sets each matching log's `sales_invoice` (`sales_invoice.py:979-998`). For each timesheet it then:\n- recalculates the totals; billed amounts and hours only count logs that have a `sales_invoice` (`timesheet.py:150-171`);\n- sets `per_billed` from amounts, or from hours if there is no billed amount (`timesheet.py:173-178`);\n- sets the status: Billed at 100% or more, Partially Billed between 0 and 100%, and Completed if the header's `sales_invoice` is set (`timesheet.py:184-194`);\n- saves with `db_update_all` (`sales_invoice.py:948-957`).\n\n**4. Cancel.**\n- `before_cancel` calls `update_time_sheet(None)`, which clears the link on each log (`sales_invoice.py:705`).\n- `on_cancel` also calls `unlink_sales_invoice_from_timesheets`, i.e. `Timesheet.unlink_sales_invoice` (`sales_invoice.py:759,880-885`; `timesheet.py:422-430`).\n\n**5. Credit notes.**\n- Validation is skipped, and row hours and amounts are made negative (`sales_invoice.py:410-415`).\n- Submitting the credit note clears the logs that pointed to the original invoice, so they become billable again (`sales_invoice.py:604,989-996`).\n- Cancelling the credit note links them back to `return_against` (`sales_invoice.py:705`).\n\n**6. Project billed amount.**\n- When Selling Settings `sales_update_frequency` is \"Each Transaction\", `SalesInvoice.update_project` runs on submit and on cancel (`sales_invoice.py:606-608,747-749`). It covers the projects on the invoice items plus the header project (`sales_invoice.py:2512-2521`).\n- Otherwise the scheduled `update_project_sales_billing` re-saves every project daily, or monthly on the 1st (`erpnext/erpnext/projects/doctype/project/project.py:902-911`).\n- The value is the sum of `base_net_amount` on submitted Sales Invoice items, returns included (`erpnext/erpnext/projects/doctype/project/costing/queries.py:63-71`). It does not use the timesheet amounts.\n\nI did not confirm where `scheduler_events` registers `update_project_sales_billing`.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/projects/doctype/timesheet/timesheet.js\", \"erpnext/erpnext/projects/doctype/timesheet/timesheet.py\", \"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py\", \"erpnext/erpnext/projects/doctype/project/project.py\", \"erpnext/erpnext/projects/doctype/project/costing/queries.py\"]}\n```",
+  "maxCalls": 14
+}

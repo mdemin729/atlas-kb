@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "e12",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:21:52.498Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0944165,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1725,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001865
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 2990,
+      "cacheRead": 73620,
+      "cacheWrite": 14236,
+      "costUsd": 0.09423
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 26256,
+  "durationMs": 21787,
+  "durationApiMs": 22261,
+  "numTurns": 7,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've read `SerialBatchBundle` and the Stock Ledger Entry code that calls it, and I'm writing up the answer now.\n\n**Which entries skip it** (`erpnext/erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py:305-315`)\n- Entries with `via_landed_cost_voucher` set skip it.\n- An adjustment entry (`is_adjustment_entry`) with no bundle skips it.\n- Under test, `frappe.flags.ignore_serial_batch_bundle_validation` also skips it (line 302). Lines before 300 weren't read, so there may be other early returns.\n\n**Auto-creation** (`erpnext/erpnext/stock/serial_batch_bundle.py`)\n- It only creates a bundle when the entry isn't cancelled and has no bundle yet. Otherwise a non-cancelled entry goes to `validate_item_and_warehouse` (lines 116-124, 445-463).\n- Serial items: it always calls `make_serial_batch_no_bundle`. `validate_item` (312-350) then throws unless:\n  - for an inward entry, the Item has `serial_no_series`;\n  - for an outward entry, Stock Settings `auto_create_serial_and_batch_bundle_for_outward` is on.\n- Batch items: it creates one in any of three cases:\n  - the Item has `create_new_batch` and the entry is inward;\n  - the entry is outward and `auto_create_serial_and_batch_bundle_for_outward` is on;\n  - the entry is inward and `get_transit_package()` finds one.\n- For a batch item, an inward entry also needs `batch_number_series` on the Item or Stock Settings `naming_series_prefix`.\n\n**Two copy cases** (lines 176-197)\n- **Transit package (inward):** for a Delivery Note or Sales Invoice, `get_transit_package` (140-156) returns the bundle of the earlier outward entry on the same voucher row. It copies that bundle with `make_bundle_for_material_transfer`, writes it back to the voucher row unless the entry is a packed entry, and returns.\n- **Material transfer (inward):** for a Stock Entry with purpose Material Transfer, Send to Subcontractor or Material Transfer for Manufacture, it copies the bundle on the Stock Entry Detail row.\n\n**Left out when picking an outward entry** (222-258)\n- `get_entries_held_by_voucher` passes `ignore_serial_nos` and `already_picked_batches`. Both come from draft outward bundles on the voucher's item rows and its Packed Item rows. Serial numbers already held are skipped, and batch quantities already held are subtracted.\n\n**Written back on the voucher row** (352-409)\n- The entry gets `auto_created_serial_and_batch_bundle=1` and the bundle name.\n- A rejected bundle goes to `rejected_serial_and_batch_bundle` on the child row.\n- Otherwise the row gets `serial_and_batch_bundle`.\n- For an outward material transfer it also gets `basic_rate` and `valuation_rate`. The valuation rate adds the additional cost and landed cost per transfer qty.\n- Unless Stock Settings `do_not_update_serial_batch_on_creation_of_auto_bundle` is on, it also writes a comma-joined `serial_no`, or `batch_no` when there is exactly one batch entry.\n- For a packed bundle the target row is the Packed Item.\n\n**Before submitting a draft bundle** (518-540, 585-593)\n- If the bundle is a draft, it sets `voucher_detail_no` from the entry and runs `validate_actual_qty`. That check requires the transaction type to match the sign of `actual_qty` and `total_qty` to equal `actual_qty`. It then submits with `ignore_voucher_validation`.\n- After that it throws if any Serial and Batch Entry rows are still draft, unless the entry is cancelled.\n\n**Serial status on outward entries** (`get_status_for_serial_nos` and `get_serial_no_status`, lines 43-72)\n- Outward entries give \"Delivered\".\n- \"Consumed\" applies to Stock Entry purposes Manufacture, Material Issue, Repack and Material Consumption for Manufacture.\n- \"Inactive\" applies to Purchase Receipt and Purchase Invoice returns, and to Stock Entry purposes Disassemble and Material Receipt.\n- The warehouse is cleared on outward entries.\n- Delivered serials also get a warranty expiry date and the customer.\n\n**Cancellation** (487-516, 555-583)\n- `delink_serial_and_batch_bundle` clears the bundle on the voucher row. It also clears the rejected bundle, and the Packed Items when the child doctype is \"Delivery Note\".\n- It marks every bundle for the voucher, and its entries, as `is_cancelled` (the bundles are found by voucher type and number).\n- It then calls `validate_serial_and_batch_inventory`, and `cancel_serial_and_batch_bundle` cancels the submitted bundle.\n- It does none of this for a Sales Invoice whose bundle belongs to a POS Invoice, or whose `is_consolidated` is set. It also skips a Stock Entry whose bundle belongs to an Asset Repair (`is_pos_or_asset_repair_transaction`).\n\nI did not read `SerialBatchCreation` (the picking logic), so how it picks serials and batches is not covered here.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/serial_batch_bundle.py\", \"erpnext/erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py\"]}\n```"
+}

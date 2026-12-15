@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "e09",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:27:09.037Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.22799790000000003,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1623,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017480000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 22,
+      "output": 4875,
+      "cacheRead": 256131,
+      "cacheWrite": 38354,
+      "costUsd": 0.2278231
+    }
+  },
+  "firstCallCacheRead": 5302,
+  "wallMs": 35992,
+  "durationMs": 35482,
+  "durationApiMs": 36094,
+  "numTurns": 19,
+  "modelCalls": 11,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 10
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I traced the reserve path and the SRE-side restrictions. I could not establish what stops the Sales Order from being cancelled or edited while it holds reservations. The only SO-side guard I read is the close check at `sales_order.py:731-734`, and I did not read how the SO's `on_cancel` and child-row update paths treat reservations (`sales_order.py:630` only sets `ignore_linked_doctypes`).\n\n**Button to Pick List method**\n- The Reserve button is shown only when `__onload.has_unreserved_stock` is set (`erpnext/erpnext/stock/doctype/pick_list/pick_list.js:156`).\n- It calls `create_stock_reservation_entries` (`pick_list.js:303-316`). The whitelisted method does `check_permission(\"write\")` on the Pick List (`erpnext/erpnext/stock/doctype/pick_list/pick_list.py:644-650`).\n- The button appears only for purpose \"Delivery\". It needs a `sales_order` and `sales_order_item` on the row and `picked_qty - stock_reserved_qty > 0` (`pick_list.py:1174-1184`).\n\n**Which rows reserve, and how much**\n- A row is used only if it has a warehouse, `sales_order` and `sales_order_item` (`pick_list.py:654`).\n- `qty_to_reserve = picked_qty - stock_reserved_qty` (`pick_list.py:659`).\n- Rows are grouped by Sales Order. Each group goes to `so_doc._create_stock_reservation_entries(..., from_voucher_type=\"Pick List\")` (`pick_list.py:664-673`).\n\n**Why there is no Sales Order permission check**\n- The public `create_stock_reservation_entries` checks `write` (`erpnext/erpnext/selling/doctype/sales_order/sales_order.py:984-992`).\n- The underscore variant skips that check. Its docstring says no role that creates a Pick List or Purchase Receipt holds Sales Order write (`sales_order.py:994-1004`).\n- The Pick List's own `write` check is the only gate.\n\n**Bundle components**\n- A component row passes `product_bundle_item`, a Packed Item name, as `sales_order_item` (`pick_list.py:656`).\n- The SO side detects it because no Sales Order Item has that name (`sales_order.py:1012`). It renames `qty_to_reserve` to `qty` and sets `from_voucher_type` (`sales_order.py:1018-1019`).\n- The picked Serial and Batch Bundle is passed as `serial_and_batch_bundles` (`sales_order.py:1026-1028`).\n- Components are reserved through `StockReservation.make_stock_reservation_entries` on `packed_items` (`sales_order.py:1045-1051`; `erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py:1464-1548`).\n- Ordinary rows go through `create_stock_reservation_entries_for_so_items` (`stock_reservation_entry.py:1934`).\n\n**Quantities, serial/batch and the picked-but-undelivered rule**\n- For a Pick List, `qty_to_reserve` is used as is. A manual reservation multiplies it by the conversion factor (`stock_reservation_entry.py:1969-1976`).\n- The reserved qty is the minimum of the unreserved qty, the available qty and `qty_to_reserve` (`stock_reservation_entry.py:2031-2073`). Partial reservation needs `allow_partial_reservation` (`stock_reservation_entry.py:2085-2105`).\n- If the row has a bundle, the entry's `reservation_based_on` is \"Serial and Batch\". The `sb_entries` come from the picked bundle, and any shortfall is topped up from available serials or batches (`stock_reservation_entry.py:2128-2132`, `2145-2164`).\n- The picked-but-undelivered rule is `get_undelivered_picked_qty_details` (`stock_reservation_entry.py:1076-1094`). For a manual reservation, a row with undelivered picked qty raises \"please reserve stock from the Pick List\" (`stock_reservation_entry.py:1985-2000`). The check is skipped when the source is a Pick List.\n\n**Fields updated on submit**\n- `update_reserved_qty_in_voucher` sets `Sales Order Item.stock_reserved_qty` to the sum of reserved minus delivered, transferred and consumed (`stock_reservation_entry.py:587-623`).\n- `update_reserved_qty_in_pick_list` sets `Pick List Item.stock_reserved_qty` to the sum of `reserved_qty` (`stock_reservation_entry.py:625-649`).\n- The Bin's reserved stock and the entry's status are also updated (`stock_reservation_entry.py:129-133`).\n- I did not check whether `Packed Item` has its own `stock_reserved_qty` field, so I can't say where `update_reserved_qty_in_voucher` writes for component entries. Its `item_doctype` map has no Packed Item entry (`stock_reservation_entry.py:592-597`).\n\n**Later restrictions**\n- A submitted Pick List with reserved rows cannot be edited after submit (`pick_list.py:472-477`).\n- A Pick List reservation entry cannot be updated; it has to be cancelled and recreated (`stock_reservation_entry.py:673-677`).\n- Cancelling a Pick List cancels its open reservation entries (`pick_list.py:486`).\n- A Sales Order with reserved stock cannot be closed (`sales_order.py:731-734`). A Pick List cannot be created from a Sales Order with reserved stock (`sales_order.py:2399-2400`; `pick_list.py:1199-1210`).\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/pick_list/pick_list.py\", \"erpnext/erpnext/stock/doctype/pick_list/pick_list.js\", \"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\", \"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\"]}\n```"
+}

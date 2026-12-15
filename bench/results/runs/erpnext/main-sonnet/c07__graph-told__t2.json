@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "c07",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:23:01.877Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.13839,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1727,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001867
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4293,
+      "cacheRead": 126453,
+      "cacheWrite": 20650,
+      "costUsd": 0.1382033
+    }
+  },
+  "firstCallCacheRead": 7989,
+  "wallMs": 32340,
+  "durationMs": 28276,
+  "durationApiMs": 28551,
+  "numTurns": 18,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 13
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Drop shipping runs in four steps: Sales Order → Purchase Order (PO) → supplier delivery recorded on the PO → Sales Order delivery status. All paths below are under `repos/erpnext/erpnext`, in the `erpnext` repo.\n\n**PO creation**\n- `make_purchase_order` (`selling/doctype/sales_order/sales_order.py:1985`) builds one PO per supplier. The supplier comes from each selected row (`items_to_map`, `:2079`).\n- `set_missing_values` (`:2025-2036`) runs only if a mapped PO row has `delivered_by_supplier`.\n  - **Shipping address:** it is the Sales Order's `shipping_address_name` with `shipping_address` as the display text. If that is empty, it falls back to `customer_address` with `address_display`.\n  - **Contact:** `customer_contact_person`, `customer_contact_display`, `customer_contact_mobile` and `customer_contact_email` are copied from the Sales Order's `contact_*` fields.\n- Without drop-ship rows (`:2038`), `customer` and `customer_name` are cleared instead.\n- Rows map `name` → `sales_order_item` and `parent` → `sales_order` (`:2100-2101`).\n- For drop-ship POs, the company-address check is skipped for `shipping_address` (`controllers/accounts_controller.py:419-430`).\n\n**PO submit**\n- `PurchaseOrder.on_submit` (`buying/doctype/purchase_order/purchase_order.py:573`) calls `update_status_updater` when `is_against_so()` is true, then `update_prevdoc_status`.\n- That updater (`:641-666`) sets `ordered_qty` on `Sales Order Item` through the join field `sales_order_item`. It does the same for `Packed Item`.\n- Submit does not touch `delivered_qty`.\n\n**Recording the supplier's delivery**\n- `update_dropship_received_qty` (`purchase_order.py:705`) is a whitelisted method that changes `received_qty` on drop-ship PO rows.\n  - It rejects non-drop-ship rows, a zero change, a reduction below zero, and a total above `qty`.\n  - It saves with `db_set` (`:754`).\n  - It then calls `update_receiving_percentage`, `set_status` and `update_delivered_qty_in_sales_order` (`:761-763`).\n- `update_delivered_qty_in_sales_order` (`:682`) collects the Sales Orders behind rows that have `sales_order` and `delivered_by_supplier`. For each one it calls `update_delivery_status`, then `set_status`, then `notify_update`.\n- The module-level `update_status` (`:1109`) also calls it, and so does `on_cancel`.\n- On cancel, `received_qty` is first reset to 0 (`:696`).\n\n**Sales Order computation** (`sales_order.py:805-829`)\n- For a drop-ship row, `delivered_qty` is the sum of `received_qty * conversion_factor` over submitted `Purchase Order Item` rows with that `sales_order_item`, divided by the row's `conversion_factor` (`get_drop_ship_delivered_qty`).\n- `per_delivered` is the sum of `min(delivered_qty, qty)` over all rows, divided by the sum of `qty`, times 100. It is written with `db_set`.\n- It is not computed from stock quantities.\n\n**Steps skipped for these rows**\n- **Bin quantities:**\n  - `PurchaseOrder.update_ordered_qty` skips them (`purchase_order.py:517`).\n  - The Sales Order warehouse-required check skips them (`sales_order.py:519`).\n  - The packed-item reserved-qty SQL only counts rows with `delivered_by_supplier = 0` (`stock/stock_balance.py:110-120`).\n- **Delivery Note mapping:** `make_delivery_note` excludes them (`sales_order.py:1541`). I did not check the other `delivered_by_supplier` conditions at `:2347` and `:2394`.\n- **Expense account:** the Purchase Invoice does not force \"Stock Received But Not Billed\" when the linked PO row (`po_detail`) is drop-ship (`accounts/doctype/purchase_invoice/purchase_invoice.py:629-637`).\n- **Stock update:** a Sales Invoice with `update_stock` and a drop-ship row is rejected (`sales_invoice.py:1582`).\n\n**Not established:** I did not trace the Purchase Receipt path or the `received_qty` setter (`update_receiving_percentage`, `:778`). I also did not trace how the Sales Order status is derived beyond the `set_status` call.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\", \"erpnext/erpnext/buying/doctype/purchase_order/purchase_order.py\", \"erpnext/erpnext/controllers/accounts_controller.py\", \"erpnext/erpnext/accounts/doctype/purchase_invoice/purchase_invoice.py\", \"erpnext/erpnext/stock/stock_balance.py\", \"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py\"]}\n```"
+}

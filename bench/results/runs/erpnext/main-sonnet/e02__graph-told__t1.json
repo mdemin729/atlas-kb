@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "e02",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:54:03.026Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.12273470000000002,
+  "usage": {
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3353,
+      "cacheRead": 94934,
+      "cacheWrite": 19833,
+      "costUsd": 0.12237940000000001
+    },
+    "claude-haiku-5-5": {
+      "input": 1703,
+      "output": 370,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003553
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 27540,
+  "durationMs": 23354,
+  "durationApiMs": 25222,
+  "numTurns": 11,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today the Pick List only partly keeps off reserved stock. Serial items skip reserved serials unless the reservation belongs to one of the list's own vouchers. Batch items have a reservation deduction that does not use the own-voucher exemption. Plain items have no reservation deduction at all. I did not open `get_reserved_batches_for_sre` (`serial_and_batch_bundle.py:3701`), so I can't say how it treats reservations that are not batch-based.\n\n**Entry point.** `PickList.set_item_locations` (`erpnext/stock/doctype/pick_list/pick_list.py:711`) calls `get_available_item_locations` (`pick_list.py:1368`) once per item. It passes `from_warehouses`, `priority_warehouses`, `exclude_warehouses` and `own_vouchers`.\n\n**Where available stock is read** (dispatch at `pick_list.py:1386-1414`):\n- **Serial:** `get_available_item_locations_for_serialized_item` (`pick_list.py:1575`) reads the `Serial No` table, one location per warehouse.\n- **Batch:** `get_available_item_locations_for_batched_item` (`pick_list.py:1624`) calls `get_auto_batch_nos` (`serial_and_batch_bundle.py:3769`). That call does not set `ignore_reserved_stock`, so `get_reserved_batches_for_sre` (`serial_and_batch_bundle.py:3794`) is subtracted. It is subtracted for every voucher, because `own_vouchers` is not passed on. `is_pick_list` is not set either, so `get_picked_batches` (`serial_and_batch_bundle.py:3801`) does not run for Pick Lists.\n- **Serial and batch:** `get_available_item_locations_for_serial_and_batched_item` (`pick_list.py:1535`) takes the batch locations, then reads `Serial No` rows for each batch and warehouse.\n- **Plain:** `get_available_item_locations_for_other_item` (`pick_list.py:1670`) reads `Bin.actual_qty > 0`. It makes no SRE deduction, so reserved quantity is still suggested.\n\n**Warehouses.**\n- **Excluded:** `get_excluded_warehouses` (`pick_list.py:841`) returns Transit warehouses and the Work Order's WIP warehouse. `get_rejected_warehouses` is skipped unless `consider_rejected_warehouses` is set.\n- **Preferred:** `priority_warehouses` is the item row's warehouse, or the Work Order source warehouse and its descendants. `prioritize_locations` (`pick_list.py:1437`) moves those locations first.\n- **Scope:** `parent_warehouse` or the Work Order root warehouse, with descendants, limits `from_warehouses` (`pick_list.py:721-733`).\n\n**Other pick lists.** `_get_pick_list_items` (`pick_list.py:1010`) feeds `get_picked_items_details`, which `filter_locations_by_picked_materials` (`pick_list.py:1486`) uses to reduce each location. A pick list counts if all of these hold:\n- it is not this list;\n- its status is not Completed or Cancelled;\n- its row is not cancelled;\n- the row is not already settled, per `get_settled_sales_order_item_query`.\n\nSubmitted rows count their pending quantity (picked minus delivered minus transferred). Other rows count `stock_qty`. Rows already picked on the current list are added by `update_picked_item_from_current_pick_list`.\n\n**Reserved stock today.** Only serials are handled, by `remove_serial_nos_reserved_for_others` (`pick_list.py:1518`). It uses `get_reserved_serial_nos_for_sre` (`serial_and_batch_bundle.py:3551`), which only returns reservations with `reservation_based_on == \"Serial and Batch\"`. It skips the vouchers in `get_own_vouchers` (`pick_list.py:932`): the Sales Orders on the rows, plus the Work Order. Non-serial reservations are not read for serial items.\n\n**Spreading quantity.** `get_locations_based_on_required_qty` (`pick_list.py:1446`) walks the prioritised locations and caps the last one. It is skipped for whole-number UOMs (`keep_all_locations`). `validate_picked_materials` only warns about shortfall. `get_items_with_location_and_quantity` (`pick_list.py:1283`) then allocates the quantity to the rows.\n\n**Where the change goes.**\n1. Add a shared step in `get_available_item_locations`, after `filter_locations_by_picked_materials`. It should deduct SRE-reserved quantity per warehouse and batch for vouchers outside `own_vouchers`.\n2. For plain items, read `reserved_qty - delivered_qty` from open SREs (not Closed or Cancelled) and subtract it from the `Bin` quantity.\n3. For batch items, pass `own_vouchers` into `get_auto_batch_nos` so own reservations are not deducted.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/pick_list/pick_list.py\",\"erpnext/erpnext/stock/doctype/serial_and_batch_bundle/serial_and_batch_bundle.py\"]}\n```"
+}

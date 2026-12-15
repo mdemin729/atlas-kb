@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g07",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:19:04.868Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.14078279999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1716,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001856
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3712,
+      "cacheRead": 90852,
+      "cacheWrite": 23592,
+      "costUsd": 0.1405972
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 32669,
+  "durationMs": 28532,
+  "durationApiMs": 29054,
+  "numTurns": 10,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Status: I've read the function and everything downstream of it, so I'm writing up the answer now.\n\n**The function**\n`get_linked_payments_for_doc` (`erpnext/erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py:287`) is whitelisted.\n- For an invoice, it reads Payment Ledger Entries (PLE) with `against_voucher_no = docname` and `amount < 0`. It groups by `voucher_no` and `against_voucher_no`. It returns the payment as `reference_doctype`/`reference_name` (`:296-321`).\n- For a Payment Entry or Journal Entry, it reads PLEs with `voucher_no = docname` and `against_voucher_no != docname`. It groups by `against_voucher_no` only (`:323-346`).\n- Only this second branch appends `get_linked_advances` (`:348`, `:355-377`). That reads Advance Payment Ledger Entry rows with `event = \"Submit\"`, grouped by `against_voucher_no`.\n- Advance rows have no `account`, `party_type` or `party`. They carry `currency` instead of `account_currency`.\n\n**Callers**\n- Form: the dialog in `erpnext/erpnext/public/js/utils/unreconcile.js:115` calls it directly. It shows `reference_doctype`, `reference_name`, `allocated_amount` and `account_currency` (`:70-102`).\n- `build_selection_map` (`:38-64`) swaps voucher and against fields depending on the doctype. `create_unreconcile_doc_for_selection` (`unreconcile_payment.py:381`) matches the selected row on `reference_doctype` and `reference_name` (`:403-407`). A change to those names or to the grouping breaks that match.\n- Server: `UnreconcilePayment.get_allocations_from_payment` (`:83`) calls it. `add_references` (`:90`) and `set_allocations_from_ledger` (`:64`, run from `before_submit`) both use that method.\n- `set_allocations_from_ledger` indexes the results by `(reference_doctype, reference_name)`. It throws if a row isn't found. It then overwrites `account`, `party_type`, `party`, `allocated_amount` and `account_currency` on each row.\n- If advances stop being returned, advance-only rows can no longer be selected. A saved doc containing one would also fail at submit.\n\n**Button**\nThe button is not decided by this function. `add_unreconcile_btn` (`unreconcile.js:4`) requires `docstatus == 1`. It allows Sales Invoice, Purchase Invoice, Payment Entry and Journal Entry. For a Journal Entry it also requires `voucher_type` of Journal Entry, Bank Entry or Cash Entry. The final test is `doc_has_references` (`unreconcile_payment.py:257`), which runs its own PLE and Advance Payment Ledger counts. If you change the listing, change those counts to match. Otherwise the button can appear with an empty dialog, or not appear when it should.\n\n**On submit** (`on_submit`, `:96-114`)\nFor each allocation it does the following:\n1. `unlink_ref_doc_from_payment_entries` (`erpnext/erpnext/accounts/utils.py:1031`):\n   - It clears Journal Entry Account references.\n   - It zeroes Payment Entry Reference `allocated_amount`, updates the Payment Request, and recomputes the Payment Entry totals.\n   - It repoints PLE `against_voucher_*` to the voucher itself, clears GL `against_voucher`, and sets Advance Payment Ledger Entry `delinked`.\n   - It removes invoice advance rows.\n   - Where a Payment Entry Reference carries an advance order link (`advance_voucher_type`/`advance_voucher_no`), it moves the allocated amount back onto that order reference, or inserts a reference row if none exists.\n   - It then calls `update_voucher_outstanding` on those orders (`:1242`).\n2. `cancel_exchange_gain_loss_journal` (`utils.py:843`) cancels only two-row Exchange Gain Or Loss journals that reference both the allocation document and the voucher.\n3. `update_voucher_outstanding` (`utils.py:2277`):\n   - For order types it calls `set_total_advance_paid` and returns early.\n   - For invoices it recomputes `outstanding_amount` and the payment schedule, then updates dunnings and status.\n   - It skips this when `party_type` or `party` is empty, which is the case for advance rows.\n4. It sets `unlinked` on the allocation row.\n\n**Return-against-invoice journals**\nBefore the loop, `cancel_legacy_return_exchange_journal` (`:116`) handles one case. The voucher is a system-generated Credit Note or Debit Note journal with two rows. One row references a return invoice, and that invoice appears in the allocations.\n- It looks for old gain/loss journals that match the invoice pair (`:175`).\n- It checks the match is unique and that the difference amount agrees (`:211`, `:160-171`).\n- It then cancels that journal, or throws \"Exchange Journal Mismatch\" or \"Ambiguous Exchange Journal\".\n- A change to which references are returned can alter whether this path runs.\n\nI did not check callers outside these files, such as `accounts_controller.py` or the Payment Reconciliation code, or any hooks that run on cancel. Tests are in `unreconcile_payment/test_unreconcile_payment.py`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py\",\"erpnext/erpnext/public/js/utils/unreconcile.js\",\"erpnext/erpnext/accounts/utils.py\",\"erpnext/erpnext/accounts/doctype/payment_entry/payment_entry.js\",\"erpnext/erpnext/accounts/doctype/journal_entry/journal_entry.js\",\"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.js\",\"erpnext/erpnext/accounts/doctype/purchase_invoice/purchase_invoice.js\",\"erpnext/erpnext/accounts/doctype/unreconcile_payment/test_unreconcile_payment.py\"]}\n```"
+}

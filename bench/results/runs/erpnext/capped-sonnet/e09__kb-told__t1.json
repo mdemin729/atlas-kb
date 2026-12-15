@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "e09",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:45:32.239Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1512412,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1752,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018720000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4374,
+      "cacheRead": 112700,
+      "cacheWrite": 24004,
+      "costUsd": 0.151054
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 29205,
+  "durationMs": 28510,
+  "durationApiMs": 28824,
+  "numTurns": 16,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Path from the button to the writes**\n\n1. The \"Reserve\" button is under \"Stock Reservation\". It is shown only when the Pick List has purpose \"Delivery\", status \"Open\" and `__onload.has_unreserved_stock` is set (`erpnext/stock/doctype/pick_list/pick_list.js:155-161`). It calls `Pick List.create_stock_reservation_entries`, which is whitelisted for POST and begins with `check_permission(\"write\")` on the Pick List (`erpnext/stock/doctype/pick_list/pick_list.py:643-650`).\n2. Only location rows with `warehouse`, `sales_order` and `sales_order_item` produce reservations (`pick_list.py:653-654`). Each row asks for `qty_to_reserve = picked_qty - stock_reserved_qty`. It also carries `from_voucher_no` (the Pick List), `from_voucher_detail_no` (the row name) and the row's `serial_and_batch_bundle` (`pick_list.py:655-663`). Rows are grouped by Sales Order.\n3. For each Sales Order the code calls `so_doc._create_stock_reservation_entries(..., from_voucher_type=\"Pick List\")` (`pick_list.py:666-673`).\n   - This private method has no permission check. Its docstring says Pick List and Purchase Receipt reserve against another user's Sales Order, and no role that creates either holds Sales Order write (`erpnext/selling/doctype/sales_order/sales_order.py:994-1004`).\n   - The whitelisted `create_stock_reservation_entries` wrapper does check `write` (`sales_order.py:990-992`).\n\n**Bundle components**\n\n- For a bundle component the row's `sales_order_item` is `location.product_bundle_item` (`pick_list.py:656`). That id is a Packed Item name, not a Sales Order Item, so `_create_stock_reservation_entries` finds it with a `frappe.db.exists(\"Sales Order Item\")` check.\n- Those rows are removed from the ordinary list, and `qty_to_reserve` is renamed to `qty`. The picked bundle is passed as `serial_and_batch_bundles=[bundle]` (`sales_order.py:1011-1028`).\n- They are then reserved through `StockReservation(...).make_stock_reservation_entries()` on `packed_items` with `qty_field=\"qty\"` (`sales_order.py:1040-1054`).\n- Ordinary rows go through `create_stock_reservation_entries_for_so_items` (`erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py:1934`).\n- I did not read `make_stock_reservation_entries` past its start (line 1464), so I can't say how it splits quantity or handles serial and batch numbers.\n\n**Quantity, serial/batch and picked-but-undelivered handling (ordinary rows)**\n\n- The Pick List quantity is used as-is, with no conversion-factor multiplication (`stock_reservation_entry.py:1969-1976`).\n- Each Sales Order Item must belong to the Sales Order, otherwise it throws (`:1962-1966`).\n- The picked-but-undelivered check is skipped for Pick List calls (`undelivered_picked_qty = {}`, `:1985-1987`). A manual reservation from the Sales Order throws \"has been picked, please reserve stock from the Pick List\" (`:1994-2000`).\n- Rows are skipped when they have no `reserve_stock`, are non-stock, or are in a group warehouse. They are also skipped when nothing is unreserved or available.\n- The quantity is `min(unreserved, available, qty_to_reserve)`. A partial quantity is skipped unless Stock Settings has `allow_partial_reservation` (`:2060-2105`).\n- If the row has a bundle, the entry gets `reservation_based_on=\"Serial and Batch\"`. `set_reserved_serial_batch_entries` copies bundle entries up to the reserved quantity: 1 per serial number, otherwise `min(abs(entry.qty), remaining)` for batches (`:2128-2131`, `:2145-2159`).\n- The entry is saved and submitted, with `voucher_type`, `voucher_no` and `voucher_detail_no` pointing at the Sales Order, and `from_voucher_*` pointing at the Pick List (`:2107-2135`).\n\n**Fields updated on submit** (`stock_reservation_entry.py:129-133`)\n\n- `Sales Order Item.stock_reserved_qty` is set to the sum of `reserved_qty - delivered_qty - transferred_qty - consumed_qty` over submitted entries (`:587-623`).\n- `Pick List Item.stock_reserved_qty` is set to the sum of `reserved_qty` for that Pick List row (`:625-649`).\n- The entry's own status and the Bin's reserved stock are updated as well.\n- For bundle components, `update_reserved_qty_in_voucher` has no mapping for Packed Item in the item-doctype map I read. I did not confirm where their reserved quantity is stored.\n\n**Later restrictions**\n\n- A submitted Pick List with reserved rows throws in `on_update_after_submit` (`pick_list.py:472-477`).\n- Cancelling the Pick List first cancels its open entries (`pick_list.py:486`, `:495-501`).\n- An entry created from a Pick List cannot be edited. `can_be_updated` throws, and it also throws once the entry is Delivered or Partially Delivered (`stock_reservation_entry.py:664-677`).\n- Creating a new Delivery Pick List for a Sales Order that already has reserved stock is blocked by `validate_no_reserved_stock` (`pick_list.py:353-360`, `:1199-1208`).\n- Before an entry can be cancelled, `validate_reserved_entries` and `validate_order_usage` run (`stock_reservation_entry.py:153-155`). I did not read their bodies.\n- Unreserving goes through `cancel_stock_reservation_entries`. Both whitelisted unreserve methods check `write`.\n- I did not find a guard on the Sales Order itself against editing or cancelling it while Pick List entries exist. I did not look at link checks.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/pick_list/pick_list.py\",\"erpnext/erpnext/stock/doctype/pick_list/pick_list.js\",\"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\"]}\n```",
+  "maxCalls": 14
+}

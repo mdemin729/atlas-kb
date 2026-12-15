@@ -1,0 +1,93 @@
+{
+  "id": "e08",
+  "category": "cross-flow",
+  "question": "ERPNext can find stock ledger entries with wrong running balances on its own and have them reposted. Trace that path from the scheduler to the repost that corrects them: which job starts it, how often, and which setting gates it; how the work is split and queued; which period of the ledger is examined and what opening it starts from; which item-warehouse pairs are left out; what makes an entry count as incorrect; what document is created for it, with which fields, and when creation is skipped; and what happens when that document fails validation.",
+  "reference": "The entry point is audit_stock_ledger_entries in the weekly scheduler list (erpnext/erpnext/hooks.py:602). It does nothing unless Stock Reposting Settings has repost_incorrect_valuation_entries set (erpnext/erpnext/stock/stock_ledger_audit.py:17). It enqueues one job per company on the long queue with a one hour timeout and a deduplicated job id audit_stock_ledger_entries::<company> (erpnext/erpnext/stock/stock_ledger_audit.py:21).\n\nEach job audits only the current fiscal year: it takes the fiscal year of today and passes its start date to StockLedgerAudit (erpnext/erpnext/stock/stock_ledger_audit.py:32). For every item-warehouse with live entries since that date (erpnext/erpnext/stock/stock_ledger_audit.py:59) it starts from the qty and stock value of the last entry before the period (erpnext/erpnext/stock/stock_ledger_audit.py:120). Pairs that already have a pending repost are skipped: Queued or In Progress Item and Warehouse reposts, and Transaction reposts that are not accounting-only, expanded to the item-warehouses of their voucher's ledger entries (erpnext/erpnext/stock/stock_ledger_audit.py:52, erpnext/erpnext/stock/stock_ledger_audit.py:81, erpnext/erpnext/stock/stock_ledger_audit.py:88).\n\nThe check is the one of the Stock Ledger Invariant Check report: running sums of actual_qty and stock_value_difference are compared with qty_after_transaction and stock_value, and the FIFO queue and valuation rate are checked as well (erpnext/erpnext/stock/report/stock_ledger_invariant_check/stock_ledger_invariant_check.py:77, erpnext/erpnext/stock/report/stock_ledger_invariant_check/stock_ledger_invariant_check.py:150). The first entry that fails is taken (erpnext/erpnext/stock/stock_ledger_audit.py:116).\n\nFor it the audit submits a Repost Item Valuation based on Item and Warehouse, at that entry's posting date and time, with created_by_scheduler set (erpnext/erpnext/stock/stock_ledger_audit.py:150), unless a submitted scheduler-created repost already exists for the same item, warehouse, date and time (erpnext/erpnext/stock/stock_ledger_audit.py:134). The repost's own validation refuses dates up to the last Period Closing Voucher or inside a generated stock closing (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:214, erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:234); such a ValidationError is rolled back to a savepoint and logged against the ledger entry (erpnext/erpnext/stock/stock_ledger_audit.py:162). A submitted repost marks later stock closings outdated (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:397) and is then processed by the usual reposting jobs.",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "The audit is a weekly scheduled job that only runs when repost_incorrect_valuation_entries is set in Stock Reposting Settings.",
+      "vital": true,
+      "evidence": [
+        "erpnext/erpnext/hooks.py:602",
+        "erpnext/erpnext/stock/stock_ledger_audit.py:17"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "One deduplicated long-queue job is enqueued per company, with a 3600 second timeout.",
+      "vital": false,
+      "evidence": [
+        "erpnext/erpnext/stock/stock_ledger_audit.py:21"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "Only entries from the start of the current fiscal year are audited, starting from the qty and stock value of the last entry before that date.",
+      "vital": true,
+      "evidence": [
+        "erpnext/erpnext/stock/stock_ledger_audit.py:32",
+        "erpnext/erpnext/stock/stock_ledger_audit.py:120"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "Item-warehouse pairs with a Queued or In Progress repost (Item and Warehouse based, or Transaction based and not accounting-only) are skipped.",
+      "vital": false,
+      "evidence": [
+        "erpnext/erpnext/stock/stock_ledger_audit.py:52",
+        "erpnext/erpnext/stock/stock_ledger_audit.py:72"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "An entry is incorrect when it fails the Stock Ledger Invariant Check comparison, e.g. its qty_after_transaction or stock_value differs from the running sum of actual_qty or stock_value_difference; the first such entry is taken.",
+      "vital": false,
+      "evidence": [
+        "erpnext/erpnext/stock/report/stock_ledger_invariant_check/stock_ledger_invariant_check.py:150",
+        "erpnext/erpnext/stock/stock_ledger_audit.py:116"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "The audit submits an Item and Warehouse Repost Item Valuation at the incorrect entry's posting date and time with created_by_scheduler = 1, not a correction of the entry itself.",
+      "vital": true,
+      "evidence": [
+        "erpnext/erpnext/stock/stock_ledger_audit.py:150"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "No repost is created when a submitted scheduler-created repost already exists for the same item, warehouse, posting date and time; a ValidationError while creating one is rolled back to a savepoint and logged.",
+      "vital": false,
+      "evidence": [
+        "erpnext/erpnext/stock/stock_ledger_audit.py:134",
+        "erpnext/erpnext/stock/stock_ledger_audit.py:162"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The audit runs nightly over every stock ledger entry since the company's first transaction.",
+      "why_false": "It is in the weekly scheduler list (hooks.py:602) and audits from the start of the current fiscal year only (stock_ledger_audit.py:32)."
+    },
+    {
+      "id": "d2",
+      "text": "When an incorrect entry is found the audit rewrites that entry's qty_after_transaction and stock_value in place.",
+      "why_false": "It changes no ledger entry; it submits a Repost Item Valuation for the item and warehouse (stock_ledger_audit.py:150)."
+    },
+    {
+      "id": "d3",
+      "text": "The repost created by the audit is Transaction based, for the voucher of the incorrect entry.",
+      "why_false": "The created document has based_on 'Item and Warehouse' with the entry's item, warehouse, date and time (stock_ledger_audit.py:153)."
+    }
+  ],
+  "repos": ["erpnext"],
+  "files": [
+    ["erpnext/erpnext/stock/stock_ledger_audit.py"],
+    ["erpnext/erpnext/stock/report/stock_ledger_invariant_check/stock_ledger_invariant_check.py"],
+    ["erpnext/erpnext/hooks.py"],
+    ["erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py"]
+  ]
+}

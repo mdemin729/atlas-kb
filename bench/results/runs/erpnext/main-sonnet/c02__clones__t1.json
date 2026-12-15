@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "c02",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:44:59.970Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0995333,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1619,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001739
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2887,
+      "cacheRead": 34294,
+      "cacheWrite": 16761,
+      "costUsd": 0.0993594
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 20841,
+  "durationMs": 20177,
+  "durationApiMs": 20500,
+  "numTurns": 9,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Mapped discounts are held per row as `mapped_additional_discount_amount`, a per-stock-UOM amount. The mapping hooks live on `AccountsController`, and the totals code on server and client re-applies that field. I did not read the Frappe mapper (`get_mapped_doc`, in the frappe repo, which isn't checked out). So the exact points where it calls `before_mapping` and `after_mapping` are not confirmed.\n\n**Server, deciding what the new document gets** (`erpnext/erpnext/controllers/accounts_controller.py`)\n- `ADDITIONAL_DISCOUNT_FIELDS` (`:131`) names the three header fields. They are compared, copied and reset together.\n- `before_mapping` (`:3572`) acts only when the target already has items and is on the same sales or purchase side (`is_same_transaction_side`, `:3566`). In that case it does one of two things:\n  - If the target has a cash or non-trade discount, `keep_cash_discount` (`:3594`) throws when the source has any discount.\n  - If `has_different_discount` (`:3605`) is true, it calls `move_additional_discount_to_items` (`:3637`) to freeze the existing discount into rows. That sets `mapped_additional_discount_amount = distributed_discount_amount / stock_qty`.\n- `after_mapping` (`:3583`) has three outcomes:\n  - It restores the cash discount.\n  - It calls `set_discount_amount_after_mapping` (`:3649`) when the target had no prior items.\n  - It calls `apply_source_discount_to_mapped_items` (`:3616`) when rows were pulled into an existing document. That temporarily isolates the new rows (`mapped_items_only`, `:3628`), applies the source header discount to them, and freezes it per row.\n- `set_discount_amount_after_mapping` is the \"several invoices from one order\" logic.\n  - It sums the discounts of earlier linked submitted documents.\n  - It adds `get_mapped_discount_applied` (`:3753`), which prorates by `source.discount_amount / Σ distributed_discount_amount`.\n  - It gives the new document only the remainder (`:3745`).\n  - It skips sources that have a percentage, and returns use a negative sign.\n- `sync_mapped_discount_with_header` (`:3554`) zeroes the per-row values if the user edits the header later. `is_discount_header_derived` (`:3545`) avoids that when the header is just the sum of the rows.\n\n**Server, applying it in totals** (`erpnext/erpnext/controllers/taxes_and_totals.py`)\n- `has_mapped_discount` (`:307`) is the switch. It ignores consolidated documents.\n- `apply_mapped_additional_discount` (`:312`) and `apply_mapped_discount_to_item` (`:335`) do the work. They compute `distributed_discount_amount = mapped × stock qty`, reduce `net_amount` and `net_rate`, and force `apply_discount_on = \"Net Total\"`, percentage 0 and `discount_amount = Σ rows`. They throw if the document is a cash discount.\n- The ordinary path, which distributes the header discount across rows and sets `distributed_discount_amount`, is at `:1097-1127`. It is bypassed when mapped values exist (`:77`).\n\n**Browser** (`erpnext/erpnext/public/js/controllers/taxes_and_totals.js`)\n- It mirrors the server logic: `calculate_discount_amount` (`:106`), `apply_mapped_additional_discount` (`:132`), `apply_mapped_discount_to_item` (`:149`) and `has_mapped_discount` (`:169`). If you change the server formula, change this too. One difference: the JS divides `net_rate` by `item.qty`, while the server uses `get_billed_qty`.\n\n**Other consumers**\n- `accounts_controller.py:2425-2440` (the GL postings) reads `distributed_discount_amount`.\n- `accounts_controller.py:5070` and `utilities/transaction_base.py:506` also touch `mapped_additional_discount_amount`. `transaction_base.py:506` is in the diff below but I didn't read its context.\n- `controllers/tests/test_mapped_discounts.py` shows the intended behavior.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/controllers/accounts_controller.py\", \"erpnext/erpnext/controllers/taxes_and_totals.py\", \"erpnext/erpnext/public/js/controllers/taxes_and_totals.js\", \"erpnext/erpnext/utilities/transaction_base.py\", \"erpnext/erpnext/controllers/tests/test_mapped_discounts.py\"]}\n```"
+}

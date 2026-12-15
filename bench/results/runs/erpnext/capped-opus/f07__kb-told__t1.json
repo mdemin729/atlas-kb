@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "f07",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:53:05.489Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2956083,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1769,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001889
+    },
+    "claude-opus-5-5": {
+      "input": 12,
+      "output": 3835,
+      "cacheRead": 102837,
+      "cacheWrite": 24763,
+      "costUsd": 0.2954194
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 31809,
+  "durationMs": 31208,
+  "durationApiMs": 31453,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "In erpnext, the percentage means \"share of the component cost, after deducting the secondary rows that carry their own cost\". The BOM, Stock Entry, Subcontracting Receipt and the BOM form all rely on that meaning in different ways. I traced these code paths by reading them; I did not run any tests.\n\n**1. BOM: deriving the finished good's % and zeroing rows** (`manufacturing/doctype/bom/bom.py`)\n- `calculate_cost` calls `calculate_secondary_items_costs` and then `set_fg_cost_allocation` (`:1160-1161`).\n- `set_fg_cost_allocation` forces `cost_allocation_per = 0` on every row whose `valuation_type` is \"Valuation Rate\" or \"Manual\". It adds up those rows' own `cost` (`:491-495`).\n- It then sets the BOM's `cost_allocation_per = 100 - Σ row %` (`:497`) and `cost_allocation = (raw_material_cost - own_cost) * % / 100` (`:499-502`).\n- `validate` runs `validate_secondary_items_cost` (secondary cost may not exceed RM cost) and `validate_total_cost_allocation`, which requires the total to be exactly 100% (`:315-316`, `:504-518`).\n\n**2. BOM: costing the percentage rows**\n- `calculate_secondary_items_costs` uses `allocation_basis = raw_material_cost - _set_own_cost_secondary_items(...)` (`:1298`).\n- Each percentage row gets `cost = basis * %/100` (`:1302`).\n- `get_bom_items_as_dict` also selects `bom_item.cost_allocation_per` for the item explosion (`:1836`).\n\n**3. Stock Entry (Manufacture)** (`stock/doctype/stock_entry/stock_entry.py`)\n- `set_basic_rate` calls `get_finished_good_cost_allocation_per` (`:2239`). That function does **not** read the BOM's stored field. It returns `100 - Σ` of the `BOM Secondary Item.cost_allocation_per` values for secondary rows actually present with qty, or 100 if there are none (`:2461-2473`).\n- The finished good's rate is multiplied by that % (`:2293-2294`).\n- Each secondary row reads its own % with `frappe.get_value` and gets `basis * %/100 / qty` (`:2300-2322`). The basis is either the sub-assembly component cost, or the outgoing cost minus costed-out items and manually rated finished goods.\n\n**4. Subcontracting Receipt** (`subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py`)\n- `add_secondary_items_of_fg_row` adds own-cost rows first, then percentage rows (`:743-758`).\n- Percentage rows are priced by `get_percentage_secondary_rate`: the finished good's (RM + additional + landed cost voucher + service) cost minus own cost, times %, divided by qty (`:825-834`).\n- `calculate_percentage_secondary_rows` takes the percentages from `get_cost_allocation_map` (`:674-722`) and also returns the total % allocated per finished-good row. Returns use `get_returned_allocated_per` instead (`:694-706`).\n- That total cuts the finished good's amount: `amount * (100 - allocated_per) / 100` (`:1314`).\n- For additional costs, `get_amount_for_costing` reads the BOM's stored `cost_allocation_per` (`:1166`). Only `set_additional_costs_for_return` uses it, to weight costs by amount (`:1072`). If the field were dropped, `frappe.get_value` returns None, so the allocation becomes 0 and the amount weights would be skewed.\n\n**5. BOM form** (`manufacturing/doctype/bom/bom.js`)\n- `erpnext.bom.calculate_secondary_items_cost` repeats the server-side split on the client (`:1012-1035`).\n- The `valuation_type` handler sets `cost_allocation_per` to 0 for any row that isn't \"% of Component Cost\" (`:1222-1227`).\n\nI did not confirm whether forward (non-return) additional-cost distribution also uses this field. The Work Order, Job Card, Production Plan and BOM tests set or assert these percentages, so they would need updating too.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\", \"erpnext/erpnext/manufacturing/doctype/bom/bom.js\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\", \"erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py\", \"erpnext/erpnext/manufacturing/doctype/bom_secondary_item/bom_secondary_item.py\", \"erpnext/erpnext/manufacturing/doctype/bom/test_bom.py\"]}\n```",
+  "maxCalls": 14
+}

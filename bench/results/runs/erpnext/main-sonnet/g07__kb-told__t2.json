@@ -1,0 +1,63 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g07",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:06:41.694Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1324651,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1698,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001838
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3571,
+      "cacheRead": 118393,
+      "cacheWrite": 21176,
+      "costUsd": 0.13228130000000002
+    }
+  },
+  "firstCallCacheRead": 7238,
+  "wallMs": 26204,
+  "durationMs": 25437,
+  "durationApiMs": 25669,
+  "numTurns": 10,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Changing `get_linked_payments_for_doc` would affect the dialog, the server-side document and `on_submit`. The `UnReconcile` button is not one of them, because `doc_has_references` decides it.\n\n**What the function is** (`erpnext/erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py:287`)\n- **Invoices:** for Sales/Purchase Invoice it reads Payment Ledger rows with `against_voucher_no == docname` and `amount < 0`. It groups them by `voucher_no, against_voucher_no`.\n- **Payment Entry and Journal Entry:** it reads Payment Ledger rows with `voucher_no == docname` and `against_voucher_no != docname`. It groups them by `against_voucher_no`.\n- **Advances:** only the Payment Entry / Journal Entry branch appends `get_linked_advances` (line 348). That helper reads Advance Payment Ledger rows with `event == \"Submit\"` and `delinked == 0` (lines 355-377).\n- **Output shape:** rows carry `reference_doctype`, `reference_name`, `allocated_amount`, `account_currency` and `company`. The advance rows have no `account`, `party_type` or `party`, and they use `currency` rather than `account_currency`.\n\n**Callers**\n- **Dialog:** `build_unreconcile_dialog` calls it directly (`erpnext/erpnext/public/js/utils/unreconcile.js:115`). It fills the dialog table with the result, so the columns `reference_doctype`, `reference_name`, `allocated_amount` and `account_currency` must stay.\n- **Server:** `UnreconcilePayment.get_allocations_from_payment` (line 83) wraps it. That method is used by `add_references` (line 90), by `set_allocations_from_ledger` in `before_submit` (line 62), and by `create_unreconcile_doc_for_selection` (line 400).\n- **Selection filter:** `create_unreconcile_doc_for_selection` keeps only the row matching `against_voucher_type` and `against_voucher_no`. For a Payment Entry or Journal Entry, `build_selection_map` (`unreconcile.js:38`) sets those from the row's `reference_doctype` and `reference_name`. Different grouping changes which rows can match.\n\n**Button**\n- `add_unreconcile_btn` (`unreconcile.js:4`) is called from the Sales Invoice, Purchase Invoice, Journal Entry and Payment Entry forms. The Journal Entry form is excluded unless its voucher type is Journal Entry, Bank Entry or Cash Entry.\n- It shows the button only if `doc_has_references` (`unreconcile_payment.py:257`) returns a nonzero count. That function runs its own counts and does not call `get_linked_payments_for_doc`.\n- If you stop returning advances from `get_linked_payments_for_doc`, `doc_has_references` still counts Advance Payment Ledger rows. The button could then show for a voucher with an empty dialog. Change both together.\n\n**Before submit and on submit**\n- `before_submit` rebuilds the ledger rows. It throws if an allocation row isn't found by `(reference_doctype, reference_name)` (line 69). It then overwrites `account`, `party_type`, `party`, `allocated_amount` and `account_currency` from the ledger row (line 79).\n- Advance rows have no `account`, `party_type` or `party`, so those fields get set to `None` (`get_linked_advances` doesn't select them).\n- `on_submit` (line 96) runs `cancel_legacy_return_exchange_journal` first. For each allocation it then does the following:\n  - **Reference unlinking:** `unlink_ref_doc_from_payment_entries` (`erpnext/erpnext/accounts/utils.py:1031`) clears Journal Entry Account references and zeroes Payment Entry Reference `allocated_amount`. It updates Payment Requests. It resets General Ledger `against_voucher` fields. It points Payment Ledger rows back at themselves. It sets Advance Payment Ledger `delinked = 1`. It also removes invoice advance rows.\n  - **Order advances:** when an invoice had consumed an order advance (`advance_voucher_no` and `payment_request` set), the allocation moves back onto the order reference (`utils.py:1105-1176`).\n  - **Exchange gain/loss:** `cancel_exchange_gain_loss_journal` (`utils.py:843`) cancels only the two-row journal that references both the parent and the referenced document.\n  - **Outstanding amounts:** `update_voucher_outstanding` (`utils.py:2277`) recomputes invoice outstanding and syncs the payment schedule. For order doctypes it calls `set_total_advance_paid`. It returns early if `party_type` or `party` is missing, which is why advance rows lose nothing there.\n  - **Mark done:** the row's `unlinked` flag is set.\n\n**Return-against-invoice journals**\n- `cancel_legacy_return_exchange_journal` (`unreconcile_payment.py:116`) applies only to a system-generated Credit Note or Debit Note journal with two rows, where exactly one row references a return invoice.\n- It also requires an allocation whose `reference_doctype` and `reference_name` match that return invoice, so changing what the function returns can switch it on or off.\n- It then validates the old exchange journal match and cancels it. It throws \"Exchange Journal Mismatch\" or \"Ambiguous Exchange Journal\" if it can't match the journal uniquely.\n- `test_31_unreconcile_return_exchange_journal` (`erpnext/erpnext/controllers/tests/test_accounts_controller.py:1383`) asserts 2 allocations, so it will catch regrouping.\n\n**Not established:** I didn't check whether anything outside `erpnext/erpnext` calls these methods, or what the tests assert beyond test 31.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py\",\"erpnext/erpnext/public/js/utils/unreconcile.js\",\"erpnext/erpnext/accounts/utils.py\",\"erpnext/erpnext/controllers/tests/test_accounts_controller.py\",\"erpnext/erpnext/accounts/doctype/journal_entry/journal_entry.js\",\"erpnext/erpnext/accounts/doctype/payment_entry/payment_entry.js\"]}\n```"
+}

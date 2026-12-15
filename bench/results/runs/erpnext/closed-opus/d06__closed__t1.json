@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "d06",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T00:53:33.545Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0912023,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1611,
+      "output": 406,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0003641
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 4122,
+      "cacheRead": 1711,
+      "cacheWrite": 1006,
+      "costUsd": 0.0908382
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 32858,
+  "durationMs": 32319,
+  "durationApiMs": 34464,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I can't see the code at `316a03a7b660`, so this comes from my knowledge of the ERPNext `develop` branch around that time. Treat every line number as unverified and check each one before you change anything.\n\n**Trigger.** `StockEntry.update_work_order` runs from `on_submit` and `on_cancel` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py`). Steps:\n- If `job_card` is set, it updates the Job Card's transferred quantities.\n- If `work_order` is set, it loads the Work Order and rejects it if it is not submitted or is \"Stopped\".\n- Only when `fg_completed_qty` is non-zero does it call `pro_doc.run_method(\"update_work_order_qty\")`.\n- For `purpose == \"Manufacture\"` it then calls `update_planned_qty` (Bin planned qty), and in newer code also updates batch produced quantity.\n- It then calls `update_status`, and `set_actual_dates()` when the Work Order has no operations.\n\nI can't confirm the exact order of these steps at this commit.\n\n**The method.** `WorkOrder.update_work_order_qty` is in `erpnext/erpnext/manufacturing/doctype/work_order/work_order.py`. It loops over two pairs:\n- `(\"Manufacture\", \"produced_qty\")`\n- `(\"Material Transfer for Manufacture\", \"material_transferred_for_manufacturing\")`\n\nIt skips the transfer pair entirely when the Work Order has `operations` and `transfer_material_against == \"Job Card\"`. In that case the transferred quantity comes from Job Cards instead.\n\n**Summing.** `get_transferred_or_manufactured_qty(purpose)` sums over submitted (`docstatus = 1`) Stock Entries with matching `work_order` and `purpose`:\n- Manufacture: `SUM(fg_completed_qty) - SUM(process_loss_qty)`\n- Transfer: `SUM(fg_completed_qty)`\n\n**Over-production check.** The limit is `qty * (1 + overproduction_percentage_for_work_order/100)`, read from Manufacturing Settings. Exceeding it throws `StockOverProductionError`. I couldn't confirm whether transfers use a separate setting at this commit. After the check, the method calls `db_set(fieldname, qty)` and `set_process_loss_qty()`.\n\n**Downstream refreshes:**\n- **Sales Order:** if `sales_order` and `sales_order_item` are set, it calls `update_produced_qty_in_so_item` (`erpnext/erpnext/selling/doctype/sales_order/sales_order.py`). That sets `Sales Order Item.produced_qty` to the sum of `produced_qty` over all submitted Work Orders for that item.\n- **Production Plan:** if `production_plan` is set:\n  - `set_produced_qty_for_sub_assembly_item` writes `Production Plan Sub Assembly Item.wo_produced_qty`.\n  - `update_production_plan_status` sums `produced_qty` of submitted Work Orders per `production_plan_item`. It then calls `ProductionPlan.update_produced_pending_qty`, which sets `po_items.produced_qty` and `pending_qty` and the plan status (`erpnext/erpnext/manufacturing/doctype/production_plan/production_plan.py`).\n\n**If you change or remove the method:**\n- Work Order quantities would go stale.\n- The over-production guard on submit would disappear.\n- Sales Order Item and Production Plan quantities and status would stop updating.\n- `update_status` would compute status from stale quantities.\n- Cancelling an entry would no longer reverse any of these.\n\nCheck for other callers (for example Job Card or patches); I couldn't enumerate them.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/manufacturing/doctype/work_order/work_order.py\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\", \"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\", \"erpnext/erpnext/manufacturing/doctype/production_plan/production_plan.py\", \"erpnext/erpnext/manufacturing/doctype/manufacturing_settings/manufacturing_settings.json\"]}\n```"
+}

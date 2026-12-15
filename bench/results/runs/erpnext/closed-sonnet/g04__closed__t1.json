@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-sonnet",
+  "task": "g04",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T01:44:56.100Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.03640729999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1603,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017180000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 2,
+      "output": 3206,
+      "cacheRead": 1635,
+      "cacheWrite": 1002,
+      "costUsd": 0.03623549999999999
+    }
+  },
+  "firstCallCacheRead": 1635,
+  "wallMs": 24477,
+  "durationMs": 23881,
+  "durationApiMs": 24286,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I can't see the code in this session, so this answer is from memory of ERPNext's bulk transaction feature. I couldn't confirm line numbers at `316a03a7b660`, so the citations are file-level only. Check the details below against the checkout.\n\n**Client (list action)**\n- `erpnext/selling/doctype/sales_order/sales_order_list.js` and the equivalent `*_list.js` files for Delivery Note, Purchase Order and others add the \"Create\" action items. Each one calls `erpnext.bulk_transaction_processing.create(listview, from_doctype, to_doctype)`.\n- `erpnext/public/js/bulk_transaction_processing.js` defines `create`. It collects the checked rows, apparently keeping only submitted ones (`docstatus == 1`). I'm not certain of that filter. It then calls `erpnext.utilities.bulk_transaction.transaction_processing` through `frappe.call`.\n\n**Server**\nAll of these are in `erpnext/utilities/bulk_transaction.py`.\n- `transaction_processing(data, from_doctype, to_doctype)` parses the JSON and runs `job` inline for small batches. For larger batches it enqueues `job` as a background job.\n- `job(...)` loops over the rows. For each row it sets a savepoint and calls `task`. On an exception it rolls back to the savepoint and counts a failure. It records each outcome with `update_logger(...)` as a `Bulk Transaction Log` / `Bulk Transaction Log Detail` row, with status Success or Failed. It then calls `show_job_status`.\n- `task(doc_name, from_doctype, to_doctype)` looks up the mapper function for the from/to doctype pair. It calls the mapper, then `obj.flags.ignore_validate = True`, `obj.set_title_field()` and `obj.insert(ignore_mandatory=True)`. **This is where the target is saved as a draft.**\n- Retry is `retry_failing_transaction(log_date=None)`, which re-runs the Failed log details. I believe a scheduler entry in `erpnext/hooks.py` (`scheduler_events`) triggers it automatically, but I couldn't confirm which frequency.\n\n**Mapping functions**\nThese are the `make_*` document mappers used by the `task` mapper table. Examples are `make_sales_invoice` and `make_delivery_note` in `sales_order.py`, `make_purchase_invoice` in `purchase_order.py`, and the Delivery Note and Purchase Receipt equivalents. They branch on `frappe.flags.bulk_transaction`. I don't remember exactly what changes. It probably relaxes permission checks and some validations or missing-value handling when called in bulk. Read each mapper's `frappe.flags.bulk_transaction` branch before changing it.\n\n**Changes to make**\n1. In `task`, replace the draft-only insert with insert followed by `submit()`. Remove `ignore_validate` and `ignore_mandatory` if submit should enforce validation.\n2. Keep the per-row savepoint in `job`, so a failed submit rolls back that row.\n3. Remove the scheduler entry in `hooks.py` for the retry function, and the retry button or UI if there is one. Decide whether `retry_failing_transaction` stays as a manual action.\n\n**Not established:** the exact skip rules for source documents, the retry schedule, and the precise bulk-flag differences per mapper.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/utilities/bulk_transaction.py\", \"erpnext/erpnext/public/js/bulk_transaction_processing.js\", \"erpnext/erpnext/selling/doctype/sales_order/sales_order_list.js\", \"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\", \"erpnext/erpnext/buying/doctype/purchase_order/purchase_order.py\", \"erpnext/erpnext/hooks.py\"]}\n```"
+}

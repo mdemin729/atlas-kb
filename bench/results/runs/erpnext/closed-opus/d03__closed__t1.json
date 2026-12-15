@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "d03",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T00:43:47.561Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0880814,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1627,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001752
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 3969,
+      "cacheRead": 1711,
+      "cacheWrite": 1022,
+      "costUsd": 0.0879062
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 33818,
+  "durationMs": 33274,
+  "durationApiMs": 33689,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Registration.** `erpnext/erpnext/hooks.py` defines the list `period_closing_doctypes`. That list includes `\"Asset Capitalization\"`, `\"Asset Repair\"`, `\"Journal Entry\"` and others. `doc_events` maps `tuple(period_closing_doctypes)` → `\"validate\": \"erpnext.accounts.doctype.accounting_period.accounting_period.validate_accounting_period_on_doc_save\"`. The first change is to add `\"Asset Value Adjustment\"` to that list. That wires the hook automatically. I could not confirm exact line numbers in `hooks.py`.\n\n**Date resolution.** `validate_accounting_period_on_doc_save` is in `erpnext/erpnext/accounts/doctype/accounting_period/accounting_period.py`. It branches on `doc.doctype` to choose the date:\n- `Bank Clearance` → skipped.\n- `Asset` → `available_for_use_date`, skipped if `is_existing_asset`.\n- `Asset Repair` → `completion_date`.\n- `Period Closing Voucher` → `period_end_date`.\n- everything else → `doc.posting_date`.\n\n`Asset Capitalization` uses `posting_date`, so it falls through to the default. `Asset Value Adjustment` stores its date in the field **`date`** and has no `posting_date`. You must add an explicit `elif doc.doctype == \"Asset Value Adjustment\": date = doc.date` branch. Without it the check compares `None` against the period range and never matches.\n\nThe function then joins `Accounting Period` with the child table `Closed Document` on these conditions: company, `document_type == doc.doctype`, `closed == 1`, and the date between `start_date` and `end_date`. On a match it throws `ClosedAccountingPeriod`.\n\n**Which doctypes a period closes.**\n- **New periods:** `AccountingPeriod.before_insert` calls `bootstrap_doctypes_for_closing()`. If `closed_documents` is empty, this fills it from `frappe.get_hooks(\"period_closing_doctypes\")` with `closed: 1`.\n- **Existing periods:** they do not pick up the new doctype. You need a patch that appends a `Closed Document` row (`document_type=\"Asset Value Adjustment\"`, `closed=1`) to each existing `Accounting Period`. Register it in `erpnext/erpnext/patches.txt`. Otherwise users must add the row by hand.\n\n**Bypass role.** I believe recent versions add an `exempted_role` field on `Accounting Period`; the check returns early if the user holds that role. I could not verify this at this commit, so check the doctype JSON and the function body.\n\n**Journal entry coverage today.** On submit, `AssetValueAdjustment.make_depreciation_entry` (`erpnext/erpnext/assets/doctype/asset_value_adjustment/asset_value_adjustment.py`) creates and submits a `Journal Entry` with `posting_date = self.date`. `Journal Entry` is already registered, so that submit is refused when the period closes `Journal Entry`.\n\n`erpnext/erpnext/accounts/general_ledger.py` (`validate_accounting_period`) also checks GL entries by `voucher_type`. So submission is already blocked indirectly, but:\n- the error names the Journal Entry, not the adjustment;\n- saving a draft adjustment is not blocked;\n- nothing is blocked if only the adjustment doctype is closed.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/accounts/doctype/accounting_period/accounting_period.py\", \"erpnext/erpnext/accounts/doctype/accounting_period/accounting_period.json\", \"erpnext/erpnext/accounts/doctype/closed_document/closed_document.json\", \"erpnext/erpnext/assets/doctype/asset_value_adjustment/asset_value_adjustment.py\", \"erpnext/erpnext/assets/doctype/asset_value_adjustment/asset_value_adjustment.json\", \"erpnext/erpnext/accounts/general_ledger.py\", \"erpnext/erpnext/patches.txt\"]}\n```"
+}

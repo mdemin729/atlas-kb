@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "g07",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:26:11.420Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1373319,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1771,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001901
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 3294,
+      "cacheRead": 136538,
+      "cacheWrite": 22629,
+      "costUsd": 0.1371418
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 26197,
+  "durationMs": 25522,
+  "durationApiMs": 25563,
+  "numTurns": 11,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`get_linked_payments_for_doc` is in `erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py:287`. I read the code only. I did not run it or any tests, and I did not check the return-against-invoice case against its test.\n\n**Callers**\n- **Form dialog:** `build_unreconcile_dialog` in `erpnext/public/js/utils/unreconcile.js:115` calls it with company, doctype and docname. The dialog then uses these fields from each row:\n  - `reference_doctype`, `reference_name`, `allocated_amount` and `account_currency` as columns.\n  - `company` when `build_selection_map` (`unreconcile.js:38-64`) builds the selection.\n  - `create_unreconcile_docs` (`unreconcile.js:160`) then calls `create_unreconcile_doc_for_selection`.\n- **Server:** `UnreconcilePayment.get_allocations_from_payment` (`unreconcile_payment.py:83`) wraps it. `add_references` (`:90`) copies its rows into `allocations`, and `set_allocations_from_ledger` (`:64`, run from `before_submit`) re-reads it. `create_unreconcile_doc_for_selection` (`:380`) calls `add_references`, then keeps only the row that matches the selected `against_voucher_type` and `against_voucher_no`.\n- **Test:** `test_31_unreconcile_return_exchange_journal` (`controllers/tests/test_accounts_controller.py:1383`) calls `add_references` and expects 2 allocations.\n\n**Button**\nThe function does not decide this. `add_unreconcile_btn` (`unreconcile.js:4`) is called from the Payment Entry, Journal Entry, Sales Invoice and Purchase Invoice forms. It applies a doctype check (Journal Entry only for the Journal Entry, Bank Entry and Cash Entry voucher types). It then shows the button if `doc_has_references` (`unreconcile_payment.py:257`) returns a non-zero count. That function runs its own separate count queries.\n- For invoices it counts Payment Ledger rows with a negative amount.\n- For Payment Entry and Journal Entry it counts Payment Ledger rows plus Advance Payment Ledger rows with event \"Submit\".\n\nIf you change the listing, change `doc_has_references` too. Otherwise the button can show with an empty dialog, or not show when allocations exist.\n\n**Before and on submit**\n- **Before submit:** each row must match a `(reference_doctype, reference_name)` pair in the fresh result, or it throws. The matched row then overwrites `account`, `party_type`, `party`, `allocated_amount` and `account_currency`.\n- **Grouping:** invoices group by `voucher_no` and `against_voucher_no`. Payment Entry and Journal Entry group by `against_voucher_no`. `get_linked_advances` (`:355`) groups by `against_voucher_no`.\n- **Advance rows:** they do not select `account`, `party_type`, `party` or `account_currency`, and they select `currency` instead. If advances are dropped, the matching rows fail the `before_submit` check. If grouping changes, the keys no longer match.\n\n**On submit** (`on_submit`, `:96`)\n1. `cancel_legacy_return_exchange_journal` runs first.\n2. For each allocation, `unlink_ref_doc_from_payment_entries` (`erpnext/accounts/utils.py:1031`) does the following:\n   - Clears the Journal Entry Account reference and advance fields.\n   - Zeroes the Payment Entry Reference `allocated_amount`, fixes the Payment Request, and reposts advance GL entries, the Advance Payment Ledger and the Payment Entry totals. It also moves an advance that was consumed from an order back onto the order reference.\n   - Points GL `against_voucher` fields back to the voucher itself.\n   - Sets Payment Ledger `against_voucher` back to the voucher itself.\n   - Marks Advance Payment Ledger rows as delinked.\n   - Deletes the Sales Invoice and Purchase Invoice advance rows.\n3. `cancel_exchange_gain_loss_journal` (`utils.py:843`) cancels the two-row exchange gain/loss journal that links the allocated document and the voucher.\n4. `update_voucher_outstanding` (`utils.py:2277`) recomputes `outstanding_amount` from the Payment Ledger and syncs the payment schedule. For order doctypes it calls `set_total_advance_paid` instead, which updates the order's advance. That is why advance rows matter.\n5. The row's `unlinked` flag is set.\n\n**Return-against-invoice journals**\n`cancel_legacy_return_exchange_journal` (`:116`) applies only to a Journal Entry that meets all of these:\n- Submitted and system-generated.\n- Voucher type Credit Note or Debit Note.\n- Exactly two accounts, with exactly one return invoice row.\n- That return invoice appears in `self.allocations`.\n\nIt then finds the old exchange journals, checks they match uniquely, and cancels the journal. It throws on an ambiguous or mismatched match. Changing the listing can stop this path from running, because it depends on the return invoice being an allocation row.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/accounts/doctype/unreconcile_payment/unreconcile_payment.py\",\"erpnext/erpnext/public/js/utils/unreconcile.js\",\"erpnext/erpnext/accounts/utils.py\",\"erpnext/erpnext/controllers/tests/test_accounts_controller.py\"]}\n```",
+  "maxCalls": 14
+}

@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b11",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:09:09.125Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0774536,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1698,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001828
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3037,
+      "cacheRead": 55448,
+      "cacheWrite": 10334,
+      "costUsd": 0.0772708
+    }
+  },
+  "firstCallCacheRead": 7960,
+  "wallMs": 24609,
+  "durationMs": 20468,
+  "durationApiMs": 20846,
+  "numTurns": 12,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Additional cost is currently split by value, and only across the finished rows. Changing it means editing the allocation function, the repost rate function, and one filter in the GL code.\n\n**Which rows get cost, and in what proportion**\n- `get_additional_cost_allocation` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:2740`) decides both. For Manufacture and Repack it keeps only rows with `is_finished_item`, so scrap and secondary rows get nothing.\n- It then returns `basic_amount` as the basis, which is split by value. It falls back to `transfer_qty` only when the total basic amount is zero.\n- To split by quantity with scrap included, change both the row filter and the basis here. The filter would need to include `is_scrap_item` rows. I did not check that field's name on Stock Entry Detail.\n- `get_additional_cost_split` (`stock_entry.py:2712`) turns that basis into weights and calls `split_by_weights` for each expense account. It needs no logic change, but it reads `incoming_items[0].precision`, so the incoming list must not be empty.\n\n**How the share reaches the rows**\n- `calculate_rate_and_amount` (`stock_entry.py:2224`) runs `distribute_additional_costs` and then `update_valuation_rate`.\n- `distribute_additional_costs` (`stock_entry.py:2699`) writes each row's `additional_cost`. It should work unchanged.\n- `update_valuation_rate` (`stock_entry.py:2752`) sets `amount = basic_amount + additional_cost + landed_cost_voucher_amount`. It sets `valuation_rate = basic_rate + (additional_cost + landed_cost_voucher_amount) / transfer_qty`. It also works unchanged, but scrap rows would now carry cost in `amount` and `valuation_rate`.\n\n**GL entries**\n- `get_gl_entries` (`stock_entry.py:3503`) reads the same `get_additional_cost_split`. Once scrap rows have a share, they get credit lines on the expense account too, so it needs no edit.\n\n**Repost and the finished goods' rate**\n- `recalculate_amounts_in_stock_entry` (`erpnext/erpnext/stock/stock_ledger.py:2279`) re-runs `calculate_rate_and_amount` and saves the rows. Its row-update condition at line 2293 already covers Manufacture and Repack, so it should need no change.\n- `get_produced_row_rate` (`stock_ledger.py:2002`) must change.\n  - It treats every output with `t_warehouse` and no `s_warehouse` as an output, and it sorts them by `amount desc`.\n  - It gives the largest finished good the remainder: `consumed + total_additional_costs + landed cost − other outputs`.\n  - The other outputs are priced at `amount / actual_qty`.\n  - Scrap rows are in that outputs list. If they receive cost, the remainder maths and the choice of absorber row must still add up to the total.\n- It is called at `stock_ledger.py:1556` and `stock_ledger.py:1800`. The gate `is_manufactured_finished_good` (`stock_ledger.py:3745`) covers Manufacture only and requires `is_finished_item`. If scrap rows are now rated by this path, that gate may need to change.\n\n**Where a work-order Manufacture entry's cost rows come from**\n- `stock_entry.py:4481` calls `add_additional_cost` (`erpnext/erpnext/manufacturing/doctype/bom/bom.py:2019`).\n- It clears `additional_costs`, then adds non-stock BOM item costs through `add_non_stock_items_cost` (`bom.py:2031`) and operating costs through `add_operations_cost` (`bom.py:2249`).\n- These only create the cost rows. They don't decide the split, so they need no change.\n\n**Not established**\n- I did not read the scrap-row flag on Stock Entry Detail, so I haven't confirmed its name.\n- I did not trace the code at `stock_ledger.py:1556` and `1800` beyond the `get_produced_row_rate` call.\n- I did not check existing tests.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\"]}\n```"
+}

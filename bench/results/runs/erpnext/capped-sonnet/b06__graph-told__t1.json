@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b06",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:19:30.305Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1394255,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1751,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001866
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4293,
+      "cacheRead": 97169,
+      "cacheWrite": 21642,
+      "costUsd": 0.1392389
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 31944,
+  "durationMs": 27956,
+  "durationApiMs": 28062,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Computation today.** The Bin's `reserved_stock` is stored, not derived on read.\n- `Bin.update_reserved_stock` (`erpnext/erpnext/stock/doctype/bin/bin.py:207-216`) recomputes it and writes it with `db_set`.\n- It calls `get_sre_reserved_qty_for_item_and_warehouse` (`erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py:996`).\n- That function sums `reserved_qty - delivered_qty - transferred_qty - consumed_qty` over submitted Stock Reservation Entries (SREs) for the item and warehouse. It only counts rows where `delivered_qty < reserved_qty`.\n\n**What triggers the refresh.**\n- `StockReservationEntry.update_reserved_stock_in_bin` (`stock_reservation_entry.py:651`) is called on submit, update-after-submit and cancel (`stock_reservation_entry.py:133,143,151`).\n- A second path refreshes each affected warehouse directly (`stock_reservation_entry.py:237`).\n- Controllers call it after they change the delivered, transferred or consumed quantities:\n  - `erpnext/erpnext/controllers/stock_controller.py:2679,2707`\n  - `erpnext/erpnext/controllers/selling_controller.py:1309,1563`\n  - `erpnext/erpnext/controllers/subcontracting_inward_controller.py:1312`\n  - `erpnext/erpnext/subcontracting/doctype/subcontracting_order/subcontracting_order.py:653`\n  - `erpnext/erpnext/manufacturing/doctype/work_order/work_order.py:2493,2704,3166,4640`\n- `erpnext/erpnext/stock/doctype/item/item.py:1638` calls `Bin.update_reserved_stock` directly.\n- The transaction deletion record recalculates the column (`erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py:761-778`).\n- The patch `erpnext/erpnext/patches/v15_0/set_reserved_stock_in_bin.py` backfilled it. It used only `reserved_qty - delivered_qty`.\n\n**Stock-ledger validations that read the Bin column.**\n- `get_stock_ledger_details` (`erpnext/erpnext/stock/stock_ledger.py:321`) reads it from the Bin into `args.reserved_stock`.\n- `validate_negative_qty_in_future_sle` then uses it (`stock_ledger.py:3423-3425,3460`), together with `is_reserved_stock_drawn` (`:3464`).\n- `validate_reserved_stock` (`:3537`) throws when the balance minus `reserved_stock` is negative.\n- Without the column, or with a stale one, these checks would stop firing or fire wrongly. If it were dropped, the read at `:321` would break.\n\n**Validations that compute reservations themselves.**\n- `get_reserved_stock` (`stock_ledger.py:894-915`) sums SREs live. It subtracts delivered, transferred and consumed quantities and filters on `creation <= posting_datetime`.\n- It feeds `get_reserved_stock_to_keep` (`:1896`), which is used in the stock-reconciliation check around `:1919`.\n- It also feeds the insufficient-stock message at `:2624`.\n- These would be unaffected by the column.\n\n**Point of sale.**\n- `erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py` reads the column at lines 994-1000, 1031-1039 and 1117-1124.\n- Available quantity is `actual_qty - reserved_stock` (minus any quantity already reserved by POS invoices).\n- Negative stock is allowed only when `reserved_stock <= 0` (`is_negative_stock_allowed_in_pos`, `:1046`).\n- A positive `reserved_stock` forces the stock check (`is_stock_check_needed`, `:1136`).\n\n**Other readers and non-readers.**\n- Readers of the Bin column:\n  - `erpnext/erpnext/stock/utils.py:305`\n  - the `stock_projected_qty` report (`erpnext/erpnext/stock/report/stock_projected_qty/stock_projected_qty.py:78,248`)\n  - the `reserved_stock` report (`erpnext/erpnext/stock/report/reserved_stock/reserved_stock.py:97-100`)\n  - the Item stock-UOM change guard (`item.py:1667`)\n- Compute from SREs and ignore the column:\n  - the `stock_balance` report (`stock_balance.py:445-459`)\n  - the item dashboard (`erpnext/erpnext/stock/dashboard/item_dashboard.py:127-144`)\n  - the serial and batch reservation checks (`erpnext/erpnext/stock/doctype/serial_and_batch_bundle/serial_and_batch_bundle.py`, which has an `ignore_reserved_stock` option)\n\nI did not trace the callers of the `stock/utils.py:305` read, so I can't say which flows depend on it.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py\",\"erpnext/erpnext/controllers/stock_controller.py\",\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\",\"erpnext/erpnext/stock/doctype/item/item.py\",\"erpnext/erpnext/stock/report/stock_balance/stock_balance.py\"]}\n```",
+  "maxCalls": 14
+}

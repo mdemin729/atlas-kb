@@ -1,0 +1,62 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "e08",
+  "arm": "graph-installed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:21:19.072Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10086650000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1616,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017410000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2907,
+      "cacheRead": 52944,
+      "cacheWrite": 16577,
+      "costUsd": 0.1006924
+    }
+  },
+  "firstCallCacheRead": 5079,
+  "wallMs": 25238,
+  "durationMs": 24553,
+  "durationApiMs": 21639,
+  "numTurns": 9,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Grep": 5,
+    "Read": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Weekly hook is at hooks.py:602 (the `\"weekly\"` list). The repost's own repost then runs via the normal Repost Item Valuation flow.\n\nThe scheduler path is `erpnext.stock.stock_ledger_audit.audit_stock_ledger_entries`. All of it is in the `erpnext` repo. I did not read the `Repost Item Valuation` validation code, so I can't say which checks raise when the document is submitted.\n\n**Trigger and gate**\n- The job is registered under `scheduler_events[\"weekly\"]` (`erpnext/erpnext/hooks.py:600-603`).\n- `audit_stock_ledger_entries` returns immediately unless the Stock Reposting Settings checkbox `repost_incorrect_valuation_entries` is set (`erpnext/erpnext/stock/stock_ledger_audit.py:17-18`). The field is defined in `stock_reposting_settings.json:128`.\n\n**Splitting and queueing**\n- It enqueues one job per Company on the `long` queue, with a 3600 s timeout and `job_id=\"audit_stock_ledger_entries::<company>\"`. `deduplicate=True` stops a duplicate job for the same company (`stock_ledger_audit.py:20-28`).\n- Each job runs `audit_company_stock_ledger_entries`, which builds a `StockLedgerAudit` and calls `run()` (`:31-34`).\n\n**Period and opening**\n- The audit starts at the start date of the current fiscal year for that company. It looks this up with `get_fiscal_year(today(), company, raise_on_missing=False)`, and the company is skipped if no fiscal year exists (`:32-34`).\n- It examines the distinct `(item_code, warehouse)` pairs that have non-cancelled Stock Ledger Entries (SLEs) at or after that date (`:59-70`).\n- The opening balance is the latest non-cancelled SLE for that pair before the start date. It supplies `qty_after_transaction` and `stock_value` (`:120-132`). If there is none, the balance starts at zero (`stock_ledger_invariant_check.py:55-58`).\n\n**Excluded pairs**\n- Pairs with a pending Repost Item Valuation (docstatus 1, status Queued or In Progress) for the same company are skipped (`stock_ledger_audit.py:72-98`). That covers:\n  - \"Item and Warehouse\" reposts, matched on their own item and warehouse.\n  - \"Transaction\" reposts without `repost_only_accounting_ledgers`, matched on the item-warehouse pairs of the voucher's SLEs.\n\n**What counts as incorrect**\n- The code walks the pair's SLEs in `posting_datetime, creation` order. `add_invariant_check_fields` recomputes running quantity and stock value from the opening balance (`stock_ledger_invariant_check.py:55-95`).\n- The first SLE that fails `is_sle_has_correct_data` (`:150-158`) is the incorrect one. An SLE passes only if all of these hold, at float or currency precision:\n  - the quantity difference is 0;\n  - the stock-value difference is 0;\n  - the FIFO queue quantity and value differences are 0;\n  - the valuation difference times `qty_after_transaction` is below the currency tolerance.\n\n**Document created**\n- `create_repost` skips the SLE if a submitted scheduler-created Repost Item Valuation already exists for the same item, warehouse, `posting_date` and `posting_time` (`has_scheduler_repost`, `:134-145`).\n- Otherwise it creates and submits a Repost Item Valuation with these fields (`:150-161`):\n  - `based_on` = \"Item and Warehouse\"\n  - `company`\n  - `item_code`\n  - `warehouse`\n  - `posting_date` and `posting_time` of the bad SLE\n  - `created_by_scheduler` = 1\n- The normal repost machinery in `repost_item_valuation.py` then does the repost from that posting point.\n\n**Validation failure**\n- `create_repost` sets a savepoint (`stock_ledger_audit`) before submitting. On `frappe.ValidationError` it rolls back to that savepoint and calls `frappe.log_error` with \"Unable to repost incorrect Stock Ledger Entry {0}\", referencing the SLE (`:148-168`).\n- The audit then carries on with the next pair.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/stock_ledger_audit.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/stock/report/stock_ledger_invariant_check/stock_ledger_invariant_check.py\", \"erpnext/erpnext/stock/doctype/stock_reposting_settings/stock_reposting_settings.json\", \"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.json\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 0
+}

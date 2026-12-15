@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "c02",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:44:32.670Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1034456,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1693,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001833
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3370,
+      "cacheRead": 64303,
+      "cacheWrite": 15778,
+      "costUsd": 0.1032623
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 27299,
+  "durationMs": 23152,
+  "durationApiMs": 23430,
+  "numTurns": 12,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The carry-over is decided by one server-side block and then applied by both totals calculators. I didn't trace where `before_mapping` and `after_mapping` are called from in the mapper (frappe framework), so that wiring is unconfirmed.\n\n**Server: deciding what the new document receives (`erpnext/controllers/accounts_controller.py`)**\n- `ADDITIONAL_DISCOUNT_FIELDS` (:131) lists the three header fields that get copied or preserved.\n- `before_mapping` (:3572) runs only for same-side documents (sales to sales, purchase to purchase). It does three things:\n  - If the target already has a cash or non-trade discount, `keep_cash_discount` (:3594) preserves it. It throws if the source also has a discount.\n  - Otherwise, if `has_different_discount` (:3605) says the target's own discount differs from the source's, it freezes that discount onto the existing rows with `move_additional_discount_to_items` (:3637).\n  - Otherwise nothing is changed here.\n- `after_mapping` (:3583) then branches:\n  - The cash-discount case restores the saved fields.\n  - The plain-mapping case calls `set_discount_amount_after_mapping` (:3649).\n  - The existing-discount case calls `apply_source_discount_to_mapped_items` (:3616), which uses `mapped_items_only` (:3628) so only the newly pulled rows get the source discount.\n- `set_discount_amount_after_mapping` stops a Sales Order's discount from being copied in full to every Sales Invoice. It sums the discount already used by earlier documents (SQL at :3687-3731, plus `get_mapped_discount_applied` at :3753) and gives the new document only the remainder. Returns get a negated amount (:3741-3747).\n- It skips the remainder logic when `additional_discount_percentage` is set on the source (:3672). It also skips it when the source rows already carry a mapped discount (:3666).\n\n**How it is held per row**\n- `mapped_additional_discount_amount` is a per-stock-unit currency field on the item doctypes, for example `erpnext/selling/doctype/sales_invoice_item/sales_invoice_item.py:70`.\n- `move_additional_discount_to_items` (:3644) fills it as `distributed_discount_amount / stock_qty`. The Sales Order field map also references it (`selling/doctype/sales_order/sales_order.py:2113`).\n- `has_mapped_discount` (:3529) is the switch the other code checks.\n- Editing the header discount clears the row values (`sync_mapped_discount_with_header`, :3554, which uses `is_discount_header_derived`, :3545). Changing an item clears its row value (`drop_mapped_discount`, :3536; called from `utilities/transaction_base.py:506`). `update_child_qty_rate` also checks it (:5070).\n\n**Server: totals (`erpnext/controllers/taxes_and_totals.py`)**\n- `has_mapped_discount` (:307) and `apply_mapped_additional_discount` (:312) rebuild the header from the rows. For each row, `apply_mapped_discount_to_item` (:335) sets `distributed_discount_amount = mapped amount × stock qty` and lowers `net_amount` and `net_rate`.\n- The header is then forced to `apply_discount_on = \"Net Total\"`, `additional_discount_percentage = 0`, and `discount_amount` equal to the sum of the row amounts (:327-332).\n- The regular header calculation is skipped when row discounts exist (:77).\n- Tax-inclusive rates add `_mapped_discount_inclusive_amount` (:438).\n\n**Browser (`erpnext/public/js/controllers/taxes_and_totals.js`)**\n- This mirrors the server logic:\n  - `calculate_discount_amount` (:106) skips the header discount when row discounts exist.\n  - `apply_mapped_additional_discount` (:132) and `apply_mapped_discount_to_item` (:149) rebuild the totals from the rows.\n  - `has_mapped_discount` (:169), `drop_mapped_discount` (:176) and `clear_mapped_discounts` (:185) handle edits.\n  - Row amounts feed `_mapped_discount_inclusive_amount` (:410).\n- One difference: the JS divides net rate by `item.qty` (:160). The server uses `get_billed_qty` (`taxes_and_totals.py:346`), which includes rejected quantity. I didn't check whether this matters.\n\n**To change the behaviour**\n- Change the Python in lockstep with the JS.\n- Test cases are in `erpnext/controllers/tests/test_mapped_discounts.py`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/controllers/accounts_controller.py\",\"erpnext/erpnext/controllers/taxes_and_totals.py\",\"erpnext/erpnext/public/js/controllers/taxes_and_totals.js\",\"erpnext/erpnext/utilities/transaction_base.py\",\"erpnext/erpnext/selling/doctype/sales_invoice_item/sales_invoice_item.py\",\"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\",\"erpnext/erpnext/controllers/tests/test_mapped_discounts.py\"]}\n```"
+}

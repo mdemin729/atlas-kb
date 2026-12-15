@@ -1,0 +1,108 @@
+{
+  "id": "b02",
+  "category": "cross-flow",
+  "question": "A backdated Purchase Receipt is submitted for an item that already has later stock transactions. Trace what happens from the receipt's submit until the later vouchers' valuation and accounting entries are corrected: what decides whether a Repost Item Valuation document is created and of which kind (per transaction or per item and warehouse), which scheduled jobs process it and under which settings, what the processing reposts and in which order, and which status the document is left in when processing hits a timeout or deadlock versus any other error.",
+  "reference": "Purchase Receipt's `on_submit` updates the stock ledger, makes GL entries and then calls `repost_future_sle_and_gle` (erpnext/erpnext/stock/doctype/purchase_receipt/purchase_receipt.py:416). That method in the stock controller creates reposting only when forced (always on cancel of a voucher that has stock ledger entries, erpnext/erpnext/controllers/stock_controller.py:2436), when `future_sle_exists` finds later SLEs for the voucher's item-warehouses, or when `repost_required_for_queue` sees a repeated item-warehouse consumed under FIFO/LIFO (erpnext/erpnext/controllers/stock_controller.py:2438). If Stock Reposting Settings has `item_based_reposting`, `create_item_wise_repost_entries` submits one `Item and Warehouse` Repost Item Valuation per distinct item-warehouse (erpnext/erpnext/controllers/stock_controller.py:3355), skipping Standard Cost items that have no later Stock Reconciliation (erpnext/erpnext/controllers/stock_controller.py:3349); otherwise one `Transaction` document is made (erpnext/erpnext/controllers/stock_controller.py:3305). Submitting it does not repost outside tests (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:399). Two scheduler entries pick it up: `repost_entries` in `hourly_maintenance` (erpnext/erpnext/hooks.py:559), which does nothing when parallel reposting is enabled (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:968), and `run_parallel_reposting` every 15 minutes (erpnext/erpnext/hooks.py:547), which runs only when it is enabled (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:888); both respect the configured timeslot. Only Queued and In Progress documents are selected (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:1010). `repost` sets In Progress, reposts stock ledger entries, then reposts GL entries of the affected vouchers (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:671, erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:674) and marks it Completed. On an exception it rolls back; a recoverable error, or a traceback mentioning a timeout or deadlock, leaves the status In Progress so the scheduler retries (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:707); any other error sets Failed and, if an outgoing email account exists, mails the role from `notify_reposting_error_to_role`, default Stock Manager (erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:872).",
+  "facts": [
+    {
+      "id": "f1",
+      "text": "A Repost Item Valuation is created on submit only if later SLEs exist for the voucher's item-warehouses, or a repeated item-warehouse is consumed under a queue-based (FIFO/LIFO) method, or it is forced; cancelling a voucher that has stock ledger entries always forces it.",
+      "vital": true,
+      "evidence": [
+        "erpnext/erpnext/controllers/stock_controller.py:2438",
+        "erpnext/erpnext/controllers/stock_controller.py:2436",
+        "erpnext/erpnext/controllers/stock_controller.py:3085"
+      ]
+    },
+    {
+      "id": "f2",
+      "text": "With `item_based_reposting` on, one `Item and Warehouse` document is submitted per distinct item-warehouse of the voucher; otherwise a single `Transaction` document is created.",
+      "vital": true,
+      "evidence": [
+        "erpnext/erpnext/controllers/stock_controller.py:2439",
+        "erpnext/erpnext/controllers/stock_controller.py:3355",
+        "erpnext/erpnext/controllers/stock_controller.py:3305"
+      ]
+    },
+    {
+      "id": "f3",
+      "text": "Standard Cost items get no item-wise repost unless a later Stock Reconciliation exists for them.",
+      "vital": false,
+      "evidence": [
+        "erpnext/erpnext/controllers/stock_controller.py:3349"
+      ]
+    },
+    {
+      "id": "f4",
+      "text": "Submitting the Repost Item Valuation does not run the repost outside tests; the hourly `repost_entries` job (skipped when parallel reposting is enabled) or the 15-minute `run_parallel_reposting` job (only when enabled) processes Queued and In Progress documents within the configured timeslot.",
+      "vital": true,
+      "evidence": [
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:399",
+        "erpnext/erpnext/hooks.py:559",
+        "erpnext/erpnext/hooks.py:547"
+      ]
+    },
+    {
+      "id": "f5",
+      "text": "Processing reposts stock ledger entries first and then the GL entries of the affected vouchers, then sets status Completed.",
+      "vital": false,
+      "evidence": [
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:671",
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:674",
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:679"
+      ]
+    },
+    {
+      "id": "f6",
+      "text": "A recoverable error or a timeout/deadlock leaves the document In Progress for automatic retry; any other error sets it Failed.",
+      "vital": true,
+      "evidence": [
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:704",
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:707"
+      ]
+    },
+    {
+      "id": "f7",
+      "text": "On a non-recoverable failure an email goes to users of the role set in Stock Reposting Settings, Stock Manager by default, when an outgoing email account exists.",
+      "vital": false,
+      "evidence": [
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:730",
+        "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:872"
+      ]
+    }
+  ],
+  "distractors": [
+    {
+      "id": "d1",
+      "text": "The Repost Item Valuation's `on_submit` enqueues the repost as a background job immediately.",
+      "why_false": "Its `on_submit` only marks stock closing entries outdated and runs `repost` directly in tests; in production the scheduled `repost_entries` or `run_parallel_reposting` jobs pick it up."
+    },
+    {
+      "id": "d2",
+      "text": "Every submitted stock voucher creates a Repost Item Valuation so that later entries are always revalued.",
+      "why_false": "`repost_future_sle_and_gle` creates one only when forced, when `future_sle_exists` finds later entries, or when `repost_required_for_queue` is true."
+    },
+    {
+      "id": "d3",
+      "text": "Failed reposts are retried by the hourly job until they succeed.",
+      "why_false": "The jobs select only Queued and In Progress documents; a Failed one must be restarted through `restart_reposting`, which accepts only status Failed and resets it to Queued."
+    }
+  ],
+  "repos": [
+    "erpnext"
+  ],
+  "files": [
+    [
+      "erpnext/erpnext/stock/doctype/purchase_receipt/purchase_receipt.py"
+    ],
+    [
+      "erpnext/erpnext/controllers/stock_controller.py"
+    ],
+    [
+      "erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py"
+    ],
+    [
+      "erpnext/erpnext/hooks.py"
+    ]
+  ]
+}
