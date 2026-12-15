@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import path from "node:path";
-import { createSdkMcpServer, query, tool, type Options } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool, type HookCallback, type Options } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { agentEnv, READ_TOOLS } from "../server/agents/claude.ts";
 import { pathGuard, resolveToolPath } from "../server/agents/guard.ts";
@@ -52,6 +52,12 @@ export interface ConsumerRun {
   model: string | null;
   effort: string | null;
   maxTurns: number;
+  /**
+   * The most responses of the model a session may take, the answer among them. The harness's own
+   * turn limit counts every tool call, so a model that reads three files at once would spend three
+   * turns on one step; this counts steps. The prompt of such a run says what the limit is.
+   */
+  maxCalls?: number;
   maxBudgetUsd: number;
   /** Every message of the session is appended here as one JSON line. */
   transcript: string;
@@ -117,6 +123,19 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
   // An installed Graphify keeps its report as a file of the project, so such a session has the file tools even without code.
   const files = run.arm.clones || run.arm.fetch || !!run.arm.installed;
   const installed: InstalledState = { oriented: false, nudges: 0, denials: 0 };
+  const calls = new Set<string>();
+  let capped = false;
+  // The step limit: a response that asks for a tool when it had to be the answer ends the session.
+  // The hook waits for the loop below to have counted the response that asked.
+  const stepLimit: HookCallback = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (run.maxCalls === undefined || calls.size < run.maxCalls) return {};
+    capped = true;
+    return { continue: false, stopReason: `The limit of ${run.maxCalls} steps is reached.` };
+  };
+  const hooks = {
+    PreToolUse: [...(run.maxCalls === undefined ? [] : [{ hooks: [stepLimit] }]), ...(run.arm.installed ? (installedHooks(run.cwd, !!run.arm.strict, installed)?.PreToolUse ?? []) : [])],
+  };
   const options: Options = {
     cwd: run.cwd,
     // The base tool set, as for the agent that writes the wikis: no shell, no network, no subagents.
@@ -166,7 +185,7 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
     },
     // What `graphify install` puts into CLAUDE.md reaches such a session after the system prompt, and its hooks run as it registers them.
     systemPrompt: run.arm.installed ? { type: "preset", preset: "claude_code", append: INSTALLED_PROMPT } : { type: "preset", preset: "claude_code" },
-    ...(run.arm.installed ? { hooks: installedHooks(run.cwd, !!run.arm.strict, installed) } : {}),
+    ...(hooks.PreToolUse.length > 0 ? { hooks } : {}),
     persistSession: false,
     maxTurns: run.maxTurns,
     maxBudgetUsd: run.maxBudgetUsd,
@@ -201,7 +220,6 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
     retries: 0,
     answer: "",
   };
-  const calls = new Set<string>();
   let lastText = "";
   let finished = false;
   const started = Date.now();
@@ -290,6 +308,12 @@ export async function runConsumer(run: ConsumerRun): Promise<ConsumerResult> {
     if (!finished) out.error ??= ((e as Error).message ?? String(e)).split("\n")[0].slice(0, 500);
   }
   out.modelCalls = calls.size;
+  if (capped) {
+    out.status = "max_turns";
+    out.error = `The limit of ${run.maxCalls} steps was reached.`;
+    out.answer = lastText;
+  }
+  if (run.maxCalls !== undefined) out.maxCalls = run.maxCalls;
   if (run.arm.installed) {
     out.hookNudges = installed.nudges;
     out.hookDenials = installed.denials;

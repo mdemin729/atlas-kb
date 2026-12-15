@@ -114,7 +114,14 @@ function openPrompt(suite: Suite, task: Task, arm: Arm): string[] {
   ];
 }
 
-export function taskPrompt(suite: Suite, manifest: StoreManifest, task: Task, arm: Arm): string {
+/**
+ * The sentence of a run with a step limit. It is the run's, not an arm's: every arm of such a run
+ * gets it, and a run without a limit gets the prompt it always had.
+ */
+export const stepLimit = (steps: number) =>
+  `You have at most ${steps} steps for this. A step is one response of yours, whether it calls tools or not, and it may call several tools at once. Your last step must be the answer: a session that is still calling tools at step ${steps} is stopped without one.`;
+
+export function taskPrompt(suite: Suite, manifest: StoreManifest, task: Task, arm: Arm, steps?: number): string {
   const repos = suite.repos.map((id) => {
     const kb = manifest.kbs.find((candidate) => candidate.id === id);
     return `- ${id}: ${kb?.url ?? "unknown remote"} at commit ${kb?.commit?.slice(0, 12) ?? "unknown"}`;
@@ -143,6 +150,7 @@ export function taskPrompt(suite: Suite, manifest: StoreManifest, task: Task, ar
       ];
   return [
     ...opening,
+    ...(steps === undefined ? [] : ["", stepLimit(steps)]),
     "",
     "Write the answer for an engineer who will act on it:",
     "",

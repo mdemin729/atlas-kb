@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { parseVerdicts, scrub } from "../bench/judge.ts";
 import { BENCH_DIR, loadSuite, loadTasks } from "../bench/paths.ts";
-import { ARMS, taskPrompt } from "../bench/prompt.ts";
+import { ARMS, stepLimit, taskPrompt } from "../bench/prompt.ts";
 import { kbCalls } from "../bench/report.ts";
 import { fileRecall, normalizeFile, parseAnswer, repoF1, score } from "../bench/scoring.ts";
 import { paired, shuffled, signFlipP } from "../bench/stats.ts";
@@ -174,5 +174,19 @@ test("an installed Graphify changes nothing in the prompt of a task, and runs on
   assert.deepEqual(readCommand("graphify callers Foo.bar --depth 3"), { args: ["callers", "Foo.bar", "--depth", "3"] });
   for (const line of ["update .", "extract . --code-only", "hook-guard read", "install", "add https://example.com", "save-result --question q", "", "def Foo --graph /elsewhere/graph.json", "query x --graph=other.json"]) {
     assert.ok("refused" in readCommand(line), line);
+  }
+});
+
+test("a step limit is a sentence of the run, and a run without one keeps its prompt", () => {
+  const suite = loadSuite("micronaut");
+  const first = loadTasks(suite)[0];
+  const none: StoreManifest = { suite: suite.id, createdAt: "", atlasCommit: null, kbs: [] };
+  for (const id of ["clones", "kb-told", "graph-told", "graph-installed"] as const) {
+    const plain = taskPrompt(suite, none, first, ARMS[id]);
+    const limited = taskPrompt(suite, none, first, ARMS[id], 14);
+    assert.ok(!plain.includes("steps"), id);
+    // The same prompt with one paragraph more, before the instructions for the answer.
+    assert.equal(limited.replace(`\n\n${stepLimit(14)}`, ""), plain, id);
+    assert.ok(limited.indexOf(stepLimit(14)) < limited.indexOf("Write the answer"), id);
   }
 });

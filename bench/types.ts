@@ -160,6 +160,8 @@ export interface RunRecord {
   denials: number;
   retries: number;
   /** What Graphify's hooks did in a session of an arm that has them: reminders added, calls refused. */
+  /** The step limit of the run, when it had one: the most responses of the model, the answer among them. */
+  maxCalls?: number;
   hookNudges?: number;
   hookDenials?: number;
   answer: string;
