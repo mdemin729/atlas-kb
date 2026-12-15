@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "g11",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:13:44.889Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0782572,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1690,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018050000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2775,
+      "cacheRead": 34227,
+      "cacheWrite": 11722,
+      "costUsd": 0.0780767
+    }
+  },
+  "firstCallCacheRead": 5369,
+  "wallMs": 18145,
+  "durationMs": 17464,
+  "durationApiMs": 17741,
+  "numTurns": 9,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Daily run.** `hooks.py:594` lists `create_subscription_process` in the daily scheduler events. I did not check which scheduler key that line sits under.\n- `create_subscription_process` creates and submits a `Process Subscription` document with `posting_date=today` (`process_subscription.py:46-53`).\n- On submit, `get_subscriptions` selects every Subscription whose status isn't Cancelled (`process_subscription.py:38-43`).\n- The names are split with `create_batch(..., 500)`. Each batch is enqueued on the `long` queue as `subscription.process_all` (`process_subscription.py:28-36`).\n- `process_all` loops over the batch and calls `sub.process(posting_date)`. A `ValidationError` rolls back and logs \"Subscription failed\". It commits after each subscription (`subscription.py:856-869`).\n\n**When an invoice is due and what stops it.**\n- `_next_invoice_trigger_date` depends on `generate_invoice_at` (`subscription.py:116-121`):\n  - \"Beginning of the current subscription period\" triggers on `current_invoice_start`.\n  - \"Days before the current subscription period\" triggers on `current_invoice_start - number_of_days`.\n  - Otherwise it triggers on `current_invoice_end`.\n- `process` generates an invoice only if `is_current_invoice_generated` is false and `can_generate_new_invoice` is true (`subscription.py:616-619`).\n- `can_generate_new_invoice` returns false in three cases (`subscription.py:646-667`):\n  - The subscription has a `cancelation_date`.\n  - There is an unpaid submitted invoice and `generate_new_invoices_past_due_date` is off.\n  - The posting date is before the trigger date.\n- The same function caps a late run. The posting date must be no later than `current_invoice_end` plus one billing cycle, so a long gap doesn't back-bill several cycles in one call.\n- `is_current_invoice_generated` compares the latest invoice's `from_date` with the period start. If the period start is after `end_date`, it counts as already generated (`subscription.py:669-693`).\n\n**Invoice build** (`create_invoice`, `subscription.py:427-535`)\n- The document type is a Sales Invoice for a Customer party and a Purchase Invoice otherwise (`subscription.py:326-328`).\n- The posting date depends on `generate_invoice_at`:\n  - For \"Beginning\", it is `current_invoice_start`.\n  - For \"Days before\", it is the `posting_date` passed in, falling back to `current_invoice_start`.\n  - For \"End\", it is `current_invoice_end`.\n- Items come from `get_items_from_plans` (`subscription.py:537-601`). The rate comes from `get_plan_rate` with a prorata factor when the Subscription Settings `prorate` option is on. Items with deferred revenue or expense get service start and end dates.\n- For a Purchase Invoice, `apply_tds=1` is set if the Supplier has a tax withholding category or group (`subscription.py:463-467`).\n- During a trial, `additional_discount_percentage` is set to 100. Otherwise the subscription's own discount fields are applied (`subscription.py:509-520`).\n- If `days_until_due` is set, a single 100% payment schedule row is added at posting date plus that many days (`subscription.py:499-506`).\n- The invoice is saved, and submitted only if `submit_invoice` is set (`subscription.py:529-533`).\n\n**After an invoice is created** (`subscription.py:619-631`)\n- If `end_date` is set and the next period would start after it, `process` either cancels (when `cancel_at_period_end` is set) or sets the status, then saves and returns.\n- Otherwise `update_subscription_period` moves to the next period.\n\n**Catch-up for a past start date.** `after_insert` skips imports, migrations and future start dates. Otherwise it calls `generate_invoices_till_date` (`subscription.py:90-114`). That loops `process(posting_date=trigger)` while the trigger date is on or before today. It breaks when:\n- the status becomes Cancelled,\n- the period doesn't advance, or\n- `generate_new_invoices_past_due_date` is off.\n\n**Status** (`set_subscription_status`, `subscription.py:253-274`), checked in this order:\n1. Cancelled stays Cancelled.\n2. Trialing, if the trial hasn't ended.\n3. Completed, if there is no outstanding invoice and the posting date is past `end_date`.\n4. Past the grace period (posting date after the invoice due date plus Subscription Settings `grace_period`) gives Cancelled if `cancel_after_grace` is set, otherwise Unpaid.\n5. Past due but within grace gives Grace Period.\n6. Active, if nothing is outstanding.\n\n**Cancelling** (`cancel_subscription`, `subscription.py:745-766`)\n- It sets the status to Cancelled and `cancelation_date` to today. Invoices already created are left alone.\n- If the subscription was Active and `generate_invoice_at` is not \"Beginning\", it first generates a final invoice from `current_invoice_start` to today.\n- `restart_subscription` clears the cancellation and resets the period (`subscription.py:768-781`).\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/accounts/doctype/subscription/subscription.py\",\"erpnext/erpnext/accounts/doctype/process_subscription/process_subscription.py\",\"erpnext/erpnext/hooks.py\"]}\n```",
+  "maxCalls": 14
+}

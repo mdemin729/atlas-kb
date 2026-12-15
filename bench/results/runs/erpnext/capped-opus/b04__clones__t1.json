@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "b04",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:35:50.649Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3814156000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1697,
+      "output": 31,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001852
+    },
+    "claude-opus-5-5": {
+      "input": 18,
+      "output": 4655,
+      "cacheRead": 181852,
+      "cacheWrite": 31461,
+      "costUsd": 0.3812304000000001
+    }
+  },
+  "firstCallCacheRead": 4285,
+  "wallMs": 41443,
+  "durationMs": 40823,
+  "durationApiMs": 40467,
+  "numTurns": 17,
+  "modelCalls": 9,
+  "toolCalls": {
+    "Grep": 9,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Projected quantity is calculated in three separate places in `erpnext/stock/doctype/bin/bin.py`, and none of them subtracts `reserved_stock` today. All three need the change.\n\n**Where the formula lives**\n- `Bin.set_projected_qty` (`repos/erpnext/erpnext/stock/doctype/bin/bin.py:100`): actual + ordered + indented + planned − reserved_qty − reserved_qty_for_production − reserved_qty_for_sub_contract − reserved_qty_for_production_plan.\n- `get_projected_qty_term` (`bin.py:252`) builds the same sum in SQL from `PROJECTED_QTY_ADDITIONS` and `PROJECTED_QTY_DEDUCTIONS` (`bin.py:12-18`). `update_bin_columns` (`bin.py:241`) uses it.\n- `update_qty` (`bin.py:266-293`) has its own inline copy.\n\n**What writes it to the Bin**\n- **Stock ledger posting:** `make_sl_entries` calls `update_qty` (imported as `update_bin_qty`) at `repos/erpnext/erpnext/stock/stock_ledger.py:325`.\n- **Repost:** `update_entries_after.update_bin` (`stock_ledger.py:2660`) and `reset_bin_without_stock_ledger_entries` (`stock_ledger.py:2691`) go through `update_bin_columns`.\n- **Ordered or reserved changes:** `stock_balance.update_bin_qty` (`repos/erpnext/erpnext/stock/stock_balance.py:279`) goes through `update_bin_columns`. Sales Order, Purchase Order, Subcontracting Order, Work Order and patches call it.\n- **Production, sub-contract and production plan reservations:** these call `set_projected_qty` and then `db_set` (`bin.py:136`, `161`, `204`).\n- **Save and recalculation:** `before_save` (`bin.py:98`) and `recalculate_values` (`bin.py:52`). `RECALCULATED_FIELDS` leaves out `reserved_stock`, so a recalculation does not refresh it.\n\n**What a reservation does now**\nSubmitting, updating or cancelling a Stock Reservation Entry calls `update_reserved_stock_in_bin` (`stock_reservation_entry.py:133/143/151/651`), which runs `Bin.update_reserved_stock` (`bin.py:207`). That only `db_set`s `reserved_stock`. Projected quantity is not touched, so reserving or releasing stock leaves it unchanged. The same holds for the other callers at `stock_reservation_entry.py:237`, `item.py:1638` and `transaction_deletion_record.py:778`.\n\n**What `reserved_stock` counts**\n`get_sre_reserved_qty_for_item_and_warehouse` (`stock_reservation_entry.py:996`) sums `reserved_qty − delivered_qty − transferred_qty − consumed_qty`. It only includes submitted entries where `delivered_qty < reserved_qty`.\n\n`reserved_qty` is a different number: `get_reserved_qty` (`stock_balance.py:94`) counts undelivered Sales Order and packed-item quantity. When the reservation is against a Sales Order, that stock is probably already in `reserved_qty`, so subtracting `reserved_stock` as well would likely count it twice. Work Order and Subcontracting reservations may overlap the production and sub-contract fields in the same way. I did not confirm either overlap.\n\n**Who reads the stored value**\n- Reorder: `reorder_item.get_item_warehouse_projected_qty` (`reorder_item.py:201`).\n- Reports: `stock_projected_qty.py:54-79`, item_shortage, items_to_be_requested, item_variant_details, available_stock_for_packing_items, production_planning and the MRP report.\n- `ProductionPlan` (`production_plan.py:2376`, `2429`).\n- `get_item_details.py:1917`, `1952`.\n- The item dashboard (`item_dashboard.py:110`).\n- `delivery_note.py:499` and `packed_item.py:78`, `463`.\n- `buying/utils.py:89`.\n- `stock/utils.py:305`.\n\nI did not check client-side JS readers.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/stock/stock_balance.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\",\"erpnext/erpnext/stock/reorder_item.py\",\"erpnext/erpnext/stock/report/stock_projected_qty/stock_projected_qty.py\",\"erpnext/erpnext/manufacturing/doctype/production_plan/production_plan.py\",\"erpnext/erpnext/stock/get_item_details.py\"]}\n```",
+  "maxCalls": 14
+}

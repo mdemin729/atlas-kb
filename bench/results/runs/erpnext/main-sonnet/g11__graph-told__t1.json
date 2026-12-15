@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g11",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:24:26.786Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.09583330000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1691,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018010000000000001
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 3187,
+      "cacheRead": 43432,
+      "cacheWrite": 14856,
+      "costUsd": 0.09565320000000001
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 25203,
+  "durationMs": 21106,
+  "durationApiMs": 21540,
+  "numTurns": 11,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Subscriptions are billed by a daily scheduler job that creates a Process Subscription document. That document batches the subscriptions and calls `Subscription.process` on each one. All paths are under `erpnext/erpnext/`.\n\n**Daily run and batching**\n- `hooks.py:594` lists `create_subscription_process` in a daily scheduler list. I only read the lines around that entry, so I did not confirm which scheduler key it sits under.\n- `create_subscription_process` creates and submits a Process Subscription with `posting_date` set to today (`accounts/doctype/process_subscription/process_subscription.py:46-53`).\n- `on_submit` selects every subscription whose status is not Cancelled (`:38-43`) and splits them with `create_batch(..., 500)`. Each batch is enqueued on the `long` queue as `subscription.process_all` (`:28-36`).\n- `process_all` calls `sub.process(posting_date)` per subscription (`accounts/doctype/subscription/subscription.py:856-869`). It commits after each one, and on a `ValidationError` it rolls back and logs the error.\n\n**When an invoice is due and what blocks it**\n- `process` (`subscription.py:604`) generates an invoice only if the current period has no invoice yet and `can_generate_new_invoice` returns true (`:646-667`).\n- The trigger date comes from `_next_invoice_trigger_date` (`:116`). It is the period start, the period start minus `number_of_days`, or the period end, depending on `generate_invoice_at`.\n- The guards in `can_generate_new_invoice` are:\n  - It returns false if `cancelation_date` is set.\n  - It returns false if there is an unpaid submitted invoice and `generate_new_invoices_past_due_date` is off.\n  - It returns false if the posting date is before the trigger date.\n  - It returns false if the posting date is later than `current_invoice_end` plus one billing cycle. This cap stops a long gap from billing many cycles in one call.\n- After creating an invoice, `process` advances the period. If the next period would start after `end_date`, it either cancels (when `cancel_at_period_end` is set) or just updates the status (`:620-631`).\n\n**How the invoice is built** (`create_invoice`, `:427-535`)\n- The document type is Sales Invoice for a Customer party and Purchase Invoice otherwise (`:327`).\n- The posting date depends on `generate_invoice_at` (`:450-455`):\n  - For \"Beginning of the current subscription period\", it is `current_invoice_start`.\n  - For \"Days before the current subscription period\", it is the processing date, falling back to `current_invoice_start`.\n  - For \"End of the current subscription period\", it is `current_invoice_end`.\n- For a Purchase Invoice, `apply_tds = 1` is set when the supplier has a tax withholding category or group (`:463-467`).\n- Items come from `get_items_from_plans` (`:537`). With the Subscription Settings `prorate` option on, the rate is multiplied by `get_prorata_factor` (`:810`). The factor is 1 for prepaid modes. Otherwise it is (days from period start to today + 1) divided by the number of days in the period.\n- Taxes use the sales or purchase tax template.\n- Due date: when `days_until_due` is set, a 100% payment-schedule row is added at the posting date plus `days_until_due` (`:499-506`).\n- During a trial, `additional_discount_percentage` is forced to 100. Otherwise the subscription's discounts are applied.\n- The invoice is saved, and it is submitted only if `submit_invoice` is set (`:529-533`).\n\n**Catch-up for a past start date**\n- `before_insert` sets the period from `start_date`. `after_insert` calls `generate_invoices_till_date` unless the start date is in the future or the insert comes from an import or migration (`:86-114`).\n- That method loops while the trigger date is on or before today. Each pass calls `process` with the trigger date as the posting date.\n- The loop stops when the status becomes Cancelled, when the period does not advance, or when `generate_new_invoices_past_due_date` is off. With that setting off, only one period is billed.\n\n**Status** (`set_subscription_status`, `:253-274`), checked in this order:\n1. A Cancelled subscription is left unchanged.\n2. If the subscription is trialling, the status is Trialing.\n3. If there is no outstanding invoice and the posting date is after `end_date`, the status is Completed.\n4. If the invoice is past due plus the grace period, the status is Cancelled when Subscription Settings `cancel_after_grace` is on, and Unpaid otherwise.\n5. If the invoice is past its due date but still within the grace period, the status is Grace Period.\n6. If there is no outstanding invoice, the status is Active.\n\nThe grace period is Subscription Settings `grace_period` days added to the current invoice's `due_date` (`:304-324`).\n\n**Cancelling** (`cancel_subscription`, `:746-766`)\n- It throws if the subscription is already Cancelled.\n- It sets the status to Cancelled and `cancelation_date` to today. Cancelled subscriptions are skipped by later batches, and `can_generate_new_invoice` also refuses them.\n- If the status was Active and `generate_invoice_at` is not \"Beginning of the current subscription period\", it first generates a final invoice from `current_invoice_start` to the cancellation date.\n- Existing invoices are not touched.\n- `restart_subscription` (`:769`) reactivates a cancelled subscription.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/accounts/doctype/subscription/subscription.py\", \"erpnext/erpnext/accounts/doctype/process_subscription/process_subscription.py\", \"erpnext/erpnext/hooks.py\"]}\n```"
+}

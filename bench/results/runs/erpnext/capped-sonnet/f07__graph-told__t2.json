@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "f07",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:22:11.851Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0939072,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1787,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001907
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 3182,
+      "cacheRead": 49405,
+      "cacheWrite": 14235,
+      "costUsd": 0.0937165
+    }
+  },
+  "firstCallCacheRead": 8049,
+  "wallMs": 24439,
+  "durationMs": 20159,
+  "durationApiMs": 20446,
+  "numTurns": 10,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**BOM (`erpnext/manufacturing/doctype/bom/bom.py`)**\n- `set_fg_cost_allocation` (`bom.py:487`) is called from the cost calculation at `bom.py:1161`.\n  - It forces `item.cost_allocation_per = 0` on secondary rows whose `valuation_type` is \"Valuation Rate\" or \"Manual\" (`bom.py:492-493`). Those rows keep their own `cost`.\n  - The finished good's `cost_allocation_per` is `100 − Σ secondary percentages` (`bom.py:497`).\n  - `cost_allocation` is `(raw_material_cost − own_cost) × fg%` (`bom.py:499`).\n- `validate_total_cost_allocation` (`bom.py:512`, called at `bom.py:316`) throws unless the finished good and all rows total 100%.\n- `calculate_secondary_items_costs` (`bom.py:1292`) takes `allocation_basis = raw_material_cost − own-cost rows`. For \"% of Component Cost\" rows it sets `d.cost = basis × cost_allocation_per / 100` (`bom.py:1302`). That cost then feeds `validate_secondary_items_cost` (`bom.py:504`).\n- The `bom.py:1836` SQL selects `bom_item.cost_allocation_per` for the exploded secondary-item query. I did not trace its consumers.\n\n**Stock Entry, Manufacture (`erpnext/stock/doctype/stock_entry/stock_entry.py`)**\n- The rate calculation starting around `stock_entry.py:2239` gets `bom_cost_allocation_per` from `get_finished_good_cost_allocation_per` (`stock_entry.py:2461`). That method recomputes `100 − Σ` of the `cost_allocation_per` values of the BOM Secondary Item rows present in the entry, so it reads the child rows rather than the BOM header field.\n- A finished good row's rate is `get_basic_rate_for_manufactured_item(...) × bom_cost_allocation_per / 100` (`stock_entry.py:2280-2294`).\n- A secondary row reads `BOM Secondary Item.cost_allocation_per` (`stock_entry.py:2301`). Its rate is `(allocation_basis × per/100) / secondary_items_qty` (`stock_entry.py:2322`).\n  - `allocation_basis` comes from `get_secondary_items_cost_basis` (`stock_entry.py:2607`), minus costed-out items and manually rated finished goods, or from `get_sub_assembly_component_cost` for sub-assembly rows.\n  - Repack also applies the finished good percentage, through the same `bom_cost_allocation_per` line.\n\n**Subcontracting Receipt (`erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py`)**\n- `get_cost_allocation_map` (`:709`) is used at `:677` and `:701` to read the percentages.\n- `add_secondary_items_of_fg_row` (`:743`) adds own-cost rows first. The percentage rows then go through `get_secondary_item_rate` (`:809`) and `get_percentage_secondary_rate` (`:825`).\n  - That rate is `(fg_item_cost × per/100) / qty`.\n  - `fg_item_cost` is `(rm + additional + LCV + service cost per qty) × received_qty − own_cost` (`:828-834`).\n- `get_amount_for_costing` (`:1163`) reads `BOM.cost_allocation_per` for the row's BOM, defaulting to 1 when there is no BOM (`:1166`). It strips the additional cost the row already took, scaled by that allocation, and returns the remaining amount as the weight (`:1167-1168`). It is used at `:1072` when additional costs are distributed by amount. A semantic change to the percentage shifts those weights. The base-class version is at `erpnext/controllers/subcontracting_controller.py:1906`.\n\n**BOM form (`bom.js`)**\n- `erpnext.bom.calculate_secondary_items_cost` (`bom.js:1012-1026`) mirrors the server formula on the client.\n- The `valuation_type` handler zeroes `cost_allocation_per` for any type other than \"% of Component Cost\" (`bom.js:1223-1226`).\n- I did not check whether `bom.js` computes the finished good percentage client-side.\n\n**Impact:** changing the meaning or dropping the field also touches the `BOM Secondary Item` and `BOM` DocType fields (`bom_secondary_item.py:20`, `bom.py:136`) and the tests, which assert 90/80/75/100 finished good values.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\",\"erpnext/erpnext/manufacturing/doctype/bom/bom.js\",\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py\",\"erpnext/erpnext/manufacturing/doctype/bom_secondary_item/bom_secondary_item.py\",\"erpnext/erpnext/controllers/subcontracting_controller.py\"]}\n```",
+  "maxCalls": 14
+}

@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "g08",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T01:48:51.563Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1362975,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1628,
+      "output": 161,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00024330000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 6376,
+      "cacheRead": 1711,
+      "cacheWrite": 1023,
+      "costUsd": 0.1360542
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 54599,
+  "durationMs": 54059,
+  "durationApiMs": 54978,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** This is from memory of ERPNext's POS code. I could not check commit `316a03a7b660`, so I cite functions instead of line numbers. Check the details I mark \"unverified\" before relying on them.\n\n**Checks before submission** (`erpnext/erpnext/accounts/doctype/pos_closing_entry/pos_closing_entry.py`, `validate`):\n- The linked POS Opening Entry must still be `Open`.\n- `validate_duplicate_pos_invoices` blocks repeated rows.\n- `validate_pos_invoices` rejects any invoice that is already consolidated, belongs to a different `pos_profile`, or is not owned by the closing user.\n- When POS Settings `invoice_type` is \"Sales Invoice\", a separate Sales Invoice path runs instead (unverified at this commit).\n\n**Moving to the background** (`on_submit` → `consolidate_pos_invoices` in `erpnext/erpnext/accounts/doctype/pos_invoice_merge_log/pos_invoice_merge_log.py`):\n- Invoices are grouped by customer with `get_invoice_customer_map`.\n- With 10 or more invoices, the closing entry status is set to `Queued`. `enqueue_job` then runs `create_merge_logs` on the `long` queue with a deduplicated `job_id`.\n- With fewer, it runs inline.\n- Status values are Draft, Queued, Submitted, Failed and Cancelled, with `error_message` alongside. The `closing_process_complete` realtime event refreshes the form.\n\n**Grouping and ordering:**\n- Within each customer, invoices are grouped by posting date.\n- `split_invoices` moves serial/batch returns whose original is unconsolidated into an earlier batch, so the original is merged first.\n- Each batch becomes one POS Invoice Merge Log. It gets `posting_date`, `posting_time`, `customer` and `pos_closing_entry`, and is saved and submitted.\n\n**What a merge log produces** (`on_submit`):\n- Sales go through `process_merging_into_sales_invoice`; returns go through `process_merging_into_credit_note`.\n- Both start from `get_new_sales_invoice` (`is_pos=1`) and call `merge_pos_invoice_into`:\n  - **Items** without serial or batch are summed by item_code, uom and rate; others are appended as separate rows.\n  - **Taxes** are summed per `account_head` as `Actual` charges.\n  - **Payments** are summed per `mode_of_payment`; loyalty points and amounts are summed too.\n  - **Discounts** are aggregated into `discount_amount` (exact handling unverified).\n  - **Accounting dimensions** are copied across (the rule for conflicting values is unverified).\n- The result gets `is_consolidated=1`, `set_posting_time=1` and the log's posting date and time.\n- The credit note's `return_against` is left unset (there is a TODO about this in the code).\n\n**Write-back:**\n- `update_pos_invoices` sets `consolidated_invoice` on each POS invoice and sets its status to `Consolidated`.\n- After all logs are done, the closing entry becomes `Submitted` and `error_message` is cleared.\n- `update_opening_entry` links the opening entry and sets it to `Closed`.\n\n**Failure, retry and cancellation:**\n- On failure, `create_merge_logs` rolls back, sets the entry to `Failed`, stores the error, raises, and commits in `finally`.\n- The whitelisted `retry` method re-runs `consolidate_pos_invoices`.\n- `on_cancel` → `unconsolidate_pos_invoices` → `cancel_merge_logs`, which also queues at 10 or more logs.\n- Each merge log's `on_cancel` clears `consolidated_invoice` on its POS invoices and cancels the Sales Invoice and credit note it created. The closing entry becomes `Cancelled` and the opening entry is reopened.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/accounts/doctype/pos_closing_entry/pos_closing_entry.py\", \"erpnext/erpnext/accounts/doctype/pos_invoice_merge_log/pos_invoice_merge_log.py\", \"erpnext/erpnext/accounts/doctype/pos_opening_entry/pos_opening_entry.py\", \"erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py\", \"erpnext/erpnext/accounts/doctype/pos_closing_entry/pos_closing_entry.js\", \"erpnext/erpnext/accounts/doctype/pos_settings/pos_settings.json\"]}\n```"
+}

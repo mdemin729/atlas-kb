@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g06",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:05:47.309Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0986645,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1615,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000176
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3562,
+      "cacheRead": 72325,
+      "cacheWrite": 13902,
+      "costUsd": 0.0984885
+    }
+  },
+  "firstCallCacheRead": 5294,
+  "wallMs": 27403,
+  "durationMs": 26720,
+  "durationApiMs": 27109,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What schedules it and what enables it**\n- `erpnext.accounts.utils.run_ledger_health_checks` is listed under `scheduler_events[\"daily_maintenance\"]` (`erpnext/erpnext/hooks.py:569`, entry at `:591`). I did not trace how Frappe's scheduler dispatches that event key.\n- It returns immediately unless the single doctype Ledger Health Monitor has `enable_health_monitor` set (`erpnext/erpnext/accounts/utils.py:2780-2782`).\n- Each check has its own flag: `debit_credit_mismatch` and `general_and_payment_ledger_mismatch` (`utils.py:2790`, `:2796`).\n\n**Window and companies**\n- The window runs from today minus `abs(monitor_for_last_x_days)` to today (`utils.py:2784-2785`).\n- Companies come from the `companies` child table (`utils.py:2786`). With an empty table, no report runs and no vouchers are reported. `get_vouchers_in_scan` also returns nothing when `scan.companies` is empty (`ledger_health.py:63`).\n\n**Report invocation** (`get_vouchers_reported_by`, `utils.py:2805-2812`)\n- It loads the Report doc and calls `execute_script_report` once per company, with `{\"company\": company, **filters}`.\n- It uses only `[1]`, the data rows, and reads `row.voucher_type` and `row.voucher_no` as attributes. The report columns are ignored.\n- The debit/credit check calls \"Voucher-wise Balance\" with `from_date` and `to_date` (`utils.py:2792`). That report requires `company`, sums non-cancelled GL Entry debit and credit per voucher, and keeps vouchers where they differ (`voucher_wise_balance.py:15`, `:57-71`, `:78-81`).\n- The Payment Ledger check calls \"General and Payment Ledger Comparison\" with `period_start_date` and `period_end_date` (`utils.py:2800`). It returns dict rows containing `voucher_type` and `voucher_no` (`general_and_payment_ledger_comparison.py:260-270`).\n\n**Impact of changes**\n- Renaming or removing a filter (`company`, `from_date`, `to_date`, `period_start_date`, `period_end_date`) makes the monitor pass a filter the report ignores or rejects. `from_date`/`to_date` are applied only if present (`voucher_wise_balance.py:78-81`), so a renamed filter would silently widen the scan. The comparison report applies its own filters the same way (`:70-74`, `:139-143`).\n- Renaming `voucher_type` or `voucher_no` in the row output breaks the monitor with an attribute error. Other columns do not matter.\n- Disabling the monitor stops all refreshes. Existing Ledger Health records stay as they are.\n\n**Records** (`update_ledger_health`, `erpnext/erpnext/accounts/doctype/ledger_health/ledger_health.py:28-43`)\n- Records are keyed per check flag on `(voucher_type, voucher_no)`.\n- A voucher that is still reported keeps its record, and `checked_on` is set to the run time.\n- A reported voucher with no record gets a new Ledger Health doc with the check flag set to 1.\n- Duplicate records for the same voucher and check are deleted.\n- A record whose voucher is no longer reported is deleted only if the voucher is within the scan, meaning it has a GL Entry in the scanned companies and date window (`ledger_health.py:57-58`, `:62-77`).\n- Records for vouchers outside the scan are left untouched. That covers vouchers with no GL entry in the window and vouchers from other companies.\n- The scan test matches on `voucher_no` and then intersects with `(type, no)` pairs.\n\nI did not read the Ledger Health Monitor JSON or JS files.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/accounts/utils.py\",\"erpnext/erpnext/accounts/doctype/ledger_health/ledger_health.py\",\"erpnext/erpnext/hooks.py\",\"erpnext/erpnext/accounts/report/voucher_wise_balance/voucher_wise_balance.py\",\"erpnext/erpnext/accounts/report/general_and_payment_ledger_comparison/general_and_payment_ledger_comparison.py\",\"erpnext/erpnext/accounts/doctype/ledger_health_monitor/ledger_health_monitor.py\"]}\n```"
+}

@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b08",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:15:31.075Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.09644180000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1773,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00019030000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2999,
+      "cacheRead": 62335,
+      "cacheWrite": 15002,
+      "costUsd": 0.0962515
+    }
+  },
+  "firstCallCacheRead": 8035,
+  "wallMs": 23995,
+  "durationMs": 19847,
+  "durationApiMs": 20108,
+  "numTurns": 10,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Answer**\n\n**Who enables it.** Early stopping applies only to a Repost Item Valuation (RIV) with `skip_unchanged_entries` set. `update_entries_after.initialize_reposting` copies that flag into `can_skip_unchanged_entries` (`erpnext/erpnext/stock/stock_ledger.py:996`). Without the flag, `is_settled` returns False and the walk never stops early (`stock_ledger.py:1118`).\n\nThe flag is set by `StockController.repost_future_sle_and_gle` (`erpnext/erpnext/controllers/stock_controller.py:2426`). It is passed as `skip_unchanged_entries=True` to `create_item_wise_repost_entries` when item-based reposting is on (`stock_controller.py:2445`). The RIV creation helper at `stock_controller.py:3317` and `:3365` copies it onto the RIV. I did not trace which other code paths create RIVs without the flag.\n\n**What is remembered.** Before each entry is revalued, `repost_stock_ledgers` saves its stored balance (`stock_ledger.py:1067`). That balance is the `BALANCE_FIELDS`: `qty_after_transaction`, `valuation_rate`, `stock_value` and `stock_queue` (`stock_ledger.py:77`).\n\n**Never settled.** `is_settled` returns False in these cases (`stock_ledger.py:1118-1128`):\n- The flag is off.\n- The entry's posting datetime is at or before `walk_start` for that item and warehouse. `mark_walk_start` records the latest start of the walk (`stock_ledger.py:1092`).\n\n`has_saved_balance` also returns False, so the entry cannot settle by comparison (`stock_ledger.py:1140`), when:\n- The entry has a `serial_no`.\n- The item has serial or batch numbers and `skip_serial_batch_valuation` is off.\n- No running balance exists in `prev_sle_dict` for that item and warehouse.\n\n**Stock Reconciliation.** An entry settles at once if `is_balance_reset` is true (`stock_ledger.py:1130-1137`) and it is past the walk start. `is_balance_reset` requires all of the following:\n- The voucher type is Stock Reconciliation and it is not an adjustment entry.\n- There is no batch, serial number or inventory dimension on the entry.\n- The item has no serial numbers, or `skip_serial_batch_valuation` is on.\n\n**Any other entry.** It settles when the recomputed running balance equals the saved one, compared by `get_comparable_balance` (`stock_ledger.py:1151-1164`):\n- `qty_after_transaction` at `flt_precision`.\n- `stock_value` at `currency_precision`.\n- `valuation_rate` at `STORED_RATE_PRECISION`.\n- `stock_queue` buckets, each value at `STORED_RATE_PRECISION`.\n\n**Other pending changes that block stopping.** `is_ledger_shifted` (`stock_ledger.py:1166-1185`) blocks settling when a change datetime at or before the entry exists and no later Stock Reconciliation reset covers it. Change datetimes come from:\n- The other `items_to_be_repost` rows for the same item and warehouse.\n- `get_open_repost_datetimes` (`stock_ledger.py:2955`), which returns other open RIVs for the same item and warehouse, including transaction reposts whose vouchers have stock ledger entries there. It excludes the current RIV.\n\n**Pause and resume.** `pause_item_wh` (`stock_ledger.py:1187-1202`) does the following:\n- It sets `paused_item_wh` to the posting datetime of `get_next_linked_rate_entry`, or `datetime.max` if there is none.\n- Queued entries earlier than that point are skipped by `is_paused` (`stock_ledger.py:1107`).\n- It records `item_wh_reposted_till`.\n- It sets the checkpoint in `item_wh_wise_last_posted_sle` to that next entry, via `get_resume_point` (`stock_ledger.py:812`), or removes the checkpoint if there is no next entry.\n\nIf a later change starts the walk earlier, `mark_walk_start` lowers the pause point and resets the resume point (`stock_ledger.py:1101-1103`). `prepare_item_wh_for_entry` then reloads the previous entry (`stock_ledger.py:1083`).\n\n**Limits on other reposts.** `repost_future_sle` carries `item_wh_reposted_till` from one repost to the next (`stock_ledger.py:511`). `skip_reposts_covered_by_dependant_repost` marks queued Item and Warehouse RIVs as Skipped (`stock_ledger.py:534-579`). A RIV is skipped only if all of these hold:\n- It is at or after the dependant repost datetime.\n- It was created before the current repost started.\n- It has `skip_unchanged_entries == 1`.\n- Its datetime is before `reposted_till`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/controllers/stock_controller.py\"]}\n```",
+  "maxCalls": 14
+}

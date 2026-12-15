@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "a03",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T00:49:05.822Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.11829940000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1612,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001732
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 5486,
+      "cacheRead": 1711,
+      "cacheWrite": 1007,
+      "costUsd": 0.11812620000000001
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 44503,
+  "durationMs": 43844,
+  "durationApiMs": 44230,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**The deciding function** is `get_round_off_account_and_cost_center(company, voucher_type, voucher_no, use_company_default=False)` in `erpnext/erpnext/accounts/general_ledger.py`. It reads `round_off_account` and `round_off_cost_center` from Company. Unless `use_company_default` is true, it overrides the cost center with the voucher's own `cost_center` whenever that doctype has the field and it is set. It throws if either Company default is missing. This branch is the one to remove, or bypass by always passing `True`.\n\n**Callers**\n\n1. **Automatic GL balancing.** `make_gl_entries` → `save_entries` → `process_debit_credit_difference` → `make_round_off_gle`, all in `general_ledger.py`. `make_round_off_gle` calls the function without `use_company_default`, so the parent cost center wins.\n2. **Rounded-total adjustment.** `make_gle_for_rounding_adjustment` in `erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py` and `.../purchase_invoice/purchase_invoice.py`. Each passes `self.use_company_roundoff_cost_center`, then sets `cost_center` to the round-off cost center only if that flag is checked; otherwise it uses `self.cost_center or round_off_cost_center`.\n3. **Precision-loss entry.** `make_precision_loss_gl_entry` in `erpnext/erpnext/controllers/accounts_controller.py`. It uses the same flag and fallback logic, books `base_net_total − net_total × conversion_rate`, and is only appended if non-zero. As I recall, it passes the voucher type `\"Purchase Invoice\"` hard-coded even for Sales Invoices, so the parent cost-center lookup can hit the wrong doctype.\n\nPaths 2 and 3 set `cost_center` explicitly on the GL dict, so changing the helper alone is not enough. Those assignments must change too.\n\n**When a balancing row is created.** `process_debit_credit_difference` computes the debit−credit difference at the GL precision.\n- If the difference exceeds `get_debit_credit_allowance`, it raises. The allowance is about 5/10^precision for Journal Entry and Payment Entry, and 0.5 otherwise; Exchange Gain/Loss JEs are exempt.\n- If the difference is at least 1/10^precision, `make_round_off_gle` runs.\n- If a row on the round-off account already exists, it is adjusted in place. It is removed if the residual falls below 1/10^precision.\n\n**Opening entries.** I believe `make_round_off_gle` detects `is_opening == \"Yes\"` rows and switches to Company `round_off_for_opening`, throwing if that is unset. I could not confirm the exact code.\n\n**Cost center allocation.** In `distribute_gl_based_on_cost_center_allocation` (`general_ledger.py`), rows on the round-off account are not split. They are assigned the first allocation target's cost center. This happens before balancing, so it affects rows from paths 2 and 3, not path 1.\n\nLine numbers could not be verified for this commit, so citations are given at file level only.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/accounts/general_ledger.py\", \"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py\", \"erpnext/erpnext/accounts/doctype/purchase_invoice/purchase_invoice.py\", \"erpnext/erpnext/controllers/accounts_controller.py\", \"erpnext/erpnext/setup/doctype/company/company.json\"]}\n```"
+}

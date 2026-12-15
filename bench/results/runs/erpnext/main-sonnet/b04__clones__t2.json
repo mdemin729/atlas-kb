@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b04",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:30:16.460Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1659883,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1624,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017390000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4388,
+      "cacheRead": 94944,
+      "cacheWrite": 28104,
+      "costUsd": 0.1658144
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 28772,
+  "durationMs": 27984,
+  "durationApiMs": 28164,
+  "numTurns": 14,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I've finished reading the Bin code and the reservation paths, and I'm writing up the answer now.\n\n**Where it is computed (`erpnext/stock/doctype/bin/bin.py`)**\nThere are three separate copies of the formula. All use actual + ordered + indented + planned, minus `reserved_qty`, `reserved_qty_for_production`, `reserved_qty_for_sub_contract` and `reserved_qty_for_production_plan`.\n- `Bin.set_projected_qty`: `bin.py:100-110`.\n- `update_qty`, an inline copy: `bin.py:284-293`.\n- `get_projected_qty_term`, a SQL expression built from the constants `PROJECTED_QTY_ADDITIONS` and `PROJECTED_QTY_DEDUCTIONS`: `bin.py:12-19` and `bin.py:252-263`.\n\n`reserved_stock` appears in none of them.\n\n**Paths that write it**\n- **Stock ledger posting and repost of a voucher:** `repost_current_voucher` is followed by `update_bin_qty(bin_name, args)` (`stock_ledger.py:325`). That is `bin.update_qty` (imported at `stock_ledger.py:35`), which runs `frappe.db.set_value` at `bin.py:315`. It also puts the Bin's `reserved_stock` into `args` (`stock_ledger.py:321`), but only for negative-stock validation.\n- **Item-level repost:** `update_bin` calls `update_bin_columns` with only actual qty and stock value (`stock_ledger.py:2660-2672`). `reset_bin_without_stock_ledger_entries` zeroes the same fields (`stock_ledger.py:2691`). `update_bin_columns` recomputes `projected_qty` in SQL (`bin.py:241-249`). `update_bin_data` (`stock_ledger.py:2648-2658`) writes actual qty and stock value but not `projected_qty`.\n- **Change of ordered or reserved quantities:** `stock_balance.update_bin_qty` (`stock_balance.py:279-289`) calls `update_bin_columns`. Its callers include `stock_balance.py:66` and `sales_order.py:773`. Work orders, subcontracting and production plans use the Bin methods `update_reserved_qty_for_production`, `update_reserved_qty_for_sub_contracting` and `update_reserved_qty_for_production_plan` (`bin.py:112-205`). Each one calls `set_projected_qty` and then `db_set`. I did not trace every caller that updates `ordered_qty` or `indented_qty`.\n- **Recalculation:** `Bin.recalculate_values` (`bin.py:52-61`) re-reads the ledger and the pending quantities, then writes everything in `RECALCULATED_FIELDS` through `update_bin_columns`. `before_save` (`bin.py:95-98`) also recomputes it.\n\n**Reservation made or released today**\nNothing happens to `projected_qty`. `SRE.update_reserved_stock_in_bin` (`stock_reservation_entry.py:651-656`) calls `Bin.update_reserved_stock` (`bin.py:207-216`). That method only does `db_set(\"reserved_stock\", …)` and never touches `projected_qty`. Callers are `selling_controller.py:1309` and `selling_controller.py:1563`, `stock_controller.py:2679` and `stock_controller.py:2707`, and `subcontracting_inward_controller.py:1312`. `recalculate_values` doesn't refresh `reserved_stock` either. It isn't in `RECALCULATED_FIELDS`, though `transaction_deletion_record.py:761` adds it separately.\n\n**What `reserved_stock` counts**\nIt is the sum of `reserved_qty - delivered_qty - transferred_qty - consumed_qty` over submitted SREs for that item and warehouse, where `delivered_qty < reserved_qty` (`stock_reservation_entry.py:996-1016`). It is separate from `reserved_qty`, which is the Sales Order and similar demand.\n\n**Consumers of the stored value**\n- `get_item_details.py:1917` and `get_item_details.py:1952`\n- `packed_item.py:78`\n- `delivery_note.py:499`\n- `reorder_item.py:201`\n- `stock/utils.py:305`\n- `dashboard/item_dashboard.py`\n- `warehouse.py:248`\n- The `stock_projected_qty`, `item_shortage_report`, `items_to_be_requested` and `item_variant_details` reports.\n\nAll of these would see the new meaning.\n\n**Risks to check**\n- A Sales Order that has SRE-reserved stock is already counted in `reserved_qty`. Subtracting `reserved_stock` as well would count it twice. I did not check whether `get_reserved_qty` excludes it.\n- The stock projected qty report also subtracts POS-reserved quantity at read time (`stock_projected_qty.py:54`).\n- Existing Bins would need a backfill.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/stock/stock_balance.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\",\"erpnext/erpnext/stock/report/stock_projected_qty/stock_projected_qty.py\",\"erpnext/erpnext/stock/get_item_details.py\",\"erpnext/erpnext/stock/reorder_item.py\",\"erpnext/erpnext/stock/doctype/packed_item/packed_item.py\"]}\n```"
+}

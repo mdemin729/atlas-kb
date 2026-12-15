@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "d08",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:12:09.448Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10793779999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1789,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001909
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3977,
+      "cacheRead": 71409,
+      "cacheWrite": 15204,
+      "costUsd": 0.10774689999999999
+    }
+  },
+  "firstCallCacheRead": 8051,
+  "wallMs": 27733,
+  "durationMs": 23722,
+  "durationApiMs": 23993,
+  "numTurns": 18,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Billing a Timesheet runs through the Timesheet's `make_sales_invoice` and the Sales Invoice's validate, submit and cancel hooks. All the code is in the erpnext repo. I did not read `ProjectCostQueries.billed_amount`, so I can't say how the project's billed amount is computed.\n\n**Button to draft invoice**\n- The Timesheet form's button calls `erpnext.projects.doctype.timesheet.timesheet.make_sales_invoice` (`erpnext/erpnext/projects/doctype/timesheet/timesheet.js:229`). I did not read the button definition itself.\n- `make_sales_invoice` (`erpnext/erpnext/projects/doctype/timesheet/timesheet.py:624-675`) throws if there are no billable hours or if all hours are already billed.\n- It copies only time logs with `is_billable` set and no `sales_invoice` into the invoice's `timesheets` table (lines 655-670). Each row carries the time sheet, `timesheet_detail`, hours and amount.\n- The invoice's project is `timesheet.parent_project`. If that is empty, it is the single project shared by the unbilled billable logs. If those logs span several projects, the project is left empty (line 642).\n- If an item code is passed, it adds one item with the unbilled hours as quantity and the average rate (lines 652-653).\n\n**Validation before saving** (`erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py`)\n- A return without `return_against` that has timesheets is rejected with \"Direct return is not allowed for Timesheet\" (line 400).\n- `validate_time_sheets_are_submitted` (line 1044) runs only for non-returns. It rejects:\n  - the same `timesheet_detail` listed twice;\n  - a log whose `sales_invoice` is already set in the database;\n  - a Timesheet whose status is not Submitted, Payslip, Partially Billed or Billed;\n  - a Timesheet with a customer different from the invoice's customer.\n- For returns against an invoice, row hours and amounts are forced negative (lines 410-415).\n- `set_billing_hours_and_amount` (line 1610) fills missing hours and amounts from the unbilled logs and skips returns.\n- `update_timesheet_billing_for_project` (line 1666) can auto-fetch a project's timesheets when the Projects Settings option `fetch_timesheet_in_sales_invoice` is on. It then totals the billing amount and hours.\n\n**Submit**\n- `on_submit` calls `update_time_sheet(self.name)` (line 604). For a return against another invoice it passes `None`, which clears the link on the original invoice's logs.\n- `update_time_sheet` (line 948) calls `update_time_sheet_detail`, which sets `data.sales_invoice` on the matching log (line 998).\n- It then calls `calculate_total_amounts`, `calculate_percentage_billed` and `set_status`, and saves with `db_update_all` (lines 953-957).\n- `calculate_total_amounts` sums billed amount and hours only for logs that have a `sales_invoice` (`timesheet.py:169-171`).\n- `per_billed` is billed amount over billable amount, or billed hours over billable hours if amounts are zero (lines 173-178).\n- `set_status` gives Billed at 100% or more, and Partially Billed between 0 and 100 (lines 184-191).\n\n**Cancel and credit notes**\n- `before_cancel` calls `update_time_sheet` (line 705). For a normal invoice it passes `None` and clears the links. For a return it passes `return_against`, which re-links the logs to the original invoice.\n- `on_cancel` also calls `unlink_sales_invoice_from_timesheets` (line 759). That calls `Timesheet.unlink_sales_invoice` (`timesheet.py:422`), which clears the links and recomputes totals, percentage and status.\n\n**Project billed amount**\n- `update_project` (`sales_invoice.py:2512`) runs at the end of `on_submit` (line 608) and `on_cancel` (line 749). It runs only when Selling Settings `sales_update_frequency` is \"Each Transaction\".\n- It covers the projects on the invoice's items plus the invoice's own project.\n- For each one it calls `Project.update_billed_amount` (`erpnext/erpnext/projects/doctype/project/project.py:417`), which sets `total_billed_amount` from `ProjectCostQueries(...).billed_amount()`.\n- If the setting is not \"Each Transaction\", this code does not refresh the project. I did not look for another refresh path.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/projects/doctype/timesheet/timesheet.py\",\"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py\",\"erpnext/erpnext/projects/doctype/project/project.py\",\"erpnext/erpnext/projects/doctype/timesheet/timesheet.js\"]}\n```",
+  "maxCalls": 14
+}

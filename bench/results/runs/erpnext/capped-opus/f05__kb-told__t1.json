@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "f05",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:08:58.204Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.3215719,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1750,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018650000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 14,
+      "output": 4655,
+      "cacheRead": 131547,
+      "cacheWrite": 25240,
+      "costUsd": 0.32138540000000004
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 41402,
+  "durationMs": 40764,
+  "durationApiMs": 40804,
+  "numTurns": 20,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 16
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Everything below is in **erpnext**. `sequence_id` is an Int on `BOM Operation` (used by both Routing and BOM), `Work Order Operation` and `Job Card`. Two rules run through the code: equal ids mean the operations run in parallel, and every check of earlier or later operations compares ids with `<` or `>`.\n\n**How it is filled and validated**\n- **Routing:** `Routing.validate` calls `set_routing_id` (`erpnext/manufacturing/doctype/routing/routing.py:29`). Blank rows get the previous id + 1. An id lower than the row before it throws (`routing.py:74-86`). Gaps and duplicates are allowed.\n- **BOM:** `set_operations_from_routing` copies `sequence_id` from the Routing, ordered by `sequence_id, idx` (`erpnext/manufacturing/doctype/bom/bom.py:539-554`). I found no `sequence_id` check in `bom.py`.\n- **Work Order, copy from BOM:** the operation-loading code fetches `sequence_id` from BOM Operation ordered by `idx`. With `track_semi_finished_goods`, blank ids become `idx` (`erpnext/manufacturing/doctype/work_order/work_order.py:1873, 1919-1920`).\n- **Work Order, validation:** `validate` calls `validate_operations_sequence` (`work_order.py:350`). If every id is blank, each one is set to `idx`. Otherwise row 1 must be 1, and each later row must equal the previous id or the previous id + 1 (`work_order.py:420-442`). So Routing gaps get rejected here.\n- **Job Card:** `create_job_card` copies `row.sequence_id` (`work_order.py:4149`).\n\n**Capacity planning**\n`WorkOrder.create_job_card` → `prepare_data_for_job_card` → `set_operation_start_end_time` (`work_order.py:1536-1573, 1598-1621`):\n- A row with the same id as the row before it gets the same planned start.\n- Otherwise it starts after the latest planned end among the previous id's rows, plus the gap between operations.\n- `planned_end_date` is the maximum end time over all rows, because parallel rows may finish last (`work_order.py:1555-1558`).\n\n**Job Card validations**\n- **`validate_sequence_id`** (`erpnext/manufacturing/doctype/job_card/job_card.py:1854`):\n  - It runs from `validate` only when the card is submitted, has time logs, or has process loss (`job_card.py:182-183`). It also runs from `make_time_log` before a time log is added (`job_card.py:2560`).\n  - It reads earlier operations through `get_previous_operations`, which filters on `sequence_id < self.sequence_id` (`job_card.py:1964-1977`). Parallel operations therefore never block each other.\n- **`validate_input_from_previous_operations`** runs on submit (`job_card.py:196, 2022`).\n- **`get_max_completable_qty`** feeds the form's onload data on drafts (`job_card.py:162, 1999`). It also uses `get_previous_operations`.\n- **`validate_later_operations`** runs in `on_submit` and `on_cancel` and reads operations with `sequence_id > self` (`job_card.py:1087, 1093, 1927-1940`).\n- All four are skipped for corrective cards or when the card has no `sequence_id`.\n\n**Process loss before an operation**\n`get_upstream_process_loss` (`work_order.py:4030-4056`) groups operations by `cint(sequence_id)` and stops at the current operation's id:\n- Within a parallel group it takes the maximum loss, not the sum.\n- After the first group, each loss is capped by the previous group's minimum completed quantity.\n\nIt returns 0 when semi-finished goods are tracked. Callers:\n- `WorkOrder.onload` (`work_order.py:199`) and `get_operation_target_qty` (`work_order.py:4062`)\n- `job_card.py:1691`\n- `erpnext/stock/doctype/stock_entry/stock_entry.py:1857, 4671, 4745`\n\n**Timer list ordering**\n`get_timer_rows` puts cards with a null or 0 id last, then orders by `sequence_id, creation, name` (`erpnext/manufacturing/doctype/job_card/timer.py:68-70`). The list trusts the first row it can start in that order.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/manufacturing/doctype/routing/routing.py\", \"erpnext/erpnext/manufacturing/doctype/bom/bom.py\", \"erpnext/erpnext/manufacturing/doctype/work_order/work_order.py\", \"erpnext/erpnext/manufacturing/doctype/job_card/job_card.py\", \"erpnext/erpnext/manufacturing/doctype/job_card/timer.py\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\"]}\n```",
+  "maxCalls": 14
+}

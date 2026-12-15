@@ -1,0 +1,63 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b04",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:30:45.233Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1765876,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1680,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.000181
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4154,
+      "cacheRead": 143186,
+      "cacheWrite": 30130,
+      "costUsd": 0.1764066
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 27625,
+  "durationMs": 26995,
+  "durationApiMs": 27146,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Where projected quantity is computed**\n\n- `Bin.set_projected_qty` (`erpnext/erpnext/stock/doctype/bin/bin.py:100`) computes it in Python as actual + ordered + indented + planned, minus reserved_qty, reserved_qty_for_production, reserved_qty_for_sub_contract and reserved_qty_for_production_plan.\n- The same formula is written out three more times:\n  - Inline in `update_qty` (`bin.py:284`).\n  - As an SQL term in `get_projected_qty_term` (`bin.py:252`), driven by the constants `PROJECTED_QTY_ADDITIONS` and `PROJECTED_QTY_DEDUCTIONS` (`bin.py:12-19`).\n  - In `stock_projected_qty.py:54`, where the report subtracts POS-reserved quantity from the Bin value at read time.\n\n`reserved_stock` is in none of these formulas. A change has to cover all of them, or the stored value will differ by code path.\n\n**Write paths to Bin.projected_qty**\n\n- **Stock ledger posting:** `stock_ledger.py:325` calls `bin.update_qty`, which stores the inline formula result. Its ordered, reserved, indented and planned values come from the Bin plus the deltas in `args`.\n- **Repost:**\n  - `update_bin` (`stock_ledger.py:2672`) calls `update_bin_columns` with actual_qty, stock_value and valuation_rate. The SQL term then recomputes projected_qty from the stored columns.\n  - `reset_bin_without_stock_ledger_entries` (`stock_ledger.py:2691`) does the same when the ledger is empty.\n  - `update_bin_data` (`stock_ledger.py:2658`) uses `set_value` and does not touch projected_qty.\n- **Ordered or reserved quantity changes:** `stock_balance.update_bin_qty` (`stock_balance.py:279`) calls `update_bin_columns`. Callers include:\n  - `purchase_order.py:521`\n  - `subcontracting_order.py:336`\n  - `sales_order.py:773`\n  - `work_order.py:1663`\n  - `stock_balance.repost_stock` (`stock_balance.py:57-66`)\n- **Other reserved fields:** `update_reserved_qty_for_production`, `update_reserved_qty_for_production_plan` and `update_reserved_qty_for_sub_contracting` call `set_projected_qty` and then `db_set` (`bin.py:137`, `162`, `205`).\n- **Recalculation:** `Bin.recalculate_values` (`bin.py:52-61`) calls `set_pending_and_reserved_qty` and `set_projected_qty`. It then writes `RECALCULATED_FIELDS` through `update_bin_columns`.\n- **Save:** `before_save` (`bin.py:98`).\n\n**What happens today on reserve or release**\n\n- `SRE.update_reserved_stock_in_bin` (`stock_reservation_entry.py:651`) calls `Bin.update_reserved_stock` (`bin.py:207`). That method only runs `db_set(\"reserved_stock\", ...)`.\n- It does not recompute projected_qty.\n- `recalculate_values` does not touch reserved_stock either. `transaction_deletion_record.py:761-778` separately calls `update_reserved_stock()` after recalculating.\n- `test_transaction_deletion_record.py:949-952` asserts that projected_qty stays at 6 while reserved_stock goes from 4 to 0.\n\n**What reserved_qty counts**\n\n`stock_balance.get_reserved_qty` (`stock_balance.py:94`) sums the undelivered quantity on submitted Sales Order Items and on their Packed Items. It leaves out On Hold or Closed orders and items delivered by the supplier, and it handles returns according to a Selling Settings flag. It is not based on Stock Reservation Entries. `reserved_stock` instead is the sum of `reserved_qty - delivered_qty - transferred_qty - consumed_qty` over submitted SREs (`stock_reservation_entry.py:996`). A reserved Sales Order quantity would therefore be subtracted twice.\n\n**Consumers of the stored value (they would see the new meaning)**\n\n- `get_item_details.get_projected_qty` and `get_bin_details` (`get_item_details.py:1910`, `1952`)\n- `delivery_note.py:487-499`\n- `packed_item.py:69-78`, `463`, `765`\n- `reorder_item.py:201`, which drives auto Material Requests\n- `stock/utils.py:305`\n- `item_dashboard.py`\n- `warehouse.py:248`\n- `item_shortage_report.py:42-49`\n- `items_to_be_requested.py:46-48`\n- `stock_projected_qty.py`\n- `item_variant_details.py:274`\n\nI did not check other consumers, such as total_projected_qty on Item or reports outside `stock/`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/stock_balance.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\",\"erpnext/erpnext/stock/reorder_item.py\",\"erpnext/erpnext/stock/get_item_details.py\",\"erpnext/erpnext/stock/report/stock_projected_qty/stock_projected_qty.py\",\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\"]}\n```"
+}

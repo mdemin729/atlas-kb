@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "g02",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T01:47:03.708Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0958151,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1599,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001729
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 4367,
+      "cacheRead": 1711,
+      "cacheWrite": 994,
+      "costUsd": 0.0956422
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 41229,
+  "durationMs": 40770,
+  "durationApiMs": 41250,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** this is from memory of `erpnext` (v15/develop era), not checked against commit `316a03a7b660`. I've cited files by identifier rather than line number, because I can't verify the lines. Confirm before editing.\n\n**Save blocking (per company, DB-backed)**\n- `erpnext/hooks.py` registers `check_for_running_deletion_job` as a `doc_events[\"*\"]` `validate` hook.\n- In `erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py`, that hook checks whether the saved doctype has a `company` field. If so, it calls `is_deletion_doc_running(doc.company, ...)`.\n- `is_deletion_doc_running` queries for a submitted `Transaction Deletion Record` with `company=<company>` and `status=\"Running\"`. The marker is simply the record's `status` column. No cache or lock is involved.\n- Doctypes without a `company` field are never blocked.\n\n**Serialisation of deletions**\n- `before_submit` refuses a new record if another submitted record for the **same company** is `Queued` or `Running`. That check is per company, not global.\n- I could not confirm whether this commit has any global (cross-company) guard. Check `before_submit` and `start_deletion_tasks`/`process_tasks` for a query that lacks the `company` filter.\n\n**Marker lifecycle**\n- `on_submit` sets `status` to `Queued`.\n- `start_deletion_tasks` (or `enqueue_task`) sets it to `Running`.\n- The last batch of `delete_company_transactions` sets it to `Completed`.\n- `on_cancel` sets it to `Cancelled`.\n- A crashed job leaves the record `Running`, so that company stays blocked.\n\n**Chaining and overlap protection**\n- `task_to_internal_method_map` defines the steps in order: `delete_bins`, `delete_lead_addresses`, `reset_company_values`, `delete_notifications`, `initialize_doctypes_to_be_deleted_table`, `delete_company_transactions`.\n- Each step sets its own flag (`delete_bin_data`, `delete_leads_and_addresses`, etc.) so it isn't repeated. It then calls `chain_call`/`enqueue_task` for the next step.\n- `delete_company_transactions` re-enqueues itself batch by batch.\n- `enqueue_task` builds job ids `f\"{self.name}_{method}\"` (`generate_job_name_for_task`). `validate_running_task_for_doc` then uses `is_job_enqueued` to throw if any of this record's job ids is already in RQ.\n- That guard is per record. It does not stop two records from overlapping.\n\n**Steps that reach beyond the one company**\n- `delete_notifications` calls `frappe.desk.notifications.clear_notifications()`. That clears the notification cache for every user, not just this company.\n- The naming-series reset inside `delete_company_transactions` rewrites `tabSeries` counters by prefix. Series prefixes are shared across companies, so two concurrent deletions, or normal saves in another company, could interfere.\n- `delete_lead_addresses` removes `Address`/`Contact` via `Dynamic Link` to the deleted leads. Records shared with other parties may be affected.\n- Deleting `Version` and `Communication` entries for deleted docs is keyed by reference, not company. That's fine in principle, but worth reviewing.\n- `delete_bins` is scoped through the company's warehouses, since `Bin` has no `company` field.\n- `initialize_doctypes_to_be_deleted_table` lists every doctype with a Company link field and filters by that field. Child tables are handled through their parents.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.js\", \"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.json\"]}\n```"
+}

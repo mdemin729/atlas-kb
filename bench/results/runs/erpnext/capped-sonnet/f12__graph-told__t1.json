@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "f12",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:26:59.230Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0932239,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1774,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001904
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2694,
+      "cacheRead": 61495,
+      "cacheWrite": 14981,
+      "costUsd": 0.0930335
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 24810,
+  "durationMs": 20722,
+  "durationApiMs": 20837,
+  "numTurns": 7,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Subcontracting Receipt additional costs are worked out in `set_additional_costs` on save. The core spreading logic is in the shared controller.\n\n**Order of steps on save**\n1. `validate` first checks that no order cost row repeats (`validate_order_costs_are_not_repeated`). That check is skipped for returns (erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py:188-192).\n2. `validate` then calls `set_missing_values` (subcontracting_receipt.py:206).\n3. `set_missing_values` calls `set_additional_costs_and_amounts`. If the distribution basis is Amount and there are cost rows, it first runs `calculate_items_qty_and_amount`. It then runs `set_additional_costs` and `calculate_items_qty_and_amount` again (subcontracting_receipt.py:844-853).\n4. For a normal receipt, `set_additional_costs` runs these in order (subcontracting_receipt.py:859-862):\n   - `set_work_order_costs`\n   - `set_order_additional_costs`\n   - `set_additional_costs_base_amount`\n   - `calculate_additional_costs`\n5. For a return, it calls `set_additional_costs_for_return` instead.\n\n**Rows mapped from a Subcontracting Order** (subcontracting_receipt.py:946-992)\n- `amount = cost_left × share`, rounded to the amount precision.\n- `cost_left` is the order cost row's amount minus two things:\n  - What submitted receipts already booked against that row.\n  - What older submitted receipts without linked cost rows booked. That amount is pro-rated by the row's share of the order's `total_additional_costs`.\n- If the result is zero or has the opposite sign, `cost_left` becomes 0.\n- The share comes from `get_order_additional_cost_shares` (subcontracting_receipt.py:1043-1064). It is this receipt's costing qty divided by the order's pending qty (`qty - received_qty`), capped at 1.\n- Both qtys are weighted by `additional_cost_per_qty` on the order items. If every weight is zero, they are weighted equally.\n\n**Work Order operating costs** (subcontracting_receipt.py:864-883; erpnext/erpnext/manufacturing/doctype/bom/bom.py:2359-2412)\n- All existing rows with a `work_order` are dropped and rebuilt on every save. The expense account a user picked is kept.\n- Rows are built only for item rows that have a `job_card` and a positive `qty + process_loss_qty`. The Job Card must be the Work Order's final operation, meaning `finished_good == production_item` (subcontracting_receipt.py:904-929).\n- For each such row there is an \"Additional Operating Cost\" row, taken from the Work Order's `additional_operating_cost / qty`. A \"Corrective Operation Cost\" row is added when corrective cost is enabled and non-zero.\n- Each row targets one item row through `item_row`. Amounts are split across item rows by qty, using rounding on the running total.\n\n**Cost rows aimed at one item row** (subcontracting_controller.py:1865-1879)\n- `get_targeted_additional_costs` sums these rows onto their own finished-good row.\n- A row aimed at an item that isn't a finished good raises an error.\n- The targeted total is removed from the total additional cost before the rest is spread.\n\n**Spreading the rest** (subcontracting_controller.py:1847-1904)\n- `calculate_additional_costs` spreads only over finished-good rows. Secondary items are excluded.\n- `spread_additional_cost` weights rows by `get_qty_for_costing` for Qty, or by `get_amount_for_costing` for Amount. On a receipt, that amount is the row amount minus the additional cost it took last time, adjusted by the BOM's `cost_allocation_per` (subcontracting_receipt.py:1163-1168).\n- It throws an error if the total weight is zero.\n- Shares are rounded on the running total, so they add up exactly to the cost.\n\n**Quantity behind the per-unit cost**\n- `additional_cost_per_qty = row cost / get_qty_for_costing(row)`. That qty is `qty + rejected_qty + process_loss_qty` (subcontracting_controller.py:1861-1863, 1910-1912).\n\n**Returns** (subcontracting_receipt.py:1066-1161)\n- The return copies the original receipt's cost rows, each scaled by a ratio.\n- Targeted rows use the returned fraction of their own item row (`qty_returned / original_qty`).\n- Other rows share one ratio: the returned cost minus the returned targeted cost, over the untargeted cost. If there is no untargeted cost, it falls back to the returned basis over the total basis (Qty or Amount).\n- Only accepted qty counts. Rows returned from the rejected warehouse take back nothing.\n- Order-linked rows of orders with no returned goods are kept at a ratio of 0. This only applies if other shared rows are left to take back the returned cost.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/subcontracting/doctype/subcontracting_receipt/subcontracting_receipt.py\",\"erpnext/erpnext/controllers/subcontracting_controller.py\",\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\"]}\n```",
+  "maxCalls": 14
+}

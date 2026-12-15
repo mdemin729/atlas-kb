@@ -1,0 +1,62 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "g02",
+  "arm": "graph-installed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:15:59.115Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.14691569999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1684,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001809
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3371,
+      "cacheRead": 75208,
+      "cacheWrite": 26371,
+      "costUsd": 0.1467348
+    }
+  },
+  "firstCallCacheRead": 5079,
+  "wallMs": 23904,
+  "durationMs": 23215,
+  "durationApiMs": 22501,
+  "numTurns": 10,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Two Transaction Deletion Records (TDRs) can't run at once today. The save block is also per doctype, not per company, so it would block every company's saves of those doctypes. I read the code and did not run it. All paths below are in erpnext.\n\n**Serialising deletions (global, stored in the database)**\n- `is_deletion_doc_running` (`erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py:1292`) looks for any submitted TDR with status Running or Queued. The `company` argument is ignored, as its docstring says.\n- `create_transaction_deletion_request` calls it (`erpnext/setup/doctype/company/company.py:1220`).\n- `before_submit` (`transaction_deletion_record.py:278`) repeats the same global query and throws. The retry method `start_deletion_tasks` (`:700`) calls `before_submit` too.\n\n**Blocking saves (per doctype, stored in the Redis cache)**\n- `hooks.py:433` registers `check_for_running_deletion_job` as a `\"*\"` validate hook.\n- The hook (`transaction_deletion_record.py:1314`) reads the cache key `deletion_running_doctype:<doctype>`. If a value is set, it throws.\n- It skips `LEDGER_ENTRY_DOCTYPES` and `PROTECTED_CORE_DOCTYPES`.\n- It never looks at `doc.company`, so it blocks every company's saves of that doctype.\n- The key's value is the TDR name, with a 4-hour TTL (`DELETION_CACHE_TTL`, `:23`).\n\n**When the markers are set and cleared**\n- `on_submit` (`:309`) sets status to Queued and calls `_start_deletion_tasks` (`:722`). That sets status to Running, calls `_set_deletion_cache` (`:317`), which sets one key per row of `doctypes_to_delete`, and enqueues the first task.\n- `_clear_deletion_cache` (`:326`) deletes only keys whose value equals this TDR's name. It runs in these places:\n  - `on_cancel` (`:313`).\n  - `execute_task` on failure (`:656`, `:664`).\n  - Completion in `delete_bins` (`:784-786`).\n- If a TDR fails or is cancelled, the key is cleared. If a worker dies, the key lasts until the 4-hour TTL expires.\n- Failure sets status to Failed, and the status check no longer blocks new deletions.\n\n**Task chain and overlap protection**\n- The tasks are mapped in `:150-158`: Delete Leads and Addresses → Reset Company Values → Clear Notifications → Initialize Summary Table → Delete Transactions → Delete Bins.\n- Each step ends by calling `enqueue_task` (`:626`) for the next one. `delete_company_transactions` re-enqueues itself until no `Details` row has `done=0` (`:993-1003`).\n- `enqueue_task` first calls `validate_running_task_for_doc` (`:678`), which throws if an RQ job for any later task of the same TDR is enqueued.\n- Job ids are `<TDR name>_<method>` (`:257-260`), so they are unique per TDR. The guard is per TDR and does not stop two TDRs overlapping.\n- Jobs go to the `long` queue with `enqueue_after_commit`. With `process_in_single_transaction`, the tasks run inline.\n- Every step calls `validate_doc_status`, which requires status Running (`:692`).\n\n**Steps that act beyond the one company**\n- The main deletion filters by `docfield_name` (the company field) (`:937-952`). The fallback is `frappe.db.count(doctype)` and an unfiltered `get_all` (`:942`, `:954`), which cover the whole doctype. That is reachable when a row has no company field, which a CSV import can produce (`:583-584`).\n- `delete_bins` recalculates Bins for item/warehouse pairs in the company's warehouses only. It then deletes empty Bins (`:762-782`).\n- `delete_lead_addresses` is limited to the company's leads. It also nulls `Customer.lead_name` (`:802-803`).\n- `recalculate_batch_quantities` updates Batch rows, which are not company-scoped (`:1093`).\n- `delete_notifications` calls `clear_notifications()` (`:669`). I did not open that function, so I can't say how wide its effect is.\n- Version, Communication, Comment and File cleanup is keyed by the deleted document names, so it stays within those documents.\n\n**To allow two companies at once**\n- Scope the status checks in `is_deletion_doc_running` and `before_submit` by company.\n- Include the company in the cache key, or store a set of company/TDR pairs per doctype.\n- Make the hook read `doc.company`, or the doc's company field.\n- Make the fallback paths at `:942` and `:954` company-safe.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/setup/doctype/company/company.py\"]}\n```",
+  "maxCalls": 14,
+  "hookNudges": 5,
+  "hookDenials": 0
+}

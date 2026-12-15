@@ -38,6 +38,10 @@ The tasks are in `bench/tasks/`, the suites in `bench/suites/`.
 | `micronaut-open` | `open-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The same wikis and tasks, no repository named, three arms. |
 | `micronaut-thorough` | `kbonly-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The `kb-only` arm on the set whose seven large repositories were written thoroughly. |
 | `micronaut-opus` | `kbonly-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The `kb-only` arm on wikis written by Opus. |
+| `erpnext` | `closed-sonnet`, `closed-opus` | Claude Sonnet 5.5, Claude Opus 5.5 | Claude Opus 5.5 | The 84 candidate tasks about ERPNext answered from memory; 36 were kept (`bench/tasks/erpnext`), the others are in `bench/tasks/erpnext-dropped`. |
+| `erpnext` | `main-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | One large repository (ERPNext `v16.63.0`), 36 tasks, four arms (`clones`, `kb-told`, `graph-told`, `graph-installed`), two trials, no step limit. The wiki was written by Sonnet at the thorough depth. |
+| `erpnext` | `capped-sonnet` | Claude Sonnet 5.5 | Claude Opus 5.5 | The same with `--max-calls 14`. |
+| `erpnext` | `capped-opus` | Claude Opus 5.5 | Claude Opus 5.5 | The same with `--max-calls 14`, one trial. |
 
 Audits, all of 13 December 2026: `sonnet-overview` and `opus-overview` (99 pages of the stores
 `micronaut` and `micronaut-opus`, both verifiers on every page) and `sonnet-thorough` (28 pages of
@@ -48,7 +52,7 @@ statements of a page (both verifiers on every edge); `audit/graphify-edges.class
 the edges a verifier contradicted into errors of the graph and artefacts of the wording.
 `graphify/` has what the build of the graph printed, the output of the single-query
 comparison, what naming the communities printed (`label.txt`) and which Graphify commands the
-installed arms ran (`installed-commands.json`). The graph itself (603 MB) is not kept: `bench/README.md` has the command that builds
+installed arms ran (`installed-commands.json`). `erpnext-extract.txt` and `erpnext-label.txt` are what the build and the naming printed for the ERPNext graph. The graph itself (603 MB) is not kept: `bench/README.md` has the command that builds
 it from the checkouts in seven minutes without a model.
 
 ## Working the numbers out again

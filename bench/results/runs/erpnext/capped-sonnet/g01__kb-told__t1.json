@@ -1,0 +1,65 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "g01",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:21:31.487Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1596498,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1752,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018870000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4232,
+      "cacheRead": 131011,
+      "cacheWrite": 26003,
+      "costUsd": 0.1594611
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 29175,
+  "durationMs": 28221,
+  "durationApiMs": 27924,
+  "numTurns": 17,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 4,
+    "Glob": 1,
+    "Read": 11
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "To make a custom doctype repostable, you have to register it, give it GL-building code, and write its own edit-trigger code. Only the registration side is configuration.\n\n**Which voucher types are allowed**\n- `erpnext/hooks.py:804` defines the `repost_allowed_doctypes` hook with Sales Invoice, Purchase Invoice, Journal Entry, Payment Entry and Purchase Receipt. The custom app should add its doctype to this hook in its own `hooks.py`.\n- `erpnext/setup/install.py:85` copies the hook values into the **Accounts Settings → `repost_allowed_types`** table (child doctype Repost Allowed Types) at install. `patches/v16_0/merge_repost_settings_to_accounts_settings.py` does the same for existing sites. On an existing site, add a row for the custom doctype in Accounts Settings.\n- The table is the runtime gate. `get_allowed_types_from_settings()` reads it (`accounts/doctype/repost_accounting_ledger/repost_accounting_ledger.py:443`). The allowed-type check is `validate_docs_for_voucher_types` (`:500`).\n\n**How each type is reposted**\n- `_repost_vouchers` (`:389`) dispatches by doctype. Invoices, Purchase Receipt, and Payment Entry or Journal Entry each have a dedicated branch.\n- Any other doctype that is listed in the `repost_allowed_doctypes` hook goes to `_repost_allowed_hook_doctypes` (`:431`). That function does nothing unless the doctype has a callable `make_gl_entries`.\n- It first reverses the old entries. If `make_gl_entries` has a `cancel` argument, it calls `make_gl_entries(cancel=1)`. Otherwise it calls `make_reverse_gl_entries`. Then it calls `make_gl_entries()`. With `delete_cancelled_entries` set, the old entries are deleted instead of reversed (`:327`).\n- The preview (`generate_preview_data`, `:154`) has no hook branch. It calls `doc.get_gl_entries()` for anything that isn't Payment Entry, Journal Entry or Purchase Receipt. Your doctype therefore also needs `get_gl_entries`, or the preview will fail.\n\n**Automatic repost after an edit**\n- Nothing is generic. Each doctype implements `on_update_after_submit`. For example, Sales Invoice (`sales_invoice.py:1000`) passes its own account fields and child-table fields to `AccountsController.check_if_fields_updated` (`controllers/accounts_controller.py:3492`).\n- That function compares against `get_doc_before_save()`. It always adds all accounting dimensions, `cost_center` and `project` on the parent. For child tables it uses `check_if_child_table_updated` (`:5366`), which adds the same dimension fields.\n- If anything changed, the doctype calls `validate_for_repost()` and then `repost_accounting_entries()` (`:3512`). That creates and submits a Repost Accounting Ledger document with `ignore_permissions`. Journal Entry does the same at `journal_entry.py:298-307`.\n- `validate_for_repost` is also written per doctype. Journal Entry's version (`journal_entry.py:193`) calls `validate_docs_for_voucher_types` and `validate_docs_for_deferred_accounting`.\n- Your doctype must subclass `AccountsController` to inherit these methods. Otherwise you have to copy them.\n\n**Dimension fields editable after submit**\n- Adding a type to Accounts Settings triggers `update_property_for_accounting_dimension` (`accounts_settings.py:210`). It includes the child tables of the doctype, found with `get_child_docs`. `set_allow_on_submit_for_dimension_fields` (`:272`) then sets `allow_on_submit` on the dimension Custom Fields.\n- `make_dimension_in_accounting_doctypes` (`accounting_dimension.py:142`) sets `allow_on_submit` when it creates dimensions for allowed types.\n- These only touch Custom Fields named `<doctype>-<dimension>`. Dimension fields defined in the doctype's own JSON must already be marked `allow_on_submit`.\n\n**Validations and job rules the new doctype would be subject to**\n- It must be in the allowed table.\n- It must be submitted (`docstatus` 1).\n- A Repost Accounting Ledger document can't hold duplicate vouchers or more than 50 vouchers (`MAX_VOUCHERS_PER_REPOST`, `:15`).\n- It fails if the voucher's `posting_date` falls on or before the latest Period Closing Voucher end date (`:63`). That check reads `posting_date` for every allowed type, so your doctype needs that field.\n- The deferred-accounting check only covers Sales Invoice and Purchase Invoice.\n- Each repost is a background job on the `long` queue with a 1500-second timeout. The job id is `repost_accounting_ledger::<name>`, with deduplication.\n- Vouchers are locked with `doc.lock()` up front. They are committed one at a time, and a voucher cancelled since is marked Skipped.\n\nI did not check whether Frappe core adds further `allow_on_submit` restrictions.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/accounts/doctype/repost_accounting_ledger/repost_accounting_ledger.py\",\"erpnext/erpnext/hooks.py\",\"erpnext/erpnext/controllers/accounts_controller.py\",\"erpnext/erpnext/accounts/doctype/accounts_settings/accounts_settings.py\",\"erpnext/erpnext/accounts/doctype/accounting_dimension/accounting_dimension.py\",\"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py\",\"erpnext/erpnext/accounts/doctype/journal_entry/journal_entry.py\",\"erpnext/erpnext/setup/install.py\"]}\n```",
+  "maxCalls": 14
+}

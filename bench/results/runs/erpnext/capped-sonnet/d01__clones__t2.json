@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "d01",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:15:01.317Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.154304,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1722,
+      "output": 126,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00023520000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4492,
+      "cacheRead": 106888,
+      "cacheWrite": 24608,
+      "costUsd": 0.1540688
+    }
+  },
+  "firstCallCacheRead": 5401,
+  "wallMs": 29757,
+  "durationMs": 29012,
+  "durationApiMs": 29083,
+  "numTurns": 19,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 13
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer.** The basis is resolved in four places on the server and two on the Work Order form. The server paths go through `get_backflush_based_on(bom_no)` or repeat its BOM-then-setting logic. Subcontracting transfers use a different setting.\n\n**Server: where the basis is resolved**\n- `erpnext/erpnext/manufacturing/doctype/bom/bom.py:2715` is the central resolver. It returns the BOM's `backflush_based_on` if set, otherwise `Manufacturing Settings.backflush_raw_materials_based_on`. `StockEntry.get_backflush_based_on` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:4571`) wraps it with `self.bom_no`. A Work Order override would need to be checked first. That means passing the Work Order in, or reading `self.pro_doc`.\n- `erpnext/erpnext/stock/doctype/stock_entry_type/stock_entry_type.py:129-135` (`add_raw_materials`, for job cards) copies the same BOM-then-setting logic inline. It does not call the resolver, so it must be changed separately.\n- `erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:4387-4392` (`get_items`) does the same lookup and then decides which materials to pull:\n  - Material Transfer for Manufacture calls `get_pending_raw_materials(backflush_based_on)` (`:4404`, `:5449`, `:5487`, `:5545`).\n  - Manufacture or Material Consumption with a basis of \"Material Transferred for Manufacture\" and no `skip_transfer` calls `add_transfered_raw_materials_in_items` (`:4413-4422`). That pulls the transferred materials.\n  - Manufacture or Material Consumption with a basis of \"BOM\" and `material_consumption` enabled calls `get_unconsumed_raw_materials` (`:4424-4433`).\n  - Any other case uses `get_bom_raw_materials`.\n- Job card raw materials (`stock_entry_type.py:138-154`): when the basis isn't \"BOM\", the quantity becomes transferred minus consumed. It throws if that is negative, and it loads the transferred serial and batch numbers.\n\n**Validations skipped**\n- `stock_entry.py:2036-2063` checks component quantities against the BOM when `validate_components_quantities_per_bom` is on. It returns early if `consumes_transferred_materials()` is true (`:2039`, `:2065-2072`).\n- `_validate_no_excess_transfer` (`:2074-2075`) returns early when the basis is \"Material Transferred for Manufacture\".\n- `work_order.py:3229` reads only the global `validate_components_quantities_per_bom` flag. It does not read the basis, so decide whether it should follow the override.\n\n**Reserved stock**\n- `set_serial_batch_from_reserved_entry` (`stock_entry.py:4495-4504`) returns early when the Work Order has `reserve_stock` and the entry isn't a Material Transfer for Manufacture. It also needs a basis other than \"BOM\" and no `skip_transfer`. In that case it does not apply the reserved serial and batch numbers.\n\n**Work Order form**\n- `work_order.py:192` and `:205-207` (`onload`) set `__onload.backflush_raw_materials_based_on` from the setting, then from the BOM.\n- `work_order.js:212` uses it to show the \"BOM\" button on a completed Work Order.\n- `work_order.js:932-936` and `:1356-1360` pass it to `make_consumption_se`.\n- Add the Work Order field here and have `onload` prefer it.\n\n**Settings form**\n- `manufacturing_settings.json:214` makes `validate_components_quantities_per_bom` depend on `backflush_raw_materials_based_on == \"BOM\"`.\n- `manufacturing_settings.py:77-78` resets that flag to 0 when the basis isn't \"BOM\".\n- `manufacturing_settings.js` only holds the tour text.\n- A per-Work-Order override could leave the flag applying globally while a given Work Order uses another basis. The flag should be reviewed.\n\n**Subcontracting**\n- Subcontracting transfers do not use this basis. `validate_subcontract_order` (`stock_entry.py:2970-2979`, `:3113`) reads `Buying Settings.backflush_raw_materials_of_subcontract_based_on`, whose values are \"BOM\" and \"Material Transferred for Subcontract\". The Work Order override wouldn't touch it.\n\n**Not established:** I did not read the `doctype_settings_map/bom.json:11` mapping or the Job Card code. I also did not check whether other callers of `get_backflush_based_on` exist outside the files above.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\",\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/doctype/stock_entry_type/stock_entry_type.py\",\"erpnext/erpnext/manufacturing/doctype/work_order/work_order.py\",\"erpnext/erpnext/manufacturing/doctype/work_order/work_order.js\",\"erpnext/erpnext/manufacturing/doctype/manufacturing_settings/manufacturing_settings.py\",\"erpnext/erpnext/manufacturing/doctype/manufacturing_settings/manufacturing_settings.json\"]}\n```",
+  "maxCalls": 14
+}

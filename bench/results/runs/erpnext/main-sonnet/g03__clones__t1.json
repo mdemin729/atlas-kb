@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g03",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:54:30.567Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1169995,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1630,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001745
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3406,
+      "cacheRead": 90330,
+      "cacheWrite": 18426,
+      "costUsd": 0.11682500000000001
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 24247,
+  "durationMs": 23579,
+  "durationApiMs": 23736,
+  "numTurns": 11,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 5,
+    "Read": 5
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Matching today**\n- `BankTransactionRule.evaluate_rule` (`erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py:181-227`) runs these checks in order:\n  - It returns False if the rule's company differs from the transaction's.\n  - It checks the Withdrawal or Deposit type.\n  - It checks min and max amount against `withdrawal or deposit`.\n  - It then loops over `description_rules`, using case-insensitive Contains, Starts With and Ends With. Regex goes through `matches_description_regex`, which uses `regex.search` with a 0.1 s timeout (`:229`).\n- **Current behaviour:** the first description condition that matches returns True, so conditions are ORed (`:207-225`). The final `return False` (`:227`) means a rule with no description conditions never matches.\n- **Change for your request:** return False on the first failing condition and return True after the loop. That gives AND semantics, and a rule with no conditions then matches on type and amount alone.\n\n**Evaluation**\n- `_run_rule_evaluation` (`:275-328`) loads rules ordered by `priority asc`. It selects Bank Transactions with `status=\"Unreconciled\"` and `docstatus=1`. Unless `force_evaluate` is set, it also requires `is_rule_evaluated=0`.\n- The first matching rule wins. The result is written with `frappe.db.set_value` as `is_rule_evaluated=1` and `matched_transaction_rule` (the rule name, or None).\n- It is triggered in three places:\n  - the scheduler, via `scheduler_run_rule_evaluation` (`:249`, hooked at `erpnext/erpnext/hooks.py:565`), which only runs when the Accounts Settings flag `automatically_run_rules_on_unreconciled_transactions` is on;\n  - the whitelisted `run_rule_evaluation` (`:258`), which enqueues the job with de-duplicated job ids;\n  - the statement import (`bank_statement_import_log.py:567-569`).\n- **Re-classify on edit:** the rule doctype has no `on_update` hook. I'd add one that enqueues `run_rule_evaluation(force_evaluate=True)`. Forcing re-evaluates every unreconciled transaction, which also covers transactions the rule previously matched but no longer does. It cannot do this on its own, because the non-forced query skips transactions that already have `is_rule_evaluated=1`. The UI's manual run button is in `RuleList.tsx:49`.\n- `on_trash` clears `matched_transaction_rule` on transactions that pointed at the deleted rule (`:158`).\n\n**Storage and display**\n- The fields are `is_rule_evaluated` and `matched_transaction_rule` on Bank Transaction (`bank_transaction.py:38-39`, plus the JSON).\n- `bank_reconciliation_tool.py:97` returns `matched_transaction_rule` to the app.\n- `MatchAndReconcile.tsx:366-369` shows it as a badge, and `:604` renders `RuleAction` when it is set.\n- `utils.ts:365` fetches the rule doc.\n- The TypeScript types are `BankTransaction.ts:19-21` and `BankTransactionRule.ts`.\n\n**Multi-account pre-fill**\n- `BankEntryModalContent.tsx:157-243` first adds the bank-account row. For multi-account rules it then loops over `rule.accounts`, and each non-last row's debit and credit is computed with `evaluateAmountFormula(formula, unallocated_amount)` (`:219-225`).\n- The last row takes the balancing difference (`:207-216`).\n- A fully empty earlier row switches the last row to the normal formula path (`:220-221`).\n\n**Must stay consistent**\n- Formula grammar: the `ALLOWED_FORMULA_TOKEN` regex and `validate_amount_formula` (`bank_transaction_rule.py:14-54`) must match `banking/src/lib/amountFormula.ts`, which uses safe-expr-eval.\n- The validation that the last account row has no debit or credit (`:126-130`) must match the balancing-row logic in `BankEntryModalContent.tsx`.\n- The description-condition fields in `RuleForm.tsx` must match the Check options in the description-conditions doctype JSON.\n\n**Not established**\n- I did not read the `RuleForm.tsx` condition UI or the tests. `test_bank_transaction_rule.py` probably asserts the current OR behaviour and would need updating.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py\", \"erpnext/erpnext/accounts/doctype/bank_reconciliation_tool/bank_reconciliation_tool.py\", \"erpnext/erpnext/accounts/doctype/bank_statement_import_log/bank_statement_import_log.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/banking/src/components/features/BankReconciliation/BankEntryModalContent.tsx\", \"erpnext/banking/src/lib/amountFormula.ts\", \"erpnext/banking/src/components/features/BankReconciliation/MatchAndReconcile.tsx\", \"erpnext/banking/src/components/features/Settings/Rules/RuleList.tsx\"]}\n```"
+}

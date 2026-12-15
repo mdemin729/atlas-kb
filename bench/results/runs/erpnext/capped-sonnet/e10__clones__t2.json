@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "e10",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:39:38.311Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0566105,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1716,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018460000000000001
+    },
+    "claude-sonnet-5-5": {
+      "input": 6,
+      "output": 2082,
+      "cacheRead": 16899,
+      "cacheWrite": 8476,
+      "costUsd": 0.0564259
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 14617,
+  "durationMs": 14036,
+  "durationApiMs": 14414,
+  "numTurns": 7,
+  "modelCalls": 3,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 3
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Parallel reposting only works while item-based reposting is on. With it on, `run_parallel_reposting` dispatches queued Repost Item Valuation (RIV) documents.\n\n**Settings dependency and default**\n- Parallel mode depends on `item_based_reposting`. If that is off, `reset_parallel_reposting_settings` forces `enable_parallel_reposting` back to 0 (`erpnext/erpnext/stock/doctype/stock_reposting_settings/stock_reposting_settings.py:40-45`).\n- `no_of_parallel_reposting` defaults to 4. The settings code sets it to 4 when it is empty, and the dispatcher also falls back to 4 (`repository_file:894-896` in `repost_item_valuation.py`).\n\n**Dispatcher and hourly job**\n- `run_parallel_reposting` is a cron job that runs every 15 minutes (`erpnext/erpnext/hooks.py:545-547`).\n- The hourly `repost_entries` job (`hooks.py:559`) returns immediately when parallel mode is on (`erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:965-969`). It does the work itself only when parallel mode is off.\n- `run_parallel_reposting` also returns early if the current time is outside the configured timeslot (`in_configured_timeslot`, line 891).\n\n**Candidate selection** (`repost_item_valuation.py:883-917`, `1003-1022`)\n- `get_repost_item_valuation_entries` takes submitted RIVs (`docstatus == 1`) with status Queued or In Progress. They are ordered by posting datetime, then creation, then status, and limited to `no_of_parallel_reposting * 100`.\n- Entries that already have a job on the \"long\" queue are skipped. This covers both queued and started jobs (`get_entries_with_active_jobs`, line 942).\n- Item-and-warehouse entries are skipped if another active job is already reposting the same `item_code` (`get_items_with_active_reposting`, line 952).\n- The loop breaks once the set of in-flight items exceeds the configured parallelism.\n\n**Who runs what**\n- The dispatcher runs these inline with `execute_reposting_entry` (lines 906-908):\n  - entries whose `based_on` is not \"Item and Warehouse\", such as Transaction reposts;\n  - entries with `repost_only_accounting_ledgers`.\n- Item-and-warehouse reposts go to `enqueue_reposting_entry` (lines 920-929). Each entry gets its own job, so entries are grouped per RIV, with one job per distinct item. The job runs on queue `long` with `timeout=1800` and `job_id=repost_item_valuation_entry_<name>`. It uses `deduplicate=True` and `continue_reposting=True`.\n\n**Continuation**\n- `execute_reposting_entry` has a `finally` block. When `continue_reposting` is true, it calls `enqueue_parallel_reposting` (lines 980-985).\n- That enqueues `run_parallel_reposting` on the \"long\" queue (timeout 1800, job id `run_parallel_reposting`, deduplicated). The queue therefore drains without waiting for the next 15-minute tick.\n\n**Behaviour switched off**\n- Merging of queued item reposts is disabled. `can_merge_queued_item_reposts` includes `not enable_parallel_reposting` (line 525).\n- I did not check anything else that reads the flag beyond this file, the settings code and `hooks.py`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py\",\"erpnext/erpnext/hooks.py\",\"erpnext/erpnext/stock/doctype/stock_reposting_settings/stock_reposting_settings.py\"]}\n```",
+  "maxCalls": 14
+}

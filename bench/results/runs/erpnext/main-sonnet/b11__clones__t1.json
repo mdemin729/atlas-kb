@@ -1,0 +1,53 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b11",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:17:54.721Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.12136849999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1624,
+      "output": 24,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001744
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 3512,
+      "cacheRead": 62621,
+      "cacheWrite": 19947,
+      "costUsd": 0.12119409999999999
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 25702,
+  "durationMs": 24878,
+  "durationApiMs": 25170,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today's split lives in four `StockEntry` methods in `erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py`. Reposting, the GL entries and the work-order cost rows are driven from there. I did not run any of this, and I did not read the rest of `set_basic_rate` after line 2301.\n\n**Which rows get cost, and in what proportion**\n- `get_additional_cost_allocation` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:2740`) decides both. For Repack and Manufacture it takes only rows with `is_finished_item`, so scrap and secondary rows get nothing. For other purposes it takes every row with `t_warehouse`.\n- It weights by `basic_amount` (`:2746-2748`). It falls back to `transfer_qty` only when the total `basic_amount` is zero (`:2750`).\n- To split by quantity with scrap included, change this method. Pick the rows with `is_finished_item` or `secondary_item_type`, and always return `\"transfer_qty\"`. Check that a zero-quantity row cannot divide by zero.\n- `get_additional_cost_split` (`:2712`) turns the basis into weights and uses `split_by_weights` to rounds the shares per expense account. It should need no change, except that its precision comes from `incoming_items[0]` (`:2719`).\n\n**How the share reaches amount and valuation rate**\n- `distribute_additional_costs` (`:2699`) zeroes each row's `additional_cost`, then adds that row's split shares. It also clears `additional_costs` if no row has a target warehouse (`:2701`).\n- `update_valuation_rate` (`:2752`) sets `amount = basic_amount + additional_cost + landed_cost_voucher_amount`. It sets `valuation_rate = basic_rate + (additional_cost + LCV) / transfer_qty` (`:2758-2765`). It needs no change, because secondary rows already go through it.\n- `calculate_rate_and_amount` (`:2224`) calls `set_basic_rate`, then `distribute_additional_costs`, then `update_valuation_rate`.\n\n**GL entries**\n- `get_gl_entries` (`:3503-3534`) calls `get_additional_cost_split` again. For each row and account it credits the expense account by the row's share. Changing the allocation changes these credits automatically. The matching inventory debit comes from the stock ledger entries, which use `amount` and `valuation_rate`.\n\n**Repost**\n- The repost path is `update_rate_on_stock_entry` → `recalculate_amounts_in_stock_entry` in `erpnext/erpnext/stock/stock_ledger.py:2271-2299`. It calls `calculate_rate_and_amount(reset_outgoing_rate=False)` and then `db_update()` on the rows.\n- That `db_update()` is limited by a row filter (`:2290-2295`). Manufacture and Repack are included in full, so scrap rows are saved. If you want the same behaviour for other purposes, the filter would need changing.\n- `StockEntry.recalculate_for_bundles_picked_while_posting` (`stock_entry.py:3342`) uses the same recalculation.\n- Neither needs a logic change, but both depend on the allocation being deterministic.\n- The finished goods' `basic_rate` is set in `set_basic_rate` (`:2279-2294`) from `get_basic_rate_for_manufactured_item` (`:2637`) and `get_basic_rate_for_repacked_items`. Scrap cost-share rules are in `get_secondary_items_cost_basis`. I did not read these, so I can't say whether they interact with the new `additional_cost` share.\n\n**Where the work-order cost rows come from**\n- `StockEntry.get_items` (`stock_entry.py:4479-4481`) calls `add_additional_cost(self, work_order)` for a work-order Manufacture entry.\n- `add_additional_cost` is in `erpnext/erpnext/manufacturing/doctype/bom/bom.py:2019`. It clears `additional_costs`, then adds a \"Non stock items\" row (`add_non_stock_items_cost`, `:2031`) and the operating cost rows (`add_operations_cost`).\n- Only the totals come from here, so this should not need to change. I did not read `add_operations_cost`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/manufacturing/doctype/bom/bom.py\"]}\n```"
+}

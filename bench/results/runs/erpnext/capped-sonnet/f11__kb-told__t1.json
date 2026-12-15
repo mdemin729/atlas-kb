@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "f11",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:43:11.226Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.10773859999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1747,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018520000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 8,
+      "output": 2851,
+      "cacheRead": 48234,
+      "cacheWrite": 18551,
+      "costUsd": 0.1075534
+    }
+  },
+  "firstCallCacheRead": 5686,
+  "wallMs": 19382,
+  "durationMs": 18650,
+  "durationApiMs": 18804,
+  "numTurns": 11,
+  "modelCalls": 4,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What counts**\n\n`get_reserved_qty_for_production_plan(item_code, warehouse)` is at `erpnext/manufacturing/doctype/production_plan/production_plan.py:2989`. It only looks at plans that pass `_is_open_plan` (`:3063`). Those are plans with `docstatus == 1` and a status that is not Completed or Closed. Draft, cancelled, Closed and Completed plans reserve nothing.\n\n**Which rows reserve what, and where**\n\n- Raw materials come from `Material Request Plan Item` rows (`mr_items`). The query at `:3025` sums `required_bom_qty` per plan and per `child.warehouse` for the item.\n- Sub-assemblies come from `Production Plan Sub Assembly Item` rows (`:3042`). Only rows with `type_of_manufacturing == \"In House\"` count. The query sums `required_qty` per plan and per `fg_warehouse` for `production_item`.\n- `_group_by_plan_and_warehouse` (`:3090`) merges both into a `{plan: {warehouse: qty}}` map.\n\n**Taking off what the Work Orders cover**\n\n- `_get_work_order_reservations` (`:3067`) sums `Work Order Item.required_qty` per plan and per `source_warehouse`. It only uses submitted Work Orders that link to those plans, and it skips items with no source warehouse.\n- `_get_remaining_reserved_qty` (`:3004`) first subtracts, per warehouse, the Work Order quantity from the plan quantity, with a floor of 0.\n- Work Order quantity in a warehouse the plan doesn't list, or above the plan's quantity there, is \"unmatched\". It is `sum(WO qty) − matched_qty`, capped at the total remaining.\n- That unmatched quantity is spread proportionally across the plan's remaining warehouses. The Bin's warehouse gets `remaining − remaining × unmatched / total_remaining`. This is how a Work Order with a different source warehouse still reduces the plan's reservation.\n- If no plan reserves the item, the function returns `None`.\n\n**Entry into projected quantity**\n\n- `Bin.update_reserved_qty_for_production_plan` (`erpnext/stock/doctype/bin/bin.py:112`) calls the function above. It returns early if the result is `None` and the Bin has no stored value.\n- Otherwise it sets and `db_set`s `reserved_qty_for_production_plan`, then recomputes `projected_qty`.\n- `Bin.set_projected_qty` (`bin.py:100`) subtracts `reserved_qty_for_production_plan`, along with the other reserved quantities, from `actual + ordered + indented + planned`.\n- `bin.py:93` also refreshes it in the full recalculation, and `bin.py:159` refreshes it whenever `update_reserved_qty_for_production` runs.\n\n**Refresh events**\n\n`ProductionPlan.update_bin_qty` (`production_plan.py:911`) walks the plan's `mr_items` and its In House sub-assembly rows. For each row with a warehouse, it locks the Bin and calls the Bin method. It is triggered by:\n- `on_submit` (`:831`) and `on_cancel` (`:839`).\n- Closing the plan: `set_status(close=True)` sets the status to Closed, cancels untouched stock reservations, then calls `update_bin_qty` (`:960-963`). Closed plans drop out of `_is_open_plan`, so their reservations release.\n- Re-opening or any other status recalculation, when `update_bin` is set and the status isn't Completed (`:978`).\n- A status change to or from Completed in `update_status_and_bin_qty` (`:703-708`).\n- A Work Order with a `production_plan` (`work_order.py:1725-1728`). It updates the plan's ordered quantities, then the plan's status and Bins for the Work Order's `required_items`.\n- Work Order submit, cancel and close (`work_order.py:1257`, `:1278`). These call `update_reserved_qty_for_production` (`work_order.py:2140`), which in turn refreshes the plan reservation through `bin.py:159`.\n\nI did not trace the full call chain of the Work Order method at `work_order.py:1700-1728`, so I can't say exactly which Work Order events reach it.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/manufacturing/doctype/production_plan/production_plan.py\",\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/manufacturing/doctype/work_order/work_order.py\"]}\n```",
+  "maxCalls": 14
+}

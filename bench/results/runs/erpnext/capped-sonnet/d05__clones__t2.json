@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "d05",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:28:52.280Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1204282,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1698,
+      "output": 19,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017930000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 12,
+      "output": 4109,
+      "cacheRead": 66989,
+      "cacheWrite": 18109,
+      "costUsd": 0.1202489
+    }
+  },
+  "firstCallCacheRead": 5377,
+  "wallMs": 27040,
+  "durationMs": 26360,
+  "durationApiMs": 26620,
+  "numTurns": 15,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Changing `ProjectCostQueries.material_cost` would change what is stored in `Project.total_consumed_material_cost` and the gross margin derived from it. It would not change them on a plain Project save. I didn't open `update_costing` lines 357–381 in full, so that conclusion rests on a search for `set_consumed_material_cost`.\n\n**What the amount is made of today**\n- `material_cost()` is the sum of `stock_value_consumed()` and `stock_entry_capitalised_cost()` (`erpnext/projects/doctype/project/costing/queries.py:59-61`).\n- `stock_value_consumed()` is `-stock_value_difference` on non-cancelled Stock Ledger Entries with `project` set to the project (`queries.py:154-174`).\n  - It only counts voucher types in `CONSUMPTION_VOUCHER_TYPES`: Stock Entry, Delivery Note and Sales Invoice (`queries.py:12`).\n  - It excludes Stock Entries whose purpose is \"Material Receipt\", so that exclusion already exists in the ledger part.\n- `stock_entry_capitalised_cost()` sums `additional_cost + landed_cost_voucher_amount` on `Stock Entry Detail` rows for the project (`queries.py:176-190`).\n  - It only counts submitted Stock Entries that are not Material Receipt.\n  - To drop the capitalised costs, remove or change this term. To count Material Receipt, change the purpose filter in both queries. `purchase_cost()` subtracts landed cost through `LANDED_COST_RECEIPTS` (`queries.py:15`), and that includes Stock Entry Detail rows. I didn't read `capitalised_landed_cost`, so I can't say whether it would double-count or drift if the material side changed.\n\n**Fields that store or depend on it**\n- `Project.total_consumed_material_cost` stores it (`project.py:88`, `project.json:365`).\n- `gross_margin` and `per_gross_margin` depend on it through `calculate_gross_margin` (`project.py:387-398`).\n- `db_set_cost` writes the cost field plus both margin fields without updating `modified` (`project.py:400-409`).\n\n**Refresh on submit and cancel**\n- `StockController.update_project_consumed_material_cost` (`controllers/stock_controller.py:2452-2456`) collects the header `project` and every item-row `project`. It calls `update_consumed_material_cost` (`project.py:1057-1061`), which locks each Project, calls `set_consumed_material_cost()`, then `db_set_cost`.\n- Stock Entry calls it after `repost_future_sle_and_gle` on submit and on cancel, with no extra condition (`stock_entry.py:825`, `:869`).\n- Delivery Note does the same (`delivery_note.py:538`, `:561`).\n- Sales Invoice calls it only when `update_stock == 1`, on submit and on cancel (`sales_invoice.py:589-592`, `:736-740`).\n\n**Stock repost**\n- After `repost_sl_entries` and `repost_gl_entries`, `repost_item_valuation.py:675` calls `update_consumed_material_cost_for_vouchers(vouchers)` (`project.py:1064-1080`).\n- That function reads the distinct non-empty `project` values from Stock Ledger Entries of the reposted vouchers, limited to the three consumption voucher types, then refreshes those projects.\n- A new voucher type would need adding to `CONSUMPTION_VOUCHER_TYPES`, or this path would skip it.\n\n**Manual recompute**\n- The whitelisted `update_costing_and_billing(project)` (`project.py:1083-1089`) checks write permission, then runs `set_consumed_material_cost()`, `update_costing()` and `db_update()`.\n\n**Does saving a Project recompute it?**\n- No. `validate` calls `update_costing()` (`project.py:117`), and so does `update_project` (`:263`). Neither calls `set_consumed_material_cost`. `calculate_gross_margin` reads the stored value.\n- After a definition change, existing projects keep their old totals until a voucher touches them, a repost runs, or someone runs `update_costing_and_billing`. A one-off backfill would need to call `update_consumed_material_cost` for all projects.\n\n**Tests that pin the current numbers**\n- `projects/doctype/project/test_project.py` (for example `:771`, `:823`, `:854`).\n- `stock/tests/test_repost_skip_unchanged_entries.py:100`.\n- `projects/doctype/project/costing/test_project_costing.py:95`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/projects/doctype/project/costing/queries.py\",\"erpnext/erpnext/projects/doctype/project/project.py\",\"erpnext/erpnext/controllers/stock_controller.py\",\"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py\",\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/doctype/delivery_note/delivery_note.py\",\"erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.py\"]}\n```",
+  "maxCalls": 14
+}

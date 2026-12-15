@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "b07",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T01:05:28.877Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.073609,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1613,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00017480000000000002
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 3251,
+      "cacheRead": 1711,
+      "cacheWrite": 1008,
+      "costUsd": 0.07343419999999999
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 27007,
+  "durationMs": 26398,
+  "durationApiMs": 27098,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The logic lives in `update_entries_after.process_sle` in `erpnext/erpnext/stock/stock_ledger.py`. I am working from memory of that method, not this exact commit, so I cannot give reliable line numbers. Check the `Standard Cost` branch and the final write-back guard against the source.\n\n**1. Negative-stock check**\n- `process_sle` first sets `self.wh_data` for the warehouse, calls `validate_previous_sle_qty`, and records the voucher in `affected_transactions`.\n- If the entry has a legacy `serial_no` (and is not a Landed Cost Voucher repost), or `allow_negative_stock` is off, it calls `validate_negative_stock(sle)`.\n- If that fails, only `wh_data.qty_after_transaction` is advanced by `actual_qty`. The method returns early: no revaluation and no write-back. The shortfall is collected and raised later.\n\n**2. Rate re-read**\n- `get_dynamic_incoming_outgoing_rate(sle)` runs only when `self.args.sle_id` is absent, which means a full reposting pass rather than a single-entry post. It re-reads rates from the source transaction (Stock Entry, internal transfers, sales returns and similar).\n- Stock Reconciliation entries carrying a batch, serial or bundle may have their qty reset via `reset_actual_qty_for_stock_reco`.\n- Outgoing internal-transfer Purchase Receipt/Invoice rows take `get_incoming_rate_for_inter_company_transfer`.\n\n**3. Valuation branch, first match wins**\n1. **Standard Cost**: I could not establish from memory where this branch sits relative to the others at this commit.\n2. `sle.serial_and_batch_bundle` → `calculate_valuation_for_serial_batch_bundle`.\n3. Legacy `sle.serial_no` (not via Landed Cost Voucher) → keep `sle.valuation_rate`, add qty, and stock value = qty × rate.\n4. Legacy `sle.batch_no` with `Batch.use_batchwise_valuation` → `update_batched_values`.\n5. Stock Reconciliation without batch or inventory dimensions → take the entry's `qty_after_transaction` and `valuation_rate` as given. The FIFO/LIFO queue is reset to a single bin.\n6. Everything else: `Moving Average` → `get_moving_average_values`; FIFO/LIFO → `update_queue_values` (via `FIFOValuation`/`LIFOValuation` in `erpnext/stock/valuation.py`).\n\n**4. Write-back**\n- `stock_value` is rounded to currency precision and forced to 0 when qty is 0.\n- `stock_value_difference` is the new value minus `prev_stock_value`.\n- These fields are then set on the entry: `qty_after_transaction`, `valuation_rate`, `stock_value`, `stock_queue` (JSON), and `stock_value_difference`. It is saved with `frappe.get_doc(sle).db_update()`.\n- `update_outgoing_rate_on_transaction` then pushes the rate back to the voucher, guarded by the absence of `args.sle_id`. I could not confirm whether this commit has extra change-detection guards.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/stock_ledger.py\", \"erpnext/erpnext/stock/valuation.py\", \"erpnext/erpnext/stock/doctype/serial_and_batch_bundle/serial_and_batch_bundle.py\", \"erpnext/erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py\"]}\n```"
+}

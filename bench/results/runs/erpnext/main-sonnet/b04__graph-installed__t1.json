@@ -1,0 +1,62 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b04",
+  "arm": "graph-installed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:14:30.870Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1390384,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1624,
+      "output": 26,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001754
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4304,
+      "cacheRead": 99990,
+      "cacheWrite": 21449,
+      "costUsd": 0.13886300000000001
+    }
+  },
+  "firstCallCacheRead": 5079,
+  "wallMs": 32218,
+  "durationMs": 31705,
+  "durationApiMs": 29939,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Grep": 7,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Where projected quantity is computed**\n\nProjected quantity is stored on the Bin as `projected_qty`. It is actual + ordered + indented + planned − reserved_qty − reserved_qty_for_production − reserved_qty_for_sub_contract − reserved_qty_for_production_plan. The formula is written out in three separate places. A change has to touch all three.\n- `erpnext/erpnext/stock/doctype/bin/bin.py:100` is `Bin.set_projected_qty`.\n- `erpnext/erpnext/stock/doctype/bin/bin.py:284` is the inline formula in `update_qty`.\n- `erpnext/erpnext/stock/doctype/bin/bin.py:12-19` and `:252-263` hold the constants `PROJECTED_QTY_ADDITIONS` and `PROJECTED_QTY_DEDUCTIONS`, used by `get_projected_qty_term`. The SQL expression built from them is the one `update_bin_columns` writes.\n\n**Code paths that write it**\n- **Stock ledger posting:** `stock_ledger.py:321-325` calls `update_bin_qty(bin_name, args)`, which is `bin.update_qty`. It applies the `ordered_qty`, `reserved_qty`, `indented_qty` and `planned_qty` deltas, then calls `frappe.db.set_value` at `bin.py:315`.\n- **Repost:** `StockLedger.update_bin` (`erpnext/erpnext/stock/stock_ledger.py:2660-2672`) calls `update_bin_columns` with actual_qty, stock_value and valuation_rate. The SQL term recomputes `projected_qty` from the columns already stored. `reset_bin_without_stock_ledger_entries` (`:2691`) does the same. `update_bin_data` (`:2648-2658`) uses `frappe.db.set_value` and does not touch `projected_qty`.\n- **Ordered or reserved quantity changes:** `stock_balance.update_bin_qty` (`erpnext/erpnext/stock/stock_balance.py:279-289`) calls `update_bin_columns`. Purchase Order (`purchase_order.py:521`), Subcontracting Order (`:336`) and Material Request call it. `Bin.update_reserved_qty_for_sub_contracting` (`bin.py:164-205`), `update_reserved_qty_for_production` (`:148-162`) and `update_reserved_qty_for_production_plan` (`:112-137`) each call `set_projected_qty` and then `db_set(\"projected_qty\")`.\n- **Recalculation:** `Bin.recalculate_values` (`bin.py:52-61`) rebuilds values from the ledger and the source documents, then calls `update_bin_columns` with `RECALCULATED_FIELDS`. `Bin.before_save` (`:95-98`) also calls `set_projected_qty`.\n\n**What a reservation does today**\n\nMaking or releasing a Stock Reservation Entry calls `update_reserved_stock_in_bin` (`stock_reservation_entry.py:133,143,151,651`). That calls `Bin.update_reserved_stock` (`bin.py:207-216`), which only `db_set`s `reserved_stock`. It does not touch `projected_qty`.\n\n`reserved_stock` is not in `PROJECTED_QTY_DEDUCTIONS`, `RECALCULATED_FIELDS` or `get_bin_details`. `recalculate_values` does not refresh it either. `transaction_deletion_record.py:761` adds it to the field list by hand.\n\n**What `reserved_stock` and `reserved_qty` count**\n\n`reserved_stock` is the sum of `reserved_qty − delivered_qty − transferred_qty − consumed_qty` over submitted entries that are not fully delivered (`stock_reservation_entry.py:996-1016`). The Bin's `reserved_qty` is separate. It comes from `get_reserved_qty` in `stock_balance.py` and is set at `bin.py:90`. I did not open `get_reserved_qty`, so I can't say exactly which documents it counts. Sales Order reserved quantity looks like the main source. A Sales Order that also has a Stock Reservation Entry might be subtracted twice, and I did not check this.\n\n**Consumers that would see the new meaning**\n- `stock/dashboard/item_dashboard.py:110,139`\n- `stock/doctype/delivery_note/delivery_note.py:487-499`\n- `selling/doctype/sales_order/sales_order.py:441-445`\n- `accounts/doctype/sales_invoice/sales_invoice.py:1600`\n- `manufacturing/doctype/production_plan/production_plan.py:2376,2429,2932`\n- `stock/report/stock_projected_qty/stock_projected_qty.py:54-79`\n- `stock/doctype/warehouse/warehouse.py:248`\n\nProduction Plan uses `projected_qty` to compute available quantity. That would shift if reservations were subtracted. I did not trace `reorder_item.py`, `get_item_details.py` or the Material Request code, so their use of `projected_qty` is unconfirmed.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/bin/bin.py\", \"erpnext/erpnext/stock/stock_ledger.py\", \"erpnext/erpnext/stock/stock_balance.py\", \"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\", \"erpnext/erpnext/manufacturing/doctype/production_plan/production_plan.py\", \"erpnext/erpnext/stock/report/stock_projected_qty/stock_projected_qty.py\", \"erpnext/erpnext/stock/dashboard/item_dashboard.py\", \"erpnext/erpnext/stock/doctype/delivery_note/delivery_note.py\"]}\n```",
+  "hookNudges": 5,
+  "hookDenials": 0
+}

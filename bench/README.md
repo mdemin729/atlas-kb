@@ -122,6 +122,41 @@ Not reproduced: the `/graphify` skill that builds the graph (it is built beforeh
 pass over documents with a model, its memory of earlier answers (`save-result`, `reflect`), which
 would make the order of the sessions a treatment, and its wiki export.
 
+### One large repository, and a step limit
+
+The suite `erpnext` is one repository, ERPNext at the tag `v16.63.0` (a Python monolith of about a
+million lines), and was added to meet Graphify on the ground of its own benchmark: ERPNext, a
+fixed agent with at most 14 turns, grep, read and list plus one Graphify tool (its
+`BENCHMARKS.md`, 5 July 2026: 82.0% of key facts against 70.8%, six questions; neither the
+questions nor the harness are published). `--max-calls 14` gives a run that limit. It counts the
+responses of the model, the answer among them: the harness's own turn limit counts every tool
+call, so reading three files at once would cost three turns. A response that still asks for a
+tool at the limit ends the session, which is recorded as `max_turns` and scored on what it had
+written. The prompt of such a run says what the limit is, in every arm (`stepLimit` in
+`bench/prompt.ts`); a run without the option gets the prompt it always had.
+
+Arms: `clones`, `kb-told`, `graph-told` and `graph-installed`. The last runs apart from the
+others, because its graph is in the workspace while it runs.
+
+Written down on 15 December 2026, before any session of the suite ran:
+
+- **A graph arm, or the wiki arm, wins a setting** (a model, with or without the limit) if its
+  score against `clones`, paired by task, is 0.03 or more higher with a 95% interval that
+  excludes zero, or its cost is x0.85 or less with an interval below 1 at a score no worse than
+  -0.02. The same thresholds as on 14 December.
+- **The limit is the explanation** if an arm wins with the limit and not without it. The earlier
+  conclusion (an agent with the code gains nothing) then holds for agents that are not cut short,
+  and not for those that are.
+- **The corpus is the explanation** if an arm wins without the limit too. The conclusion then
+  holds for many repositories with telling names, and not for one large one.
+- **The objection is answered** if no arm wins in any setting.
+- The share of sessions stopped at the limit is reported per arm, and so is the score of the
+  sessions that were not stopped: an arm must not win by being stopped less often without that
+  being said.
+- Whatever the outcome, this is not a reproduction of Graphify's number: the questions, the
+  judge, the model (Opus 5.5 and Sonnet 5.5 here, Opus 4.8 there) and the meaning of a turn are
+  ours.
+
 ## Open suites
 
 A suite with `"open": true` asks the same tasks without saying which repositories they concern. It

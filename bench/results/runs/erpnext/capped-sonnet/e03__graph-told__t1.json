@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "e03",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:54:03.111Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.12068299999999998,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1798,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001933
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4061,
+      "cacheRead": 101477,
+      "cacheWrite": 17426,
+      "costUsd": 0.1204897
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 31425,
+  "durationMs": 27387,
+  "durationApiMs": 27253,
+  "numTurns": 17,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 7,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Today \"Material Consumption for Manufacture\" is in neither purpose list, so its rows never need an inspection. The server and the browser each hold their own copy of the rule.\n\n**Server (`erpnext/controllers/stock_controller.py`)**\n- Purpose lists:\n  - `QI_INCOMING_PURPOSES` (lines 56-61) holds Material Receipt, Repack, Receive from Customer and Subcontracting Return.\n  - `QI_OUTGOING_PURPOSES` (69-76) holds Material Issue, Material Transfer, Material Transfer for Manufacture, Send to Subcontractor, Subcontracting Delivery and Disassemble.\n  - The comment at lines 63-68 says Consumption is left out on purpose, because a BOM's `inspection_required` inspects the finished good instead.\n- Rule per purpose, in `stock_entry_row_requires_inspection` (93-103):\n  - Manufacture: only rows with `is_finished_item`.\n  - Incoming purposes: rows with `t_warehouse`.\n  - Outgoing purposes: rows with `s_warehouse` that differs from `t_warehouse`.\n  - Anything else, Consumption included, returns False.\n- Secondary-item exemption: `SECONDARY_ITEM_PURPOSES` (line 79) is Manufacture, Repack and Disassemble. A row with `secondary_item_type` or `valuation_type` is exempt. This appears in `stock_entry_row_requires_inspection` (line 95) and in `is_inspection_exempt_secondary_row` (82-90), which also covers Subcontracting Receipt.\n- Gates in `StockController.validate_inspection` (1992-2041):\n  - It returns early for a Stock Entry without `inspection_required`.\n  - It returns early for a Sales Invoice or Purchase Invoice without `update_stock`.\n  - It is skipped entirely for returns, because the caller does `if not self.get(\"is_return\")` (line 139).\n  - Stock Entry calls it from `stock_entry.py:416`.\n  - Other doctypes check the Item flags `inspection_required_before_purchase` or `inspection_required_before_delivery`. Stock Entry uses the row rule instead.\n  - `allow_to_make_quality_inspection_after_purchase_or_delivery` (Stock Settings) skips the check, but only for Purchase Receipt, Purchase Invoice, Sales Invoice, Delivery Note and Subcontracting Receipt. It never applies to Stock Entry.\n- Reporting:\n  - `validate_qi_presence` (2043) shows an info message on save and throws `QualityInspectionRequiredError` on submit.\n  - On submit only, `validate_qi_submission` (2054) reports an unsubmitted inspection and `validate_qi_rejection` (2069) reports one whose status isn't Accepted. Each throws or only warns depending on `action_if_quality_inspection_is_not_submitted` or `action_if_quality_inspection_is_rejected` (\"Stop\" throws).\n  - `validate_qi_reference` in `quality_inspection.py:719` is also called for each row.\n\n**Browser**\n- `erpnext/public/js/controllers/transaction.js:4-35` mirrors the server lists and rule: `qi_incoming_purposes`, `qi_outgoing_purposes`, `secondary_item_purposes` and `row_requires_quality_inspection`. A comment there says to keep it in sync with the Python.\n- `is_incoming_qi_purpose` (line 21) also treats Manufacture as Incoming. A Consumption entry would therefore be typed Outgoing unless that function is changed.\n- `stock_entry.js:169-172` makes the row's `quality_inspection` field depend on `inspection_required` and on the row rule. The Create button and the new-document route options are in the same function.\n- `make_quality_inspection` (`transaction.js:3031`) calls `check_item_quality_inspection` (`stock_controller.py` ~3095-3126). For Stock Entry that function returns all rows without filtering.\n- `has_inspection_required` (3206-3214) then drops rows that already have a `quality_inspection`. For Stock Entry it applies the row rule, and the surviving rows fill the dialog.\n- `make_quality_inspections` (`stock_controller.py:3130`) creates the inspections from the selected rows. It rejects a sample size larger than the quantity.\n\n**To add the Consumption rule**\n- Change both copies of the lists and rule (`stock_controller.py` and `transaction.js`).\n- Decide whether the new rows count as Outgoing. A Consumption row has `s_warehouse` and no `t_warehouse`, so putting the purpose in the outgoing list would match it.\n- Update the stale comment in `stock_controller.py`.\n- The existing test around `test_stock_entry.py:5557` asserts that Consumption is not inspected, so it will need changing.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/controllers/stock_controller.py\",\"erpnext/erpnext/public/js/controllers/transaction.js\",\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.js\",\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/doctype/quality_inspection/quality_inspection.py\"]}\n```",
+  "maxCalls": 14
+}

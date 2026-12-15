@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "g02",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:27:24.404Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.126117,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1684,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001809
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2523,
+      "cacheRead": 72261,
+      "cacheWrite": 23365,
+      "costUsd": 0.1259361
+    }
+  },
+  "firstCallCacheRead": 5363,
+  "wallMs": 19851,
+  "durationMs": 19170,
+  "durationApiMs": 19062,
+  "numTurns": 6,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 2
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Serialisation and save blocking today**\n\n1. **Global start gate (DB, `status`).**\n   - `before_submit` throws if any submitted Transaction Deletion Record (TDR) has status Queued or Running (`erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py:278-288`). This is global, not per company.\n   - The retry path `start_deletion_tasks` calls `before_submit` again (`:716`).\n   - `is_deletion_doc_running` runs the same global query (`:1290-1311`). Its `company` argument is ignored. `company.py:1217-1220` calls it before creating a TDR, and `company.js:211` calls it too.\n   - Two companies therefore can't be deleted at once. These checks are what block it.\n\n2. **Save blocking (Redis cache, per doctype).**\n   - `doc_events[\"*\"][\"validate\"]` in `erpnext/erpnext/hooks.py:433` runs `check_for_running_deletion_job` (`transaction_deletion_record.py:1314-1332`).\n   - It reads the key `deletion_running_doctype:<doctype>`, whose value is the TDR name. It throws if the key is set.\n   - It never looks at `doc.company`, so every company's documents of that doctype are blocked.\n   - It skips `LEDGER_ENTRY_DOCTYPES` (GL Entry, Payment Ledger Entry, Stock Ledger Entry) and `PROTECTED_CORE_DOCTYPES`.\n   - For two parallel deletions, the key would also collide. `_set_deletion_cache` overwrites the value, so the second TDR takes over the first one's key (`:317-324`).\n\n3. **When the marker is set and cleared.**\n   - `_start_deletion_tasks` sets status Running, then calls `_set_deletion_cache` for every row of `doctypes_to_delete`. The TTL is 4 hours (`:23`, `:722-726`).\n   - `_clear_deletion_cache` deletes a key only if its value equals this TDR's name (`:326-331`).\n   - It is called on cancel (`:313-315`), on failure in `execute_task` (`:656`, `:664`), and when `delete_bins` completes (`:786`).\n   - The TTL means the block can expire mid-run. I didn't find anything that refreshes the key.\n\n**Step chaining and overlap protection**\n- The `task_to_internal_method_map` order is: lead addresses → reset company values → clear notifications → initialize summary table → delete transactions → delete bins (`:150-159`).\n- Each step ends by calling `enqueue_task(next)`. `delete_company_transactions` re-enqueues itself until no `Details` rows have `done=0` (`:993-1003`).\n- `enqueue_task` first runs `validate_running_task_for_doc` on the job names of all later tasks, using `is_job_enqueued` (`:626-631`, `:678-690`). Job ids are `<TDR name>_<method>` (`:257-260`), so they are unique per TDR. Overlap protection only covers jobs of the same TDR.\n- Jobs go to the `long` queue with `enqueue_after_commit=True`. With `process_in_single_transaction` set, they run inline instead (`:634-646`).\n- Each step calls `validate_doc_status`, which requires status Running (`:692-698`).\n\n**Steps that reach beyond the one company**\n- `delete_company_transactions`: for a To Delete row with no `company_field`, it counts and deletes with no company filter, so it covers all companies (`:941-942`, `:953-959`).\n- `import_to_delete_template_method` can produce such rows when a doctype has no company link field (`:583-584`). A manually added row may also have no company field (`:225` only requires one if the doctype has such a field).\n- `delete_notifications` calls `clear_notifications()`, which is global (`:669`).\n- `delete_lead_addresses` sets `Customer.lead_name` to null for the matching leads (`:802-803`).\n- `delete_bins` recalculates and deletes Bins by warehouse, scoped to the company's warehouses (`:762-782`).\n- `delete_comments`, `delete_communications`, `delete_version_log`, `delete_document_references` and `unlink_attachments` are keyed by the deleted document names, so they stay within the company.\n- `reset_company_values` only writes the target Company's fields (`:866-875`).\n\n**What I couldn't establish**\nI did not look for other readers of the cache key or of TDR status outside the checks above.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\",\"erpnext/erpnext/hooks.py\",\"erpnext/erpnext/setup/doctype/company/company.py\",\"erpnext/erpnext/setup/doctype/company/company.js\"]}\n```",
+  "maxCalls": 14
+}

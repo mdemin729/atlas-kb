@@ -1,0 +1,46 @@
+{
+  "suite": "erpnext",
+  "run": "closed-opus",
+  "task": "b02",
+  "arm": "closed",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T01:06:37.249Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.09723720000000001,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1605,
+      "output": 373,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00034700000000000003
+    },
+    "claude-opus-5-5": {
+      "input": 2,
+      "output": 4427,
+      "cacheRead": 1711,
+      "cacheWrite": 1000,
+      "costUsd": 0.09689020000000001
+    }
+  },
+  "firstCallCacheRead": 1711,
+  "wallMs": 39683,
+  "durationMs": 39166,
+  "durationApiMs": 40901,
+  "numTurns": 1,
+  "modelCalls": 1,
+  "toolCalls": {},
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Caveat:** I can't see commit `316a03a7b660`. The flow below is from my knowledge of recent ERPNext (v14/v15). **I could not verify any line numbers**, so I cite files and identifiers only (`:?`).\n\n### 1. Submit to RIV creation\n- `PurchaseReceipt.on_submit` calls `update_stock_ledger()`, which calls `make_sl_entries` (`erpnext/erpnext/stock/stock_ledger.py:?`). This writes the receipt's own SLEs and Bin quantities only.\n- It then calls `repost_future_sle_and_gle()` (`erpnext/erpnext/controllers/stock_controller.py:?`). A Repost Item Valuation (RIV) is created only if one of these is true:\n  - `force` is set (always true on cancel, `docstatus == 2`),\n  - `future_sle_exists(args)` finds later SLEs for the voucher's item/warehouse pairs,\n  - `repost_required_for_queue` applies (FIFO/queue case).\n- The kind is decided by `Stock Reposting Settings.item_based_reposting`:\n  - Set: `create_item_wise_repost_entries` (`erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py:?`) creates one RIV per distinct item and warehouse, with `based_on = \"Item and Warehouse\"`.\n  - Not set: `create_repost_item_valuation_entry` (`stock_ledger.py:?`) creates one RIV with `based_on = \"Transaction\"`.\n- The RIV is auto-submitted with status `Queued`. Outside tests, `on_submit` does no reposting.\n\n### 2. Scheduled processing\n- `erpnext/erpnext/hooks.py:?` schedules `repost_entries` under `hourly_long`. A whitelisted manual trigger also enqueues it. I could not confirm whether any extra cron entry exists at this commit.\n- `repost_entries` returns early unless `in_configured_timeslot()` allows it. That check uses `limit_reposting_timeslot`, `start_time`, `end_time` and `limits_dont_apply_on`.\n- It then loads submitted RIVs in `Queued` or `In Progress`, ordered by posting date, posting time, then creation. For each it calls `repost(doc)` and then `deduplicate_similar_repost`.\n- Once the queue is empty, it runs a stock-vs-account balance check for perpetual-inventory companies.\n\n### 3. `repost(doc)`\n1. Sets status `In Progress` and commits.\n2. `repost_sl_entries` calls `repost_future_sle` (`stock_ledger.py:?`), either per voucher or per item/warehouse args. It runs `update_entries_after` for each distinct item/warehouse in sequence. It stores progress on the RIV (`current_index`, `distinct_item_and_warehouse`, `affected_transactions`), so an interrupted run can resume.\n3. `repost_gl_entries` runs only with perpetual inventory. It gathers the affected vouchers (for `Transaction`, the source voucher too) and calls `repost_gle_for_stock_vouchers` (`erpnext/erpnext/accounts/utils.py:?`). That sorts the vouchers by posting datetime and rebuilds their GL entries, tracking `gl_reposting_index`.\n4. Sets status `Completed`.\n\n### 4. Errors\n- In every case the transaction is rolled back, the error is logged, and the message plus traceback is written to `error_log`.\n- If the exception is in `RecoverableErrors` (`QueryDeadlockError`, `QueryTimeoutError`, and I believe the RQ job timeout), the status is left at `In Progress`. The next scheduler run retries it.\n- Any other error notifies Stock Managers and sets status `Failed`. Older code only did this when an outgoing email account existed. I could not confirm which condition applies at this commit.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/purchase_receipt/purchase_receipt.py\", \"erpnext/erpnext/controllers/stock_controller.py\", \"erpnext/erpnext/stock/stock_ledger.py\", \"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py\", \"erpnext/erpnext/stock/doctype/stock_reposting_settings/stock_reposting_settings.json\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/accounts/utils.py\"]}\n```"
+}

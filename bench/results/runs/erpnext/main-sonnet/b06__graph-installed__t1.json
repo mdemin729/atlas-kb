@@ -1,0 +1,62 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "b06",
+  "arm": "graph-installed",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:11:28.091Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2007845,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1604,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001749
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 5533,
+      "cacheRead": 148116,
+      "cacheWrite": 32610,
+      "costUsd": 0.2006096
+    }
+  },
+  "firstCallCacheRead": 5079,
+  "wallMs": 36908,
+  "durationMs": 36296,
+  "durationApiMs": 32890,
+  "numTurns": 24,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Grep": 9,
+    "Read": 13
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**What `Bin.reserved_stock` is today**\n\n- **How it's computed.** `Bin.update_reserved_stock` (`erpnext/erpnext/stock/doctype/bin/bin.py:207`) calls `get_sre_reserved_qty_for_item_and_warehouse` and writes the result with `db_set`.\n  - That function (`erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py:996`) sums `reserved_qty - delivered_qty - transferred_qty - consumed_qty` over submitted Stock Reservation Entries (SREs) for the item and warehouse.\n  - It only counts SREs where `delivered_qty < reserved_qty`.\n- **What triggers the refresh.** There is no database trigger. The column is only updated through `StockReservationEntry.update_reserved_stock_in_bin` (`stock_reservation_entry.py:651`). Callers I found:\n  - `erpnext/erpnext/controllers/stock_controller.py:2679` and `:2707` (usage on submit/cancel, and the rebuild).\n  - `erpnext/erpnext/controllers/selling_controller.py:1309` and `:1563`.\n  - `erpnext/erpnext/controllers/subcontracting_inward_controller.py:1312`.\n  - `erpnext/erpnext/subcontracting/doctype/subcontracting_order/subcontracting_order.py:653`.\n  - `erpnext/erpnext/manufacturing/doctype/work_order/work_order.py:2493`, `:2704`, `:3166` and `:4640`.\n- **Rebuilds.** `rebuild_bin_reservations` in `erpnext/erpnext/stock/doctype/item/item.py:1633` and the patch `erpnext/erpnext/patches/v15_0/set_reserved_stock_in_bin.py` also recompute it.\n- **Not in the Bin recalculation.** `Bin.recalculate_values` (`bin.py:52`) does not touch it, because `RECALCULATED_FIELDS` (`bin.py:19`) omits it. Stale values will not be fixed there.\n\n**Stock-ledger validations**\n\n- **They read the Bin column.**\n  - `update_entries_after`/`repost_future_sle` copies it into `args.reserved_stock` at `erpnext/erpnext/stock/stock_ledger.py:321`.\n  - `validate_negative_qty_in_future_sle` then uses it through `is_reserved_stock_drawn` (`:3464`) and `validate_reserved_stock` (`:3537`, balance minus reserved).\n  - If the column went stale or was dropped, this check would silently pass or fail.\n- **They compute reservations themselves.** `update_entries_after.get_reserved_stock` (`:894`) queries SREs directly, with `creation <= posting_datetime`.\n  - It subtracts delivered, transferred and consumed quantities.\n  - It feeds `get_reserved_stock_to_keep`/`validate_negative_stock` (`:1896-1919`) and the error message at `:2624`.\n  - These checks are unaffected by the column.\n\n**Point of sale**\n\n`erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py` reads the Bin column in these places:\n- `:994` and `:1031`: available quantity is `actual_qty - reserved_stock`, less quantities already held by POS invoices.\n- `:1000` and `:1046`: negative stock is blocked when `reserved_stock > 0`.\n- `:1120-1122`: the stock check is forced for any bin with reservations.\n\nI found no POS-specific code that writes the column.\n\n**Other readers**\n\n- **Read the column:**\n  - The Stock Projected Qty report (`erpnext/erpnext/stock/report/stock_projected_qty/stock_projected_qty.py:78`, `:248`).\n  - The Reserved Stock report (`erpnext/erpnext/stock/report/reserved_stock/reserved_stock.py:100`).\n  - The MRP report (`erpnext/erpnext/manufacturing/report/material_requirements_planning_report/material_requirements_planning_report.py:171`).\n  - `erpnext/erpnext/manufacturing/doctype/plant_floor/plant_floor.py:134`.\n  - `erpnext/erpnext/stock/utils.py:305`.\n  - The UOM-change guard `check_stock_uom_with_bin` (`item.py:1667`).\n- **Recompute from SREs instead:**\n  - The Stock Balance report (`erpnext/erpnext/stock/report/stock_balance/stock_balance.py:459`).\n  - The item dashboard (`erpnext/erpnext/stock/dashboard/item_dashboard.py:127`).\n- **Left out:** `projected_qty` (`PROJECTED_QTY_ADDITIONS`/`PROJECTED_QTY_DEDUCTIONS` in `bin.py`). I did not verify whether it includes `reserved_stock`.\n\n**Not established:** I did not check JS clients, or whether the stock-controller trigger paths cover every transfer and consume case.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/controllers/stock_controller.py\",\"erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py\",\"erpnext/erpnext/stock/doctype/item/item.py\",\"erpnext/erpnext/stock/report/stock_projected_qty/stock_projected_qty.py\",\"erpnext/erpnext/stock/report/stock_balance/stock_balance.py\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 0
+}

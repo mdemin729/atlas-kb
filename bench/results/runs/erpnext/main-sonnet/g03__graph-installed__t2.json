@@ -1,0 +1,62 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g03",
+  "arm": "graph-installed",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:37:25.721Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1175371,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1630,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001745
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3519,
+      "cacheRead": 101086,
+      "cacheWrite": 18009,
+      "costUsd": 0.11736260000000001
+    }
+  },
+  "firstCallCacheRead": 6179,
+  "wallMs": 27483,
+  "durationMs": 26819,
+  "durationApiMs": 23425,
+  "numTurns": 14,
+  "modelCalls": 7,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Grep": 8,
+    "Read": 4
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Matching today**\n\n- `BankTransactionRule.evaluate_rule` (`erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py:181-227`) does the matching. It returns False if any of these fail:\n  - the company differs;\n  - the transaction type doesn't fit (Withdrawal needs `withdrawal != 0`, Deposit needs `deposit != 0`);\n  - the amount, taken as `withdrawal or deposit`, falls outside `min_amount`/`max_amount`.\n- Description conditions are the bug against your requirement. The loop at `:207-225` returns True on the first condition that holds (Contains, Starts With, Ends With or Regex), so the conditions are OR'd.\n- With no description conditions the loop never runs, and the method falls through to `return False` at `:227`. A rule with no conditions therefore never matches.\n- To get AND semantics, replace the loop with \"return False on the first failing condition\" and end with `return True`. That also makes the empty case match on type and amount alone.\n- Regex matching goes through `matches_description_regex` (`:229`), which uses a 0.1 s timeout and treats a timeout as no match.\n\n**What runs it and which transactions**\n\n- `_run_rule_evaluation` (`:275`) is the job. It loads the rules ordered by `priority asc`.\n- It selects Bank Transactions with `status=\"Unreconciled\"` and `docstatus=1`. Unless `force_evaluate` is set, it also requires `is_rule_evaluated=0` (`:286-289`).\n- For each transaction, the first rule that matches wins.\n- It then writes `is_rule_evaluated=1` and `matched_transaction_rule` (the rule name, or None) with `frappe.db.set_value` (`:324-328`).\n- Triggers:\n  - The whitelisted `run_rule_evaluation` (`:258`) enqueues the job. It is deduplicated by `job_id`, with a separate `_forced` id.\n  - The scheduler entry `scheduler_run_rule_evaluation` (`:249`) is registered at `erpnext/erpnext/hooks.py:565`. It only runs when the Accounts Settings flag `automatically_run_rules_on_unreconciled_transactions` is on, and then with `force_evaluate=False`.\n- I found no `on_update` or `on_change` hook on the rule doctype, so editing a rule does not re-classify anything. To add that, enqueue `_run_rule_evaluation(force_evaluate=True)` from a rule hook. Alternatively, reset `is_rule_evaluated` to 0 for the affected transactions. The forced run is not limited to transactions the rule was evaluated against. It re-evaluates every unreconciled transaction.\n\n**Storage and display**\n\n- The two Bank Transaction fields are defined in `erpnext/erpnext/accounts/doctype/bank_transaction/bank_transaction.json:267,274`.\n- The client types are in `erpnext/banking/src/types/Accounts/BankTransaction.ts:19-21`.\n- `RuleList.tsx:49-54` has the \"run rules\" button, which posts `force_evaluate`.\n- `MatchAndReconcile.tsx:366` shows a badge with the rule name. `:604` renders `RuleAction` (`:609`), which loads the rule through `useGetRuleForTransaction` (`utils.ts:365`) and styles it by `classify_as`.\n- `on_trash` clears `matched_transaction_rule` on the transactions that pointed at the deleted rule (`bank_transaction_rule.py:158-167`).\n\n**Multi-account Bank Entry pre-fill**\n\n- `BankEntryModalContent.tsx:186-238` builds the journal rows. The code covers `Single Account` and `Multiple Accounts`.\n- For `Multiple Accounts` it takes each row's debit/credit and runs it through `evaluateAmountFormula(expr, unallocated_amount)` (`erpnext/banking/src/lib/amountFormula.ts:7`). It rounds the results with `flt`.\n- The last row gets the balancing difference, unless an earlier row was completely empty.\n- The server enforces that the last row has no debit or credit (`bank_transaction_rule.py:126-137`).\n\n**Must stay consistent**\n\n- The formula grammar: the server's `ALLOWED_FORMULA_TOKEN` and `validate_amount_formula` (`bank_transaction_rule.py:15,31`) against the client's `safe-expr-eval` parser. The server comment says they \"must stay in sync\".\n- The `matched_transaction_rule` and `is_rule_evaluated` fields, and the rule field types in `BankTransactionRule.ts`.\n- The description-condition semantics. I found no client-side copy of the matching logic, and I didn't read `RuleForm.tsx` or its help text. If either describes \"any condition\" matching, update it too.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/accounts/doctype/bank_transaction/bank_transaction.json\", \"erpnext/banking/src/lib/amountFormula.ts\", \"erpnext/banking/src/components/features/BankReconciliation/BankEntryModalContent.tsx\", \"erpnext/banking/src/components/features/BankReconciliation/MatchAndReconcile.tsx\", \"erpnext/banking/src/components/features/Settings/Rules/RuleList.tsx\", \"erpnext/banking/src/components/features/BankReconciliation/utils.ts\"]}\n```",
+  "hookNudges": 1,
+  "hookDenials": 0
+}

@@ -1,0 +1,63 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "e12",
+  "arm": "graph-installed",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T02:25:44.857Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__run"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.08011779999999999,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1724,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018590000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 2761,
+      "cacheRead": 48019,
+      "cacheWrite": 11875,
+      "costUsd": 0.0799319
+    }
+  },
+  "firstCallCacheRead": 6273,
+  "wallMs": 20148,
+  "durationMs": 19487,
+  "durationApiMs": 18467,
+  "numTurns": 7,
+  "modelCalls": 5,
+  "toolCalls": {
+    "mcp__graphify__run": 1,
+    "Read": 4,
+    "Grep": 1
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`SerialBatchBundle` is built from `StockLedgerEntry.on_submit`, and its `__init__` runs everything. Cancelled entries come back through the same constructor. I read the code only; I did not run it.\n\n**Entries that skip it** (`erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py:302-315`)\n- In tests, when `frappe.flags.ignore_serial_batch_bundle_validation` is set.\n- An adjustment entry (`is_adjustment_entry`) that has no bundle.\n- Entries with `via_landed_cost_voucher`.\n- `validate_serial_batch_no_bundle` still runs after the class (`stock_ledger_entry.py:317`). I did not read it.\n\n**Serial items** (`erpnext/stock/serial_batch_bundle.py:116-124`)\n- The class creates a bundle when the entry is not cancelled and has no bundle yet.\n- It does this regardless of direction. The only settings it checks are inside `validate_item` (`:312-350`).\n- For inward entries, `validate_item` throws unless the Item has `serial_no_series`.\n- For outward entries, it throws unless Stock Settings `auto_create_serial_and_batch_bundle_for_outward` is on.\n- If a bundle already exists, `validate_item_and_warehouse` (`:465`) throws unless the bundle matches the item, warehouse and voucher_no.\n\n**Batch items** (`:445-463`)\n- The entry must be uncancelled, have no bundle, and match one of these:\n  - Inward with Item `create_new_batch`.\n  - Outward with `auto_create_serial_and_batch_bundle_for_outward` on.\n  - Inward with a transit package.\n- Inward auto-creation throws unless the Item has `batch_number_series` or Stock Settings has `naming_series_prefix` (`:325-334`).\n\n**Copy instead of pick** (`:176-197`, `:158-174`)\n1. An inward entry on a Delivery Note or Sales Invoice copies the bundle of the earlier outward entry with the same voucher and detail row (`get_transit_package`, `:140-156`).\n2. An inward Stock Entry whose purpose is Material Transfer, Send to Subcontractor or Material Transfer for Manufacture copies the bundle on its Stock Entry Detail row.\n- Both copies go through `make_bundle_for_material_transfer` and write the new bundle to the SLE.\n\n**Left out when picking an outward entry** (`:222-258`)\n- `ignore_serial_nos` lists the serial numbers held by draft outward bundles of the same item on the voucher's item rows and Packed Item rows.\n- `already_picked_batches` holds the batch and warehouse quantities held by those same draft bundles.\n\n**Written back** (`:352-409`)\n- On the SLE: `serial_and_batch_bundle` and `auto_created_serial_and_batch_bundle`.\n- On the voucher row: `serial_and_batch_bundle`.\n- A rejected entry writes `rejected_serial_and_batch_bundle` instead.\n- For an outward Material Transfer it also writes `basic_rate` and `valuation_rate`, including additional cost and landed cost per transfer qty.\n- Unless `do_not_update_serial_batch_on_creation_of_auto_bundle` is set, it writes the comma-joined `serial_no`. For a batch item with exactly one entry it writes `batch_no`.\n- For a packed item the row is the Packed Item row rather than the voucher's item row.\n\n**Before submitting a draft bundle** (`:522-540`, `:585-593`)\n- It sets the bundle's `voucher_detail_no` from the SLE.\n- `validate_actual_qty` throws if the bundle's type of transaction (Inward or Outward) disagrees with the sign of `actual_qty`. It also throws if `total_qty` differs from `actual_qty`.\n- It then sets `ignore_voucher_validation` and submits.\n- After that, any entry still at docstatus 0 on an uncancelled SLE throws \"not submitted\".\n\n**Serial status on outward entries** (`:43-72`)\n- Warehouse is cleared.\n- Status is Delivered by default.\n- Status is Consumed when the Stock Entry purpose is in `CONSUMED_SERIAL_NO_STOCK_ENTRY_PURPOSES`.\n- Status is Inactive for Purchase Invoice and Purchase Receipt returns.\n- Status is Inactive for a Stock Entry whose purpose is in `INACTIVE_SERIAL_NO_STOCK_ENTRY_PURPOSES`.\n- On cancellation, Consumed becomes Inactive.\n\n**Cancellation** (`:92-93`, `:487-516`, `:555-561`)\n- It clears `serial_and_batch_bundle` on the voucher row. It also clears `rejected_serial_and_batch_bundle` when the row is rejected.\n- It flags all bundles and entries of that voucher as `is_cancelled`, and runs `validate_serial_and_batch_inventory` on the SLE's bundle.\n- It cancels the SLE's bundle if that bundle is submitted.\n- It does nothing for a Sales Invoice whose bundle came from a POS Invoice, or for a consolidated Sales Invoice (`is_consolidated`).\n- It also does nothing for a Stock Entry whose bundle belongs to an Asset Repair (`:563-583`).\n- The constants `CONSUMED_SERIAL_NO_STOCK_ENTRY_PURPOSES` and `INACTIVE_SERIAL_NO_STOCK_ENTRY_PURPOSES` are defined elsewhere in the file. I did not check their contents.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/serial_batch_bundle.py\", \"erpnext/erpnext/stock/doctype/stock_ledger_entry/stock_ledger_entry.py\"]}\n```",
+  "maxCalls": 14,
+  "hookNudges": 5,
+  "hookDenials": 0
+}

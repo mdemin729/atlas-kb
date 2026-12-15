@@ -34,6 +34,8 @@ Options:
   --model <id>            model of the benchmarked sessions (default: the harness's own)
   --effort <level>        effort of the benchmarked sessions (default: the model's own)
   --max-turns <n>         turn limit per session (default: 60)
+  --max-calls <n>         step limit per session: the most responses of the model, the answer
+                          among them; the prompt says so (default: none)
   --max-budget <usd>      spend limit per session (default: 5)
   --max-total <usd>       stop starting sessions once this much was spent in this invocation
   --judge-backend <id>    claude, opencode or adk; the same judge for every arm of a run
@@ -68,6 +70,7 @@ export async function main(argv: string[]) {
       model: { type: "string" },
       effort: { type: "string" },
       "max-turns": { type: "string", default: "60" },
+      "max-calls": { type: "string" },
       "max-budget": { type: "string", default: "5" },
       "max-total": { type: "string" },
       "judge-backend": { type: "string" },
@@ -146,7 +149,7 @@ export async function main(argv: string[]) {
             }
             const result = await runConsumer({
               arm,
-              prompt: taskPrompt(suite, manifest, task, arm),
+              prompt: taskPrompt(suite, manifest, task, arm, values["max-calls"] ? Number(values["max-calls"]) : undefined),
               cwd: own ?? (arm.clones ? workspace : arm.installed ? graphOnlyDir(suite) : emptyDir(suite)),
               mcpUrl: store?.mcpUrl ?? "",
               graph: arm.graph ? graph : undefined,
@@ -159,6 +162,7 @@ export async function main(argv: string[]) {
               model: values.model ?? null,
               effort: values.effort ?? null,
               maxTurns: Number(values["max-turns"]),
+              maxCalls: values["max-calls"] ? Number(values["max-calls"]) : undefined,
               maxBudgetUsd: Number(values["max-budget"]),
               transcript: file.replace(/\.json$/, ".jsonl"),
             });

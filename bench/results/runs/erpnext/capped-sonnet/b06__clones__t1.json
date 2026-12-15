@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b06",
+  "arm": "clones",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:18:36.006Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1518236,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1677,
+      "output": 27,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001812
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4528,
+      "cacheRead": 107184,
+      "cacheWrite": 23904,
+      "costUsd": 0.1516424
+    }
+  },
+  "firstCallCacheRead": 4209,
+  "wallMs": 29142,
+  "durationMs": 28431,
+  "durationApiMs": 28845,
+  "numTurns": 18,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`Bin.reserved_stock` is a stored copy of a sum over submitted Stock Reservation Entries (SREs). Dropping it breaks some checks and leaves others alone. I did not read the bodies of the individual SRE-triggering call sites or the stock-ledger and Stock Entry validations beyond the lines cited.\n\n**How it is computed and who refreshes it**\n- `Bin.update_reserved_stock` (`erpnext/erpnext/stock/doctype/bin/bin.py:207-216`) writes the column with `db_set`. The value comes from `get_sre_reserved_qty_for_item_and_warehouse` (`stock_reservation_entry.py:996-1016`). That function sums `reserved_qty - delivered_qty - transferred_qty - consumed_qty` over submitted SREs for the item and warehouse.\n- Refresh is push-only. `SRE.update_reserved_stock_in_bin` (`stock_reservation_entry.py:651-656`) calls it, and so does the per-warehouse loop at `stock_reservation_entry.py:237`. That loop runs after delivered, transferred or consumed quantities are spread across SREs.\n- The callers of `update_reserved_stock_in_bin` are:\n  - `stock_controller.py:2679` and `:2707`\n  - `selling_controller.py:1309` and `:1563`\n  - `subcontracting_inward_controller.py:1312`\n  - `subcontracting_order.py:653`\n  - `work_order.py:2493`, `:2704`, `:3166` and `:4640`\n- `Bin.recalculate_values` (`bin.py:52-61`) does not include `reserved_stock`. `RECALCULATED_FIELDS` (`bin.py:19`) leaves it out, so `set_projected_qty` (`bin.py:100-110`) does not subtract it. `TransactionDeletionRecord` calls `update_reserved_stock` separately (`transaction_deletion_record.py:758-778`).\n- The patch `patches/v15_0/set_reserved_stock_in_bin.py` is the one-off backfill. It sums `reserved_qty - delivered_qty` only.\n\n**Stock-ledger validations**\n- These read the Bin column:\n  - `stock_ledger.py:321` copies `Bin.reserved_stock` into `args.reserved_stock`.\n  - `validate_negative_qty_in_future_sle` (`:3414-3461`) then uses it.\n  - `is_reserved_stock_drawn` (`:3464`) and `validate_reserved_stock` (`:3537-3551`) compare the stock balance with it. This applies when negative stock is not allowed.\n  - Without the column, this check stops working. A stale value would block or allow the wrong outgoing entries.\n- These compute reservations themselves from SREs:\n  - `get_reserved_stock` (`stock_ledger.py:894-915`) is used by `get_reserved_stock_to_keep` and `validate_negative_stock` (`:1896-1919`) and by the message at `:2624`. It filters on `creation <= posting_datetime`.\n  - `StockReconciliation.validate_reserved_stock` (`stock_reconciliation.py:950-962`) uses `get_sre_reserved_qty_for_items_and_warehouses`.\n\n**Point of sale**\n- `pos_invoice.py:994-1000`, `:1031`, `:1039` and `:1120-1122` use `actual_qty - reserved_stock - POS-reserved qty` as available stock.\n- `is_negative_stock_allowed_in_pos` (`:1046-1050`) disallows negative stock when `reserved_stock > 0`.\n- `is_stock_check_needed` (`:1136`) forces a stock check when `reserved_stock > 0`.\n- `stock/utils.py:305` `get_bin_qty_map` also selects the column.\n\n**Other readers and non-readers**\n- Readers of the column:\n  - The Stock Projected Qty report (`stock_projected_qty.py:78`, `:248`).\n  - The MRP report (`material_requirements_planning_report.py:171-196`).\n- These bypass the column and use SRE sums:\n  - The Stock Balance report (`stock_balance.py:459`).\n  - The item dashboard (`item_dashboard.py:127-144`).\n\nDropping the column would break the readers above. A column that is merely not refreshed would leave the Bin-based ledger and POS checks stale, while the SRE-based checks stay correct.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/doctype/bin/bin.py\",\"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\",\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py\",\"erpnext/erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py\",\"erpnext/erpnext/stock/utils.py\",\"erpnext/erpnext/setup/doctype/transaction_deletion_record/transaction_deletion_record.py\",\"erpnext/erpnext/manufacturing/report/material_requirements_planning_report/material_requirements_planning_report.py\"]}\n```",
+  "maxCalls": 14
+}

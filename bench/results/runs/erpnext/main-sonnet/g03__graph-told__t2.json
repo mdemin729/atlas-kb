@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "g03",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:33:48.005Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1438277,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1704,
+      "output": 23,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018190000000000003
+    },
+    "claude-sonnet-5-5": {
+      "input": 20,
+      "output": 4550,
+      "cacheRead": 173258,
+      "cacheWrite": 20195,
+      "costUsd": 0.1436458
+    }
+  },
+  "firstCallCacheRead": 7966,
+  "wallMs": 36025,
+  "durationMs": 31743,
+  "durationApiMs": 31758,
+  "numTurns": 15,
+  "modelCalls": 10,
+  "toolCalls": {
+    "Grep": 8,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Matching and evaluation live in erpnext's `bank_transaction_rule.py`. The banking app is a React app under `erpnext/banking`.\n\n**Where a rule is matched today**\n- `BankTransactionRule.evaluate_rule` (`erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py:181-227`) does the matching.\n  - It returns False if the company differs, if the type is Withdrawal or Deposit and that amount is 0, or if `withdrawal or deposit` falls outside `min_amount`/`max_amount`.\n  - The description loop (`:207-227`) returns True on the first condition that hits (Contains, Starts With, Ends With or Regex). That makes it an OR over conditions.\n  - A rule with no `description_rules` falls through to `return False` at `:227`, so it never matches on type and amount alone.\n- The regex check is `matches_description_regex` (`:229`). It uses `regex.search` with IGNORECASE and a 0.1s timeout, and a timeout counts as no match.\n- **To change:** make the loop require all conditions, for example return False on the first condition that fails. Then return True after the loop, which also covers the empty-conditions case.\n\n**What runs it and which transactions it picks**\n- `_run_rule_evaluation` (`:275-328`) loads rules ordered by `priority asc` and takes the first rule that matches each transaction.\n- It selects Bank Transactions with `status=Unreconciled` and `docstatus=1`. Unless `force_evaluate` is true, it also requires `is_rule_evaluated=0` (`:286-289`).\n- It then writes `is_rule_evaluated=1` and `matched_transaction_rule` (or None) on each transaction (`:324`).\n- Three things trigger it:\n  - the whitelisted `run_rule_evaluation` (`:258`), which enqueues it deduplicated, with a separate job id when forced;\n  - the scheduler entry `scheduler_run_rule_evaluation` (`erpnext/erpnext/hooks.py:565`), which only runs if Accounts Settings `automatically_run_rules_on_unreconciled_transactions` is on;\n  - the statement import log (`erpnext/erpnext/accounts/doctype/bank_statement_import_log/bank_statement_import_log.py:567-569`).\n- **Re-evaluating on edit:** I found no hook on rule save. `EditRule.tsx` only calls `updateDoc`. To re-classify on edit, either add `on_update` to `BankTransactionRule` that enqueues a forced run, or call `run_rule_evaluation` with `force_evaluate: true` from the client after the update. Today only the \"run rules\" action in `Settings/Rules/RuleList.tsx:49-54` passes `force_evaluate`.\n- `on_trash` clears `matched_transaction_rule` on matched transactions (`:158`).\n\n**Storage and display**\n- Bank Transaction stores `is_rule_evaluated` (Check) and `matched_transaction_rule` (Link) in `bank_transaction.json:267-277`.\n- `get_bank_transactions` returns `matched_transaction_rule` (`erpnext/erpnext/accounts/doctype/bank_reconciliation_tool/bank_reconciliation_tool.py:97`).\n- `MatchAndReconcile.tsx:366-369` shows it as a badge. `RuleAction` renders at `:604`.\n- `useGetRuleForTransaction` (`erpnext/banking/src/components/features/BankReconciliation/utils.ts:363`) fetches the rule doc.\n\n**Multi-account Bank Entry pre-fill**\n- `BankEntryModalContent.tsx:186-238` builds the journal rows.\n  - The bank row comes first.\n  - Each non-last rule row gets debit and credit computed by `evaluateAmountFormula(formula, unallocated_amount)`.\n  - The last row takes the balancing difference.\n  - The code uses `hasTotallyEmptyRowEarlier` to stop the balancing row from being applied to the last row when an earlier row had neither debit nor credit.\n\n**What must stay consistent**\n- The formula grammar must match between the server and client.\n  - On the server, `ALLOWED_FORMULA_TOKEN` and `validate_amount_formula` (`bank_transaction_rule.py:15-54`) restrict formulas, and they reject `**` and `//`.\n  - On the client, `erpnext/banking/src/lib/amountFormula.ts` uses `safe-expr-eval`, where `^` means exponent.\n- The last row must have no debit or credit (`:126-132`). The client assumes this.\n- `transaction_type`, `classify_as`, `bank_entry_type`, `check` and the field names are mirrored in `banking/src/types/Accounts/BankTransactionRule.ts` and `RuleForm.tsx`.\n- I did not read the `RuleForm.tsx` description-condition UI, `EditRule.tsx` or `RuleAction`. I also did not check whether any client text describes the current any-condition (OR) behaviour.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/accounts/doctype/bank_transaction_rule/bank_transaction_rule.py\", \"erpnext/erpnext/hooks.py\", \"erpnext/erpnext/accounts/doctype/bank_reconciliation_tool/bank_reconciliation_tool.py\", \"erpnext/erpnext/accounts/doctype/bank_transaction/bank_transaction.json\", \"erpnext/banking/src/components/features/BankReconciliation/BankEntryModalContent.tsx\", \"erpnext/banking/src/lib/amountFormula.ts\", \"erpnext/banking/src/components/features/BankReconciliation/MatchAndReconcile.tsx\", \"erpnext/banking/src/components/features/BankReconciliation/utils.ts\"]}\n```"
+}

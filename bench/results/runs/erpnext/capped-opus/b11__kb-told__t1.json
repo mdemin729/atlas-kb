@@ -1,0 +1,64 @@
+{
+  "suite": "erpnext",
+  "run": "capped-opus",
+  "task": "b11",
+  "arm": "kb-told",
+  "trial": 1,
+  "requestedModel": "claude-opus-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:42:06.940Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-opus-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.2361602,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1753,
+      "output": 29,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001898
+    },
+    "claude-opus-5-5": {
+      "input": 12,
+      "output": 3825,
+      "cacheRead": 81232,
+      "cacheWrite": 17897,
+      "costUsd": 0.23597039999999997
+    }
+  },
+  "firstCallCacheRead": 5762,
+  "wallMs": 35629,
+  "durationMs": 34991,
+  "durationApiMs": 35120,
+  "numTurns": 13,
+  "modelCalls": 6,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "I have what I need: the allocation, valuation, ledger and repost code, plus where a work order adds its cost rows. Writing up the answer now.\n\n**Short answer:** you would need to change one function, `get_additional_cost_allocation`, and add a choice of basis somewhere. The amount, valuation rate, GL entries and repost all read the split that function produces. The repost code still needs checking once scrap rows take a share.\n\n**1. Which rows get cost, and in what proportion.** The rows are chosen in `get_additional_cost_allocation` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:2740-2750`). For Manufacture and Repack it takes only rows with `is_finished_item`, so secondary (scrap) rows get nothing. It weights by `basic_amount` and falls back to `transfer_qty` only when the total value is zero.\n- **What to change:** add rows with `secondary_item_type` to the list and weight by `transfer_qty` first. Also add a per-entry or global setting that picks the basis; none exists today, and its location is your call.\n- `get_additional_cost_split` (`:2712-2729`) turns those weights into a share per row and per expense account, using `split_by_weights` (`:6117`). It can stay as it is.\n\n**2. How the share reaches the rows.** `calculate_rate_and_amount` (`:2224-2230`) runs `set_basic_rate`, then `distribute_additional_costs`, then `update_valuation_rate`.\n- `distribute_additional_costs` (`:2699-2710`) writes `d.additional_cost`.\n- `update_valuation_rate` (`:2752-2765`) sets `amount = basic_amount + additional_cost + landed cost` and `valuation_rate = basic_rate + additional_cost / transfer_qty` for every row.\n- Neither needs to change; scrap rows pick up their share once step 1 includes them.\n\n**3. GL entries.** `get_gl_entries` (`:3503-3552`) runs `get_additional_cost_split()` again and credits each expense account against each row's `expense_account`. It follows step 1 automatically.\n\n**4. Repost.**\n- `update_rate_on_stock_entry` and `recalculate_amounts_in_stock_entry` (`erpnext/erpnext/stock/stock_ledger.py:2271-2299`) re-run `calculate_rate_and_amount` and, for Manufacture and Repack, save every row. They inherit the new split.\n- The finished good's incoming rate comes from `get_produced_row_rate` (`:2002-2046`, called at `:1556` and `:1800`). Every output except the largest finished good takes its stored `amount`, which already includes its share. The largest finished good takes consumed value + `total_additional_costs` + landed cost − the other outputs' amounts.\n- So scrap shares should net out. I did not confirm this in a test; once scrap rows carry cost, verify it there.\n\n**5. Where a work-order Manufacture entry's cost rows come from.** `get_items` calls `add_additional_cost(self, work_order)` (`stock_entry.py:4479-4481`), and job cards call it at `erpnext/erpnext/manufacturing/doctype/job_card/job_card.py:2410`.\n- The function itself is in `erpnext/erpnext/manufacturing/doctype/bom/bom.py:2019-2028`. It clears `additional_costs` and adds non-stock BOM item cost (`add_non_stock_items_cost`, `:2031-2075`) and operating cost (`add_operations_cost`, `:2249`, which can split cost by operating component).\n- These only decide the total and its accounts, not the split, so they need no change.\n\n**6. Client side.** `stock_entry.js:1053` only adds up the total, so nothing there changes.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\", \"erpnext/erpnext/stock/stock_ledger.py\", \"erpnext/erpnext/manufacturing/doctype/bom/bom.py\", \"erpnext/erpnext/manufacturing/doctype/job_card/job_card.py\", \"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.js\"]}\n```",
+  "maxCalls": 14
+}

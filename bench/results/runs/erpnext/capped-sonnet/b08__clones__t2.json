@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b08",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:16:19.646Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1255657,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1699,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018040000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3445,
+      "cacheRead": 64513,
+      "cacheWrite": 21116,
+      "costUsd": 0.1253853
+    }
+  },
+  "firstCallCacheRead": 5378,
+  "wallMs": 23673,
+  "durationMs": 22921,
+  "durationApiMs": 23001,
+  "numTurns": 10,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 3,
+    "Read": 6
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Early stopping is controlled by `Repost Item Valuation.skip_unchanged_entries`. The logic is in `update_entries_after`, in `erpnext/stock/stock_ledger.py`. I did not check the values of `LINKED_RATE_VOUCHER_TYPES` or `OPEN_REPOST_STATUSES`, so I can't list them. I also did not trace how the repost fields reach the walker or what happens after `update_data_in_repost`.\n\n**Who turns it on.** `can_skip_unchanged_entries` is true only if the repost doc has `skip_unchanged_entries` set (`erpnext/stock/stock_ledger.py:996`). `StockController.repost_future_sle_and_gle` sets it to 1 (`erpnext/controllers/stock_controller.py:2426`). When item-based reposting is on, it also passes `skip_unchanged_entries=True` to `create_item_wise_repost_entries` (`erpnext/controllers/stock_controller.py:2445`). Reposts created without the flag always walk to the end of the ledger.\n\n**What is remembered.** Before each entry is reposted, `saved_balance` captures its stored `BALANCE_FIELDS`: `qty_after_transaction`, `valuation_rate`, `stock_value` and `stock_queue` (`erpnext/stock/stock_ledger.py:77`, `:1067`). After the repost, `is_settled` is called (`:1077`).\n\n**Never settled.**\n- Any entry at or before `walk_start` for that item and warehouse. `walk_start` is the latest start point of any queued, pending or dependant walk (`:1092-1099`, `:1118`).\n- Entries with a serial number, or with serial or batch tracking unless `skip_serial_batch_valuation` is set (`:1139-1143`).\n- Entries with no running balance in `prev_sle_dict` (`:1145-1147`).\n\n**Stock Reconciliation.** A Stock Reconciliation settles the walk at once if it is past `walk_start` (`:1123`). It must not be an adjustment entry, and must have no batch, serial number or inventory dimension (`:1130-1137`). If it is serial-tracked, `skip_serial_batch_valuation` must be set. Its time is also recorded in `last_balance_reset` (`:1116`).\n\n**Any other entry** settles only if the running balance equals the saved balance (`:1149-1164`):\n- `qty_after_transaction` at `flt_precision`.\n- `stock_value` at `currency_precision`.\n- `valuation_rate` at `STORED_RATE_PRECISION`, which is 9.\n- Every `stock_queue` bucket value at precision 9.\n\n**Pending changes that block stopping.** `is_ledger_shifted` (`:1166-1185`) compares against the posting times of two kinds of change:\n- Other rows in the same repost for that item and warehouse (`items_to_be_repost`).\n- Other open Repost Item Valuation docs from `get_open_repost_datetimes` (`:2955`). These are \"Item and Warehouse\" reposts and \"Transaction\" reposts whose voucher touches that item and warehouse, excluding accounting-only reposts and the current doc.\n\nIf any such change is at or before the entry, the entry still blocks stopping unless a balance reset came after the latest such change.\n\n**Where it resumes.** `pause_item_wh` (`:1187-1202`) finds the next non-cancelled entry with `recalculate_rate == 1` and a voucher type in `LINKED_RATE_VOUCHER_TYPES` (`get_next_linked_rate_entry`, `:2923`).\n- The pause lasts until that entry's posting datetime. Queued entries earlier than that are skipped (`is_paused`, `:1107`).\n- If there is no such entry, the pause is until `datetime.max`.\n- `item_wh_wise_last_posted_sle` is set to that entry via `get_resume_point` (`:812`), or cleared if there is none.\n- When the walk reaches that entry, `prepare_item_wh_for_entry` reloads the previous balance (`:1083`).\n- A new walk starting earlier than the pause point lowers it again (`:1101-1103`).\n\n**Limits on other reposts.** `pause_item_wh` records the stopping point in `item_wh_reposted_till` (`:1195-1197`), keeping the earliest one. After the walk, `skip_reposts_covered_by_dependant_repost` (`:534-573`) marks other reposts as Skipped when all of these hold:\n- They are Queued \"Item and Warehouse\" reposts for the same item and warehouse.\n- They were created before this repost started.\n- They start at or after the reposted dependant point.\n- They have `skip_unchanged_entries == 1` and start before the stopping point (`get_reposted_till_condition`, `:576`).\n\nAffected-transaction GL reposting also treats an item and warehouse in `item_wh_reposted_till` as needing repost (`:1693`).\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/controllers/stock_controller.py\",\"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py\"]}\n```",
+  "maxCalls": 14
+}

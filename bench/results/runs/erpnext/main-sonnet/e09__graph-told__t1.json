@@ -1,0 +1,68 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "e09",
+  "arm": "graph-told",
+  "trial": 1,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:50:33.621Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1206646,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1697,
+      "output": 25,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001822
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 4259,
+      "cacheRead": 92244,
+      "cacheWrite": 17160,
+      "costUsd": 0.12048239999999999
+    }
+  },
+  "firstCallCacheRead": 6792,
+  "wallMs": 31374,
+  "durationMs": 27373,
+  "durationApiMs": 27644,
+  "numTurns": 15,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 8
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "The Pick List button calls `PickList.create_stock_reservation_entries`. That method checks write permission on the Pick List, then calls the Sales Order's internal `_create_stock_reservation_entries`, which has no permission check. Each reservation is written as a submitted Stock Reservation Entry (SRE).\n\n**Rows that reserve**\n- A Pick List row is used only if it has a warehouse, a sales order and a sales order item (`erpnext/erpnext/stock/doctype/pick_list/pick_list.py:653-654`).\n- The quantity is `picked_qty - stock_reserved_qty`, so only the picked part not yet reserved (`pick_list.py:659`). Each row also carries its `serial_and_batch_bundle`, with the Pick List and the row as the source voucher (`pick_list.py:660-662`).\n- Rows are grouped per Sales Order, and each order is loaded and reserved with `from_voucher_type=\"Pick List\"` (`pick_list.py:664-673`).\n\n**Why there is no Sales Order permission check**\n- The whitelisted `SalesOrder.create_stock_reservation_entries` checks write permission (`erpnext/erpnext/selling/doctype/sales_order/sales_order.py:991`) and then calls the internal method.\n- The Pick List calls the internal `_create_stock_reservation_entries` directly (`sales_order.py:994-1004`). Its docstring says this is deliberate, because no role that creates a Pick List holds Sales Order write.\n\n**Bundle components**\n- For a component row, `sales_order_item` is set to `product_bundle_item` (`pick_list.py:656`).\n- The Sales Order method treats any id that is not a Sales Order Item as a Packed Item. It moves those rows out of the normal list, renames `qty_to_reserve` to `qty`, and turns the bundle into `serial_and_batch_bundles` (`sales_order.py:1010-1028`).\n- They are then reserved through `StockReservation` on the `packed_items` table (`sales_order.py:1045-1051`). Ordinary rows go through `create_stock_reservation_entries_for_so_items` (`erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py:1934`).\n\n**Quantities, serial/batch numbers and the picked rule**\n- For a Pick List, `qty_to_reserve` is used as is, with no conversion factor (`stock_reservation_entry.py:1969-1976`).\n- The reserved quantity is the smallest of the unreserved quantity, the available quantity and `qty_to_reserve`. It is then adjusted by `get_whole_sales_unit_qty` (`stock_reservation_entry.py:2060-2081`).\n- A partial reservation is skipped unless `allow_partial_reservation` is enabled (`stock_reservation_entry.py:2098-2105`).\n- If the row has a picked bundle, `reservation_based_on` is \"Serial and Batch\". `set_reserved_serial_batch_entries` copies the picked serial and batch numbers up to the quantity, then tops up from available stock (`stock_reservation_entry.py:2128-2132`, `2145-2164`).\n- For a Pick List reservation the undelivered-picked check is skipped (`stock_reservation_entry.py:1985-1987`). A manual reservation instead throws \"has been picked, please reserve stock from the Pick List\" (`stock_reservation_entry.py:1995-2000`).\n\n**Fields updated**\n- The SRE gets `voucher_type`, `voucher_no` and `voucher_detail_no` for the Sales Order row. It also gets `from_voucher_type`, `from_voucher_no` and `from_voucher_detail_no` for the Pick List row. Then `sre.save()` and `sre.submit()` run (`stock_reservation_entry.py:2113-2135`).\n- `update_reserved_qty_in_voucher` sets `stock_reserved_qty` on the Sales Order Item, as the sum of reserved minus delivered, transferred and consumed (`stock_reservation_entry.py:587-623`).\n- `update_reserved_qty_in_pick_list` sets `stock_reserved_qty` on the Pick List Item as the sum of reserved quantities (`stock_reservation_entry.py:625-649`).\n- `update_reserved_stock_in_bin` updates the Bin's reserved stock (`stock_reservation_entry.py:651-656`).\n\n**What restricts editing or cancelling**\n- An SRE created from a Pick List cannot be updated (`stock_reservation_entry.py:673-677`).\n- A submitted Pick List with reserved rows throws in `on_update_after_submit` (`pick_list.py:472-477`).\n- Cancelling the Pick List first cancels its SREs (`pick_list.py:486`, `495-502`).\n- Creating a Pick List for a Sales Order that already has reserved stock throws (`pick_list.py:1199-1210`).\n- A Sales Order cannot be closed while it has reserved stock (`sales_order.py:712`, `730-735`).\n\n**Not established**\n- I did not read `SalesOrder.validate_reserved_stock` (`sales_order.py:941`).\n- I did not read how `StockReservation` handles packed rows internally.\n- I did not read how the SRE's own submit or cancel hooks call the updaters above.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/pick_list/pick_list.py\", \"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\", \"erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py\"]}\n```"
+}

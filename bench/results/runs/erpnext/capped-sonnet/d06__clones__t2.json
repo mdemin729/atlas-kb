@@ -1,0 +1,54 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "d06",
+  "arm": "clones",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:59:58.090Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read"
+  ],
+  "mcpServers": [],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.0952342,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1696,
+      "output": 22,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001806
+    },
+    "claude-sonnet-5-5": {
+      "input": 10,
+      "output": 3504,
+      "cacheRead": 44336,
+      "cacheWrite": 13890,
+      "costUsd": 0.0950536
+    }
+  },
+  "firstCallCacheRead": 5375,
+  "wallMs": 22080,
+  "durationMs": 21356,
+  "durationApiMs": 21658,
+  "numTurns": 12,
+  "modelCalls": 5,
+  "toolCalls": {
+    "Grep": 2,
+    "Read": 9
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "`update_work_order_qty` is `WorkOrder.update_work_order_qty` (`erpnext/erpnext/manufacturing/doctype/work_order/work_order.py:1028`). Its only caller in these commits is `StockEntry.update_work_order`. I did not check `update_produced_pending_qty`'s internals or `update_status`/`update_planned_qty`.\n\n**Who triggers it, and when**\n- `StockEntry.update_work_order` (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:3766`) calls it as `pro_doc.run_method(\"update_work_order_qty\")` at `:3803`.\n- `StockEntry.on_submit` calls `update_work_order` at `:805`. `on_cancel` calls it at `:853`.\n- The call only happens when the Stock Entry has a `work_order` and a non-zero `fg_completed_qty`.\n- It runs after `_validate_work_order` (`:3767`), which blocks Work Orders that are unsubmitted, Stopped, or Closed (`is_new_entry_against_closed_work_order`, `:3757`).\n- It runs after `add_additional_items` on submit, or `remove_additional_items` on cancel (`:3797-3801`).\n- It is not gated on purpose. Manufacture and Material Transfer for Manufacture entries pass through, and so does any other Stock Entry type with a `work_order` and `fg_completed_qty`.\n- A Job Card–linked entry also updates the Job Card first (`:3781-3789`).\n\n**Work Orders it skips**\n- Any Work Order with `track_semi_finished_goods` returns immediately (`work_order.py:1032`).\n- The transfer quantities (`material_transferred_for_manufacturing` and `additional_transferred_qty`) are skipped when the Work Order has operations and `transfer_material_against == \"Job Card\"` (`:1049-1054`). `produced_qty` is still recomputed.\n\n**How each quantity is summed** (`get_transferred_or_manufactured_qty`, `:1145`)\n- Only submitted Stock Entries for that Work Order count, filtered by purpose and by `is_additional_transfer_entry`.\n- `produced_qty` is the sum of `Stock Entry Detail.transfer_qty` over rows with `is_finished_item = 1`, for purpose Manufacture.\n- The two transfer fields are the sum of `Stock Entry.fg_completed_qty` for Material Transfer for Manufacture. Corrective Job Cards are excluded.\n- `process_loss_qty` is first recomputed by `set_process_loss_qty` (`:1174`, `_process_loss_qty` `:1198`). It sums `Stock Entry.process_loss_qty` for Manufacture entries.\n\n**Over-production check** (`:1037-1076`)\n- Manufacturing Settings fields used: `overproduction_percentage_for_work_order` and `transfer_extra_materials_percentage`.\n- Transfers use the transfer percentage, or the overproduction percentage if the transfer one is 0.\n- The limit is `target_qty + pct/100 * qty`. For Manufacture the compared value is `qty + process_loss_qty`.\n- Exceeding it throws `StockOverProductionError`.\n- It also raises an error if produced quantity falls below `disassembled_qty` (`validate_produced_qty_covers_disassembly`, `:1122`).\n- `validate_additional_transferred_qty` (`:1101`) enforces the extra-transfer limit.\n\n**Downstream updates**\n- **Work Order fields:** `db_set` writes `produced_qty`, `material_transferred_for_manufacturing` and `additional_transferred_qty` (`:1081`).\n- **Sales Order Item.produced_qty:** `update_produced_qty_in_so_item` (`sales_order.py:2456`) sums submitted Work Orders' `produced_qty`. It is skipped for sub-assembly rows (`work_order.py:1089`).\n- **Sales Order Item.work_order_qty:** `update_work_order_qty_in_sales_orders` (`:1730`) routes to `update_work_order_qty_in_so` (`:1744`) or `update_work_order_qty_in_combined_so` (`:1793`).\n- **Production Plan quantity check:** `ProductionPlanWorkOrderQuantities.validate_work_order` (`production_plan/work_order_quantities.py:19`) raises `OverProductionError` if the plan row is over its allowance.\n- **Production Plan Sub Assembly Item.wo_produced_qty:** `set_produced_qty_for_sub_assembly_item` (`work_order.py:1673`).\n- **Production Plan produced and pending quantities:** `update_production_plan_status` (`:1213`) calls `update_status` and then `production_plan.run_method(\"update_produced_pending_qty\", …)`.\n\n**What the Stock Entry does right after the call**\n- It runs `pro_doc.run_method(\"update_status\")` (`stock_entry.py:3805`).\n- For Manufacture it then runs `update_planned_qty` (`:3807`).\n- If the Work Order has no operations, it calls `set_actual_dates` (`:3808-3809`).\n\n`JobCard.update_work_order` (`job_card.py:1283`) is a different method. It also refreshes the Sales Order work-order quantity (`:1333`, `:1407`) but does not call `update_work_order_qty`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/manufacturing/doctype/work_order/work_order.py\",\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/manufacturing/doctype/production_plan/work_order_quantities.py\",\"erpnext/erpnext/selling/doctype/sales_order/sales_order.py\",\"erpnext/erpnext/manufacturing/doctype/job_card/job_card.py\"]}\n```",
+  "maxCalls": 14
+}

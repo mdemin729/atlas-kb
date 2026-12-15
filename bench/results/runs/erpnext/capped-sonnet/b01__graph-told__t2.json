@@ -1,0 +1,69 @@
+{
+  "suite": "erpnext",
+  "run": "capped-sonnet",
+  "task": "b01",
+  "arm": "graph-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T15:20:34.793Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__graphify__affected",
+    "mcp__graphify__get_community",
+    "mcp__graphify__get_neighbors",
+    "mcp__graphify__get_node",
+    "mcp__graphify__get_section",
+    "mcp__graphify__god_nodes",
+    "mcp__graphify__graph_stats",
+    "mcp__graphify__import_cycles",
+    "mcp__graphify__query_graph",
+    "mcp__graphify__shortest_path"
+  ],
+  "mcpServers": [
+    {
+      "name": "graphify",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1954817,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1772,
+      "output": 21,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.0001877
+    },
+    "claude-sonnet-5-5": {
+      "input": 16,
+      "output": 4143,
+      "cacheRead": 195080,
+      "cacheWrite": 33581,
+      "costUsd": 0.195294
+    }
+  },
+  "firstCallCacheRead": 8034,
+  "wallMs": 31836,
+  "durationMs": 27907,
+  "durationApiMs": 27757,
+  "numTurns": 14,
+  "modelCalls": 8,
+  "toolCalls": {
+    "Grep": 6,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "**Short answer.** The shared helper is `is_negative_stock_allowed(*, item_code=None)` at `erpnext/erpnext/stock/stock_ledger.py:3599`. It reads the global Stock Settings flag first and then the Item flag. It takes no warehouse argument. A warehouse-level flag would therefore need a new `warehouse` parameter on it, and every call site below would have to pass the warehouse.\n\n**Ledger level, for the entry being posted**\n- `update_entries_after.set_item_settings` sets `self.allow_negative_stock = self.force_negative_stock or is_negative_stock_allowed(item_code=...)` (`erpnext/erpnext/stock/stock_ledger.py:890`). It is per item, so the warehouse is not seen here.\n- The balance walk gates on `not cint(self.allow_negative_stock)` (`stock_ledger.py:1542`) and then calls `validate_negative_stock` (`stock_ledger.py:1914`). That method records an exception when the balance after the entry, minus kept reserved stock, goes below zero.\n- `force_negative_stock` is the `allow_negative_stock` argument of `make_sl_entries` (`stock_ledger.py:259`) and `repost_current_voucher` (`stock_ledger.py:358`). It is passed down unchanged, so it overrides everything.\n\n**Ledger level, for later entries it shifts**\n- `update_qty_in_future_sle` (`stock_ledger.py:3160`) calls `validate_negative_qty_in_future_sle` (`stock_ledger.py:3414`).\n- That function exits early on `allow_negative_stock or is_negative_stock_allowed(item_code=args.item_code)` (`stock_ledger.py:3423`).\n- Otherwise it looks for later negative balances with `get_future_sle_with_negative_qty` (`stock_ledger.py:3489`), which is already keyed on item and warehouse. It also checks batches with `get_future_sle_with_negative_batch_qty` (`stock_ledger.py:3511`) and reserved stock with `validate_reserved_stock`.\n\n**Reads the global flag directly (must change)**\n- `is_reserved_stock_drawn` reads `frappe.get_cached_doc(\"Stock Settings\").allow_negative_stock` (`stock_ledger.py:3469`).\n- `PosInvoice.validate_stock_availablility` returns early on the global flag (`erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py:415`).\n- `is_negative_stock_allowed_in_pos` checks the global flag before calling the helper (`pos_invoice.py:1046-1050`). `get_stock_availability` (`pos_invoice.py:967`) calls it, passing only the item and reserved stock, so it must also pass the warehouse.\n- `StockReconciliation.update_stock_ledger` and `make_sle_on_cancel` read the global flag with `get_single_value`, ignoring the Item flag (`erpnext/erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py:1069-1074`, `:1242-1245`).\n- `pos_controller.js` reads the global flag in the browser (`erpnext/erpnext/selling/page/point_of_sale/pos_controller.js:129`) and uses it at lines 713 and 759. The server value from `get_stock_availability` is only used at lines 856-864.\n- Related but not in the list you asked for: `erpnext/erpnext/stock/doctype/stock_settings/stock_settings.py:229-243` reacts to changes of the global flag.\n\n**Voucher level, already through the helper (needs the warehouse added)**\n- `StockEntry.set_actual_qty` calls `is_negative_stock_allowed(item_code=d.item_code)` and skips the insufficient-qty check when it returns true (`erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py:1984-2005`).\n- It checks the source warehouse (`d.s_warehouse`). The call would need that warehouse passed in.\n\n**Reposting**\n- `repost_item_valuation.py` forces `allow_negative_stock=True` in its own reposts (lines 353, 563 and 566). It passes `doc.allow_negative_stock` at lines 751 and 759.\n- `stock_balance.repost` temporarily writes the global flag to 1 (`erpnext/erpnext/stock/stock_balance.py:19-41`). `item.py:877-902` does the same.\n- A warehouse flag would be bypassed in those paths, because they override the global setting.\n\n**Not established.** I did not check the batch-level and serial-and-batch-bundle paths (`allow_negative_stock_for_batch`, `erpnext/erpnext/stock/doctype/serial_and_batch_bundle/serial_and_batch_bundle.py:2890`). I did not check where `validate_stock_availablility` is called, or the JS files other than `pos_controller.js`.\n\n```json\n{\"repos\":[\"erpnext\"],\"files\":[\"erpnext/erpnext/stock/stock_ledger.py\",\"erpnext/erpnext/accounts/doctype/pos_invoice/pos_invoice.py\",\"erpnext/erpnext/stock/doctype/stock_entry/stock_entry.py\",\"erpnext/erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py\",\"erpnext/erpnext/stock/stock_balance.py\",\"erpnext/erpnext/stock/doctype/repost_item_valuation/repost_item_valuation.py\",\"erpnext/erpnext/selling/page/point_of_sale/pos_controller.js\",\"erpnext/erpnext/stock/doctype/item/item.py\"]}\n```",
+  "maxCalls": 14
+}

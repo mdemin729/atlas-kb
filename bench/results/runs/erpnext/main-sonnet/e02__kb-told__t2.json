@@ -1,0 +1,63 @@
+{
+  "suite": "erpnext",
+  "run": "main-sonnet",
+  "task": "e02",
+  "arm": "kb-told",
+  "trial": 2,
+  "requestedModel": "claude-sonnet-5-5",
+  "requestedEffort": null,
+  "startedAt": "2026-12-15T14:59:50.661Z",
+  "status": "ok",
+  "error": null,
+  "model": "claude-sonnet-5-5",
+  "harnessVersion": "2.1.322",
+  "tools": [
+    "Glob",
+    "Grep",
+    "Read",
+    "mcp__atlas__find_knowledge_base",
+    "mcp__atlas__get_overview",
+    "mcp__atlas__get_relationships",
+    "mcp__atlas__read_page",
+    "mcp__atlas__search"
+  ],
+  "mcpServers": [
+    {
+      "name": "atlas",
+      "status": "connected"
+    }
+  ],
+  "skills": 20,
+  "plugins": 4,
+  "costUsd": 0.1140484,
+  "usage": {
+    "claude-haiku-5-5": {
+      "input": 1685,
+      "output": 28,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0.00018250000000000002
+    },
+    "claude-sonnet-5-5": {
+      "input": 14,
+      "output": 3323,
+      "cacheRead": 105359,
+      "cacheWrite": 17518,
+      "costUsd": 0.11386589999999999
+    }
+  },
+  "firstCallCacheRead": 7225,
+  "wallMs": 24047,
+  "durationMs": 23291,
+  "durationApiMs": 23517,
+  "numTurns": 12,
+  "modelCalls": 7,
+  "toolCalls": {
+    "Grep": 4,
+    "Read": 7
+  },
+  "fetched": [],
+  "denials": 0,
+  "retries": 0,
+  "answer": "Pick List's suggestion logic already holds back serial and batch reservations. Plain items are the gap: `get_available_item_locations_for_other_item` reads `Bin.actual_qty`, which includes reserved stock. I did not open `get_reserved_batches_for_sre` or the SRE reservation code, so how batch reservations are subtracted is inferred from the call sites.\n\n**Entry point.** `PickList.set_item_locations` (`erpnext/erpnext/stock/doctype/pick_list/pick_list.py:711`) builds the suggestions.\n- It first collects `from_warehouses` from `parent_warehouse` or, for a work order, the root warehouse and its descendants (`:721-733`).\n- It then calls `get_available_item_locations` per item (`:772-785`).\n- `get_items_with_location_and_quantity` (`:1283`) turns the result into rows. I did not read it, so how rows are cut to size is not established.\n\n**Dispatch.** `get_available_item_locations` (`:1368`) chooses the reader by item type.\n- **Serial and batch:** `get_available_item_locations_for_serial_and_batched_item` (`:1535`) starts from the batch result and then loads Serial Nos per batch and warehouse.\n- **Serial:** `get_available_item_locations_for_serialized_item` (`:1575`) reads `Serial No` rows.\n- **Batch:** `get_available_item_locations_for_batched_item` (`:1624`) calls `get_auto_batch_nos` (`serial_and_batch_bundle.py:3769`).\n- **Plain:** `get_available_item_locations_for_other_item` (`:1670`) reads `Bin.actual_qty > 0`.\n\n**Warehouses.**\n- **Rejected warehouses:** they are skipped unless `consider_rejected_warehouses` is set (`:1595`, `:1646`, `:1690`).\n- **Excluded warehouses:** `get_excluded_warehouses` (`:841`) returns Transit warehouses plus the work order's WIP warehouse. It is applied at `:1416`.\n- **Preferred warehouses:** the row's own warehouse is preferred, or the work-order source warehouse and its descendants. `prioritize_locations` (`:1437`) puts these first.\n\n**Other pick lists.**\n- **Which count:** `get_picked_items_details` and `_get_pick_list_items` (`:940`, `:1010`) count other Pick List Items that are not Completed or Cancelled, are not docstatus 2, and are not already settled against a Sales Order item. The current list is excluded by name, then re-added from its own picked rows.\n- **How they are deducted:** `filter_locations_by_picked_materials` (`:1486`) subtracts them by warehouse, or by warehouse and batch, and removes the matching serial numbers.\n\n**Reservations today.**\n- **Serial items:** `remove_serial_nos_reserved_for_others` (`:1518`) drops serials reserved in Stock Reservation Entries (SREs). It uses `get_reserved_serial_nos_for_sre` (`serial_and_batch_bundle.py:3551`) and skips vouchers in `get_own_vouchers` (`:932`), which are the Sales Orders on the list's rows plus its work order.\n- **Batch items:** `get_auto_batch_nos` subtracts `get_reserved_batches_for_sre` unless `ignore_reserved_stock` is set (`serial_and_batch_bundle.py:3792-3794`). The batch call at `:1631` doesn't set it, so batch reservations are deducted. They appear to be deducted for the list's own orders too, which I did not verify.\n- **Plain items:** reservations are not considered at all.\n\n**Spreading the quantity.** `get_locations_based_on_required_qty` (`:1446`) walks the prioritized locations, takes each one in full, and caps the last one at the remaining quantity. If `keep_all_locations` is set, which happens when the UOM must be a whole number, it only reorders with `prioritize_locations`. `validate_picked_materials` (`:1461`) then only warns about any shortfall.\n\n**Where to change it.**\n- **Plain items:** subtract open SRE quantity per warehouse in `get_available_item_locations_for_other_item`, or in a helper called from `get_available_item_locations` before `:1426`. Exclude SREs whose `voucher_no` is in `own_vouchers`, as the serial path does.\n- **Batch items:** check that `get_reserved_batches_for_sre` honours the own-voucher exemption.\n- **Dispatch:** the new helper can reuse the serial path's pattern, so `get_available_item_locations` stays the single place that decides.\n\n```json\n{\"repos\": [\"erpnext\"], \"files\": [\"erpnext/erpnext/stock/doctype/pick_list/pick_list.py\", \"erpnext/erpnext/stock/doctype/serial_and_batch_bundle/serial_and_batch_bundle.py\"]}\n```"
+}
