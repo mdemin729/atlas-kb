@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_TEMPLATE, templateName } from "../shared/templates.ts";
@@ -25,6 +25,7 @@ import {
   updatePrompt,
 } from "./prompts.ts";
 import { expandScope, indexKb, relationships, withoutInterfaceLists } from "./search.ts";
+import { record } from "./telemetry.ts";
 
 // An in-process job queue. Jobs are persisted (status + event log), so the UI can replay progress
 // after a reload and a new server process can pick up what the previous one left (`resumeInterrupted`).
@@ -132,6 +133,8 @@ function finish(
   const job = jobs.get(jobId);
   if (!job) return;
   jobs.setStatus(jobId, status, extra);
+  // A job that ends without having run (cancelled in the queue, given up after restarts) has no duration.
+  record.jobFinished(job.type, status, job.status === "running" && job.startedAt ? (Date.now() - Date.parse(job.startedAt)) / 1000 : null);
   const kb = kbs.get(job.kbId);
   if (kb) {
     if (status === "succeeded") kbs.update(kb.id, { status: "ready", lastError: null });
@@ -153,6 +156,7 @@ async function execute(jobId: string, signal: AbortSignal) {
   if (!job || !kb) return;
   const stagingDir = path.join(STAGING_DIR, jobId);
   jobs.setStatus(jobId, "running");
+  record.jobStarted(job.type, (Date.now() - Date.parse(job.createdAt)) / 1000);
   kbs.update(kb.id, { status: "generating" });
   try {
     // The backend, and the model and the effort chosen for knowledge bases, are read once. Every
@@ -163,17 +167,20 @@ async function execute(jobId: string, signal: AbortSignal) {
     jobs.setAgent(jobId, { backend: null, model: null, effort: null });
     const agent: Agent = async (run) => {
       jobs.setAgent(jobId, { backend: selection.backend });
-      const result = await runAgent({
-        ...run,
-        backend: selection.backend,
-        model: run.model || selection.model,
-        effort: run.effort || selection.effort,
-        onEvent(event) {
-          // The backend names the model it really uses, and the level when one was applied.
-          if (event.type === "init") jobs.setAgent(jobId, { model: event.model, ...(event.effort ? { effort: event.effort } : {}) });
-          run.onEvent(event);
+      const result = await runAgent(
+        {
+          ...run,
+          backend: selection.backend,
+          model: run.model || selection.model,
+          effort: run.effort || selection.effort,
+          onEvent(event) {
+            // The backend names the model it really uses, and the level when one was applied.
+            if (event.type === "init") jobs.setAgent(jobId, { model: event.model, ...(event.effort ? { effort: event.effort } : {}) });
+            run.onEvent(event);
+          },
         },
-      });
+        job.type,
+      );
       // A harness may say only at the end of a run which level the model's own default was.
       if (result.effort) jobs.setAgent(jobId, { effort: result.effort });
       return result;
@@ -531,10 +538,17 @@ async function runRepoJob(job: Job, kb: Kb, stagingDir: string, signal: AbortSig
   const repoDir = path.join(REPO_DIR, kb.id);
 
   emit(job.id, { kind: "phase", message: `Fetching repository ${parsed.path}` });
+  const hadClone = existsSync(path.join(repoDir, ".git"));
   const conn = connections.forHost(parsed.host, kb.connectionId);
   const tokenEnc = conn && connections.tokenEnc(conn.id);
   const env = conn && tokenEnc ? gitAuthEnv(conn.provider, parsed.host, decrypt(tokenEnc)) : undefined;
-  const synced = await syncRepo({ url: parsed.url, dir: repoDir, branch: kb.branch, env });
+  const syncStarted = Date.now();
+  const synced = await syncRepo({ url: parsed.url, dir: repoDir, branch: kb.branch, env }).catch((e) => {
+    // Which of the two it was going to be is only known when it worked; a failure is counted as what it set out to do.
+    record.gitSync(hadClone ? "fetch" : "clone", "failed", (Date.now() - syncStarted) / 1000);
+    throw e;
+  });
+  record.gitSync(synced.reused ? "fetch" : "clone", "ok", (Date.now() - syncStarted) / 1000);
   if (signal.aborted) throw new AgentError("Cancelled by user");
   emit(job.id, {
     kind: "info",

@@ -25,6 +25,7 @@ import {
   type InterfaceRow,
 } from "./search.ts";
 import { sourceOf, type Source } from "./source.ts";
+import { record } from "./telemetry.ts";
 
 // The knowledge bases for agents that are not this app: an MCP server at /mcp (Streamable HTTP,
 // stateless). It only reads. The tools mirror how the wikis are meant to be navigated — find the
@@ -402,6 +403,19 @@ const readOnly = { readOnlyHint: true, openWorldHint: false };
 
 function buildServer(code: boolean): McpServer {
   const server = new McpServer({ name: "atlas", version: "0.1.0" }, { instructions: code ? INSTRUCTIONS + CODE_INSTRUCTIONS : INSTRUCTIONS });
+  // Every tool call is counted, by its name and whether it gave a result; nothing of what was asked or returned is.
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+  server.registerTool = ((name: string, config: unknown, handler: (...args: unknown[]) => Promise<{ isError?: boolean }>) =>
+    register(name, config, async (...args: unknown[]) => {
+      try {
+        const result = await handler(...args);
+        record.mcpCall(name, result.isError ? "error" : "ok");
+        return result;
+      } catch (e) {
+        record.mcpCall(name, "error");
+        throw e;
+      }
+    })) as typeof server.registerTool;
 
   server.registerTool(
     "find_knowledge_base",

@@ -279,6 +279,14 @@ Do not copy `data/atlas.db` instead: while the server runs, the newest writes ar
 it. The backup does not depend on SQLite: it is read and written through `archive` in `server/db.ts`, so it
 would also be the way to another database engine.
 
+## Telemetry
+
+Atlas can report what it is used for as OpenTelemetry metrics: visits and time spent per wiki,
+sign-ins, jobs and how long they take, tokens per model, clone times, disk per repository. It is
+off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `docker compose -f telemetry/docker-compose.yml up -d`
+starts Grafana with a dashboard for it on <http://localhost:3300>;
+[docs/telemetry.md](docs/telemetry.md) has the metrics and where to send them in production.
+
 ## How it works
 
 ```mermaid

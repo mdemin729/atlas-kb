@@ -8,6 +8,7 @@ import { SidebarKbs } from "./components/SidebarKbs";
 import { Button, EmptyState, PanelToggle, Spinner, Tooltip } from "./components/ui";
 import { useCan, useMe } from "./lib/access";
 import { usePersistentFlag } from "./lib/hooks";
+import { usePresence } from "./lib/presence";
 import { useJobs } from "./lib/queries";
 import { useTheme } from "./lib/theme";
 import { cn } from "./lib/utils";
@@ -227,6 +228,7 @@ export function App() {
 
 function Shell() {
   const location = useLocation();
+  usePresence();
   // Animate between sections, but not between pages of the same knowledge base or chat.
   const parts = location.pathname.split("/");
   const section = parts[1] === "kb" ? `/kb/${parts[2]}` : `/${parts[1] ?? ""}`;

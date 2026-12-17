@@ -31,6 +31,7 @@ import { rateLimiter } from "./limits.ts";
 import { can, chatOwner, describe, mayAskWith, ownsChat, principal, refusal, type Action, type Principal } from "./policy.ts";
 import { detectProvider, forgetRepoCache, listRepos, parseRepoUrl, whoAmI } from "./providers.ts";
 import { removeKbIndex, syncIndex } from "./search.ts";
+import { AREAS, beat, BEAT_SECONDS, guestVisitor, record, startTelemetry, stopTelemetry, telemetryOn } from "./telemetry.ts";
 
 /** The routes. A test asks them with `app.request`; only the server process listens on a port. */
 export const app = new Hono();
@@ -208,8 +209,10 @@ app.post("/api/auth/setup", async (c) => {
 app.post("/api/auth/login", async (c) => {
   const { username, password } = z.object({ username: z.string().max(200), password: z.string().max(2000) }).parse(await c.req.json());
   const wait = signInLimit.take(callerAddress(c));
+  if (wait > 0) record.signIn("limited");
   if (wait > 0) tooMany(c, wait, "Too many attempts. Try again later.");
   const result = await signIn(username, password);
+  record.signIn(result.ok ? "success" : result.retryAfter > 0 ? "limited" : "failure");
   if (!result.ok && result.retryAfter > 0) tooMany(c, result.retryAfter, "Too many attempts. Try again later.");
   if (!result.ok) throw new HttpError(401, "Wrong username or password.");
   return signedIn(c, result.user);
@@ -491,6 +494,7 @@ app.post("/api/kbs/repos", may("kb.manage"), async (c) => {
       depth: item.depth,
       ownerId: accountOf(c),
     });
+    record.kbCreated("repo", kb.depth);
     enqueue(kb, "generate", accountOf(c));
     created.push(kb.id);
   }
@@ -548,6 +552,7 @@ app.post("/api/kbs/systems", may("kb.manage"), async (c) => {
     sources: resolveSources(input.sourceIds),
     ownerId: accountOf(c),
   });
+  record.kbCreated("system", kb.depth);
   const job = enqueue(kb, "compose", accountOf(c));
   return c.json({ id: kb.id, jobId: job.id }, 201);
 });
@@ -627,6 +632,7 @@ app.delete("/api/kbs/:id", may("kb.manage"), async (c) => {
   if (!kb) throw new HttpError(404, "Knowledge base not found");
   if (kb.activeJobId) throw new HttpError(409, "A job is running for this knowledge base. Cancel it first.");
   kbs.remove(kb.id);
+  record.kbDeleted(kb.kind);
   await removeKbFiles(kb.id);
   removeKbIndex(kb.id);
   await rm(path.join(REPO_DIR, kb.id), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
@@ -738,6 +744,7 @@ app.post("/api/chats", may("ask"), async (c) => {
     setCookie(c, GUEST_COOKIE, guest.token, guestCookieOptions);
     owner = { ownerId: null, guestId: guest.id };
   }
+  record.chatCreated(principal(c.req.raw).kind);
   return c.json(chats.create(scope, model, activeBackendId(), effort, owner), 201);
 });
 
@@ -819,6 +826,41 @@ app.post("/api/chats/:id/messages", may("ask"), async (c) => {
 
 app.post("/api/chats/:id/stop", may("ask"), (c) => c.json({ ok: stopAnswer(ownChat(c, c.req.param("id")).id) }));
 
+// ---------------------------------------------------------------- activity
+
+/** Signs of life of one address. A page sends two a minute and a few more as its visitor moves about; behind a proxy all visitors are one address. */
+const beatLimit = rateLimiter(600, 60_000);
+
+/**
+ * The page says that it is in front of someone, and where they are: the time visitors spend, per
+ * knowledge base, is counted from this (server/telemetry.ts). `beat` is 0 when nothing is counted
+ * here, and the page stops saying so.
+ */
+app.post("/api/activity", may("kb.read"), async (c) => {
+  if (!telemetryOn()) return c.json({ beat: 0 });
+  const input = z
+    .object({
+      // The id a browser made up for itself; it tells guests apart, and an account does not need it.
+      visitor: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
+      area: z.enum(AREAS),
+      kb: z.string().max(100).optional(),
+      // The visitor has just opened a page, as opposed to still being on it.
+      view: z.boolean().default(false),
+    })
+    .parse(await c.req.json());
+  const answer = c.json({ beat: BEAT_SECONDS });
+  if (beatLimit.take(callerAddress(c)) > 0) return answer;
+  const who = principal(c.req.raw);
+  if (who.kind === "guest" && !input.visitor) return answer;
+  // Only a knowledge base that exists is counted, under the title it has here: nothing a page sends becomes a label.
+  const kb = input.area === "wiki" && input.kb ? kbs.get(input.kb) : null;
+  beat(
+    { id: who.kind === "user" ? `u:${who.user.id}` : who.kind === "local" ? "local" : guestVisitor(input.visitor!), kind: who.kind },
+    { area: input.area, kb: kb && { id: kb.id, title: kb.title }, view: input.view },
+  );
+  return answer;
+});
+
 // --------------------------------------------------------------------- mcp
 
 /** The knowledge bases for other agents: search and read-only navigation over MCP (Streamable HTTP). */
@@ -853,9 +895,20 @@ function startedAsServer(): boolean {
   }
 }
 
+/** Starts the metrics before anything can happen that they count, and sends the last of them when the server is told to stop. */
+async function withTelemetry(): Promise<void> {
+  const started = await startTelemetry().catch((e) => {
+    console.error("Telemetry could not start; the server runs without it:", e);
+    return false;
+  });
+  if (!started) return;
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void stopTelemetry().finally(() => process.exit(0)));
+}
+
 // Not when a test loads this file for its routes.
 if (startedAsServer()) {
   for (const note of keyNotes()) console.warn(note);
+  await withTelemetry();
   // Jobs the previous server process left unfinished go on: queued ones wait their turn, interrupted ones start again.
   resumeInterrupted();
   recordAgentOfOldJobs();
