@@ -65,10 +65,12 @@ for a new one at once:
 gcloud secrets versions access latest --secret atlas-admin-password
 ```
 
-Then choose the agent backend and its models in Settings. The VM's service account may call
-Gemini on Vertex AI, so Google ADK needs only a model. `ATLAS_ADK_MODEL` in `settings.env` gives it
-a default one, and `ATLAS_CLAUDE_VERTEX=1` points Claude Code at Vertex AI as well, once Claude
-models are enabled for the project in Model Garden. A changed setting reaches the VM with
+The backend is Google ADK until another is chosen in Settings (`ATLAS_BACKEND` in `settings.env`
+names another default). The VM's service account may call Gemini on Vertex AI, so it needs only a
+model: choose it in Settings, or give a default one with `ATLAS_ADK_MODEL`.
+`ATLAS_CLAUDE_VERTEX=1` points Claude Code at Vertex AI as well. A new project has no quota for
+Claude models there and every call answers 429 until one is granted (console, Quotas,
+`global_online_prediction_requests_per_base_model`). A changed setting reaches the VM with
 `30-create-vm.sh`, which prints the environment it gives the container; the server is started
 again with it, under the same rule about running jobs as a new version.
 

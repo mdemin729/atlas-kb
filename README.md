@@ -137,6 +137,7 @@ model id typed in by hand has no levels to choose from.
 
 | Variable | Meaning |
 | --- | --- |
+| `ATLAS_BACKEND` | The agent backend where none is chosen in Settings: `claude` (the default), `opencode` or `adk`. |
 | `ATLAS_CLAUDE_PATH` | A specific Claude Code binary instead of the bundled one. |
 | `ATLAS_CLAUDE_SETTINGS=none` | Run Claude Code without the user's settings files (provider from the environment only). |
 | `ATLAS_OPENCODE_PATH` | The OpenCode executable, when it is not `opencode` on `PATH`. |

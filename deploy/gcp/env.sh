@@ -69,12 +69,15 @@ SECRET_MCP_NAME="${SECRET_MCP_NAME:-atlas-mcp-token}"
 # the first sign-in.
 ATLAS_ADMIN_USER="${ATLAS_ADMIN_USER:-admin}"
 
+# The agent backend where none is chosen in Settings. Google ADK with Gemini works in a new project
+# as it is; Claude on Vertex AI needs a quota that a new project does not have.
+ATLAS_BACKEND="${ATLAS_BACKEND:-adk}"
 # Models are reached through Vertex AI with the VM's service account; nothing is signed in.
 MODEL_LOCATION="${MODEL_LOCATION:-global}"
 # The model of the Google ADK backend where none is chosen in Settings. Empty: choose it in Settings.
 ATLAS_ADK_MODEL="${ATLAS_ADK_MODEL:-}"
-# 1 also points Claude Code at Vertex AI. Claude models must be enabled for the project in Model
-# Garden first, which is done in the console and can take a day.
+# 1 also points Claude Code at Vertex AI. A new project has no quota for Claude models there
+# (every call answers 429): ask for it in the console under Quotas first, which can take a day.
 ATLAS_CLAUDE_VERTEX="${ATLAS_CLAUDE_VERTEX:-0}"
 
 export PROJECT_ID PROJECT_NUMBER REGION ZONE
@@ -83,6 +86,7 @@ export PROJECT_ID PROJECT_NUMBER REGION ZONE
 # The environment of the container that is not secret, one KEY=VALUE a line. It travels to the VM
 # as the instance metadata value `atlas-env`.
 atlas_env() {
+  echo "ATLAS_BACKEND=${ATLAS_BACKEND}"
   echo "GOOGLE_GENAI_USE_ENTERPRISE=true"
   echo "GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
   echo "GOOGLE_CLOUD_LOCATION=${MODEL_LOCATION}"
