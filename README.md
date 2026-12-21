@@ -37,6 +37,10 @@ npm start
 
 Then open http://127.0.0.1:4417. For development with hot reload use `npm run dev` (web on :5317, API on :4417).
 
+The [Dockerfile](Dockerfile) builds an image of the server with the web app, git and OpenCode; state
+stays outside it, in the directories mounted at `/data` and `/home/node`.
+[deploy/gcp/](deploy/gcp/README.md) runs that image on one Google Cloud VM with a persistent disk.
+
 `npm test` runs the server tests in under half a minute without calling a model: the rule that decides
 where an agent may read and write, the file tools, the sandbox configuration of each backend, who may call
 the MCP endpoint, and the job pipeline from the queue to the published wiki (with real git on a local
