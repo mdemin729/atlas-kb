@@ -23,7 +23,7 @@ import type {
   UserRole,
 } from "../shared/types.ts";
 import { isLoopbackOnly } from "./access.ts";
-import { DB_PATH, HOST } from "./config.ts";
+import { BACKEND, DB_PATH, HOST } from "./config.ts";
 
 // SQLite holds the application state (what exists, what is running, who said what).
 // The knowledge itself is NOT here: wiki pages are plain Markdown files on disk.
@@ -221,7 +221,7 @@ export const newId = () => randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------------------------------------------------------------- settings
 
-const DEFAULT_SETTINGS: AppSettings = { backend: "claude", model: "", effort: "", askModel: "", askEffort: "", askModels: [], askModelChoice: "editors", maxConcurrentJobs: 2, guestAccess: isLoopbackOnly(HOST) ? "ask" : "off", codeAccess: "members" };
+const DEFAULT_SETTINGS: AppSettings = { backend: BACKEND, model: "", effort: "", askModel: "", askEffort: "", askModels: [], askModelChoice: "editors", maxConcurrentJobs: 2, guestAccess: isLoopbackOnly(HOST) ? "ask" : "off", codeAccess: "members" };
 
 /** The backend of an installation where none was chosen. */
 export const DEFAULT_BACKEND = DEFAULT_SETTINGS.backend;

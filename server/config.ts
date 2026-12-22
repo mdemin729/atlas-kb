@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AgentBackendId } from "../shared/types.ts";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -44,6 +45,12 @@ export const SECURE_COOKIES = process.env.ATLAS_SECURE_COOKIES === "1";
 /** How many questions one address may ask in an hour without signing in; 0 switches the limit off. */
 export const GUEST_QUESTIONS_PER_HOUR = nonNegative(process.env.ATLAS_GUEST_QUESTIONS_PER_HOUR, 20);
 
+/**
+ * The agent backend of an installation where none was chosen in Settings. A choice saved in Settings
+ * wins, so this decides only what a new installation starts with.
+ */
+export const BACKEND = knownBackend(process.env.ATLAS_BACKEND);
+
 /** Optional path to a specific Claude Code binary; by default the Agent SDK uses the one it ships with. */
 export const CLAUDE_PATH = process.env.ATLAS_CLAUDE_PATH || undefined;
 /** The OpenCode executable; it is not bundled, so by default it is looked up on PATH. */
@@ -61,6 +68,12 @@ export const ADK_MODEL = process.env.ATLAS_ADK_MODEL?.trim() || undefined;
  * of the 200,000 tokens above which some models cost more per token.
  */
 export const ADK_CONTEXT_TOKENS = nonNegative(process.env.ATLAS_ADK_CONTEXT_TOKENS, 150_000);
+
+function knownBackend(value: string | undefined): AgentBackendId {
+  const id = value?.trim() || "claude";
+  if (id === "claude" || id === "opencode" || id === "adk") return id;
+  throw new Error(`ATLAS_BACKEND is "${id}": it must be claude, opencode or adk`);
+}
 
 function nonNegative(value: string | undefined, fallback: number): number {
   const number = Number(value?.trim() || NaN);

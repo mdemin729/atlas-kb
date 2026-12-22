@@ -75,6 +75,11 @@ only for the backends a model is named for (`ATLAS_TEST_CLAUDE_MODEL`, `ATLAS_TE
 - `src/` — React app. Design tokens live in `src/index.css`, primitives in `src/components/ui/`:
   `index.tsx` has the ones written for Atlas, a file beside it (`select.tsx`) came from shadcn/ui.
 - `data/` — runtime state, git-ignored: clones, generated wikis, SQLite database, token encryption key.
+- `Dockerfile`, `deploy/gcp/` — the image of the server, and idempotent gcloud scripts that run it on
+  one Google Cloud VM with a persistent disk. `deploy/gcp/README.md` says why it is a VM: the data
+  directory needs a local filesystem and one process on it, so never mount a bucket or a network
+  share as `ATLAS_DATA_DIR`. `vm/startup.sh` asks the `jobs` table which jobs a restart would
+  interrupt; a change to the job statuses in `server/db.ts` changes that query too.
 
 ## Rules that are easy to break
 
